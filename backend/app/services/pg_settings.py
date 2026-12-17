@@ -56,15 +56,14 @@ def decrypt_sensitive_value(encrypted_val: str) -> str:
 class SQLSettingsStore:
     def __init__(self):
         self.is_postgres = False
-        self.db_path = "data/genie_settings.db"
-        os.makedirs("data", exist_ok=True)
+        data_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "data"))
+        os.makedirs(data_dir, exist_ok=True)
+        self.db_path = os.path.join(data_dir, "genie_settings.db")
         self._init_db()
 
     def _get_connection(self):
-        """Always returns a clean, transaction-safe SQLite connection (fallback)."""
-        # Note: For production PostgreSQL environments, connect to PG_URL,
-        # but fallback gracefully to local SQLite for frictionless zero-trust developer workspace operations.
-        conn = sqlite3.connect(self.db_path)
+        """Return a transaction-safe SQLite connection."""
+        conn = sqlite3.connect(self.db_path, timeout=10.0)
         conn.row_factory = sqlite3.Row
         return conn
 

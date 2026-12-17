@@ -4,11 +4,11 @@ import 'package:ai_coding/providers/auth_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import '../providers/chat_provider.dart';
 import '../config/api_config.dart';
+import '../theme/app_palette.dart';
 
 class CodeExecutionPanel extends StatefulWidget {
   final String initialCode;
@@ -120,14 +120,20 @@ class _CodeExecutionPanelState extends State<CodeExecutionPanel> {
   }
 
   Future<void> _hotPatch() async {
+    final palette = AppPalette.of(context);
     if (widget.sourceFilePath == null || widget.sourceFilePath!.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
             'No source file path available for hot-patching.',
-            style: GoogleFonts.jetBrainsMono(fontSize: 12),
+            style: GoogleFonts.jetBrainsMono(fontSize: 12, color: palette.text),
           ),
-          backgroundColor: const Color(0xFFF59E0B),
+          backgroundColor: palette.surface,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(color: palette.warning),
+          ),
         ),
       );
       return;
@@ -151,6 +157,7 @@ class _CodeExecutionPanelState extends State<CodeExecutionPanel> {
       );
 
       if (!mounted) return;
+      final activePalette = AppPalette.of(context);
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -158,17 +165,25 @@ class _CodeExecutionPanelState extends State<CodeExecutionPanel> {
           SnackBar(
             content: Row(
               children: [
-                const Icon(Icons.flash_on_rounded, color: Colors.white, size: 18),
+                Icon(Icons.flash_on_rounded, color: activePalette.accent, size: 18),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     data['message'] ?? 'File patched successfully!',
-                    style: GoogleFonts.jetBrainsMono(fontSize: 12),
+                    style: GoogleFonts.jetBrainsMono(
+                      fontSize: 12,
+                      color: activePalette.text,
+                    ),
                   ),
                 ),
               ],
             ),
-            backgroundColor: const Color(0xFF7C3AED),
+            backgroundColor: activePalette.surface,
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: BorderSide(color: activePalette.accent),
+            ),
           ),
         );
       } else {
@@ -176,19 +191,38 @@ class _CodeExecutionPanelState extends State<CodeExecutionPanel> {
           SnackBar(
             content: Text(
               'Hot-patch failed: ${response.body}',
-              style: GoogleFonts.jetBrainsMono(fontSize: 12),
+              style: GoogleFonts.jetBrainsMono(
+                fontSize: 12,
+                color: activePalette.text,
+              ),
             ),
-            backgroundColor: const Color(0xFFF85149),
+            backgroundColor: activePalette.surface,
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: BorderSide(color: activePalette.danger),
+            ),
           ),
         );
       }
     } catch (e) {
       if (!mounted) return;
+      final activePalette = AppPalette.of(context);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Hot-patch error: $e',
-              style: GoogleFonts.jetBrainsMono(fontSize: 12)),
-          backgroundColor: const Color(0xFFF85149),
+          content: Text(
+            'Hot-patch error: $e',
+            style: GoogleFonts.jetBrainsMono(
+              fontSize: 12,
+              color: activePalette.text,
+            ),
+          ),
+          backgroundColor: activePalette.surface,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(color: activePalette.danger),
+          ),
         ),
       );
     } finally {
@@ -209,98 +243,102 @@ class _CodeExecutionPanelState extends State<CodeExecutionPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final palette = AppPalette.of(context);
     final chatProvider = context.watch<ChatProvider>();
 
-    // Real-time synchronization: Update controller if AI code changes and we are not focused
     if (chatProvider.latestCode != _codeController.text && !chatProvider.isLoading) {
-       // Only sync if the AI is actively streaming OR if the initial code was empty
-       if (chatProvider.isStreaming || _codeController.text.isEmpty) {
-         _codeController.text = chatProvider.latestCode;
-       }
+      if (chatProvider.isStreaming || _codeController.text.isEmpty) {
+        _codeController.text = chatProvider.latestCode;
+      }
     }
-    
+
     return Container(
       height: MediaQuery.of(context).size.height * 0.85,
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF0D1117) : Colors.white,
+        color: palette.surface,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        border: Border(top: BorderSide(color: palette.border)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Drag handle and Header
           Center(
             child: Container(
-              margin: const EdgeInsets.symmetric(vertical: 8),
-              width: 40,
+              margin: const EdgeInsets.symmetric(vertical: 10),
+              width: 36,
               height: 4,
               decoration: BoxDecoration(
-                color: isDark ? Colors.white24 : Colors.black12,
+                color: palette.border,
                 borderRadius: BorderRadius.circular(2),
               ),
             ),
           ),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  Text(
-                    'EDITOR (${widget.language.toUpperCase()})',
-                    style: GoogleFonts.jetBrainsMono(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
-                      color: isDark ? Colors.white38 : Colors.black38,
-                      letterSpacing: 1.0,
-                    ),
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                Text(
+                  'Editor · ${widget.language.toLowerCase()}',
+                  style: GoogleFonts.inter(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: palette.text,
                   ),
-                  const SizedBox(width: 8),
-                  IconButton(
-                    onPressed: () {
-                      Clipboard.setData(ClipboardData(text: _codeController.text));
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Code copied to clipboard')),
-                      );
-                    },
-                    icon: const Icon(Icons.copy_rounded, size: 18),
-                    tooltip: 'Copy current code',
-                  ),
-                  IconButton(
-                    onPressed: () => Navigator.pop(context),
-                    icon: Icon(Icons.close, color: isDark ? Colors.white60 : Colors.black54, size: 18),
-                  ),
-                ],
-              ),
+                ),
+                const Spacer(),
+                IconButton(
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: _codeController.text));
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Code copied to clipboard')),
+                    );
+                  },
+                  icon: Icon(Icons.copy_rounded, size: 18, color: palette.muted),
+                  tooltip: 'Copy code',
+                ),
+                IconButton(
+                  onPressed: () => Navigator.pop(context),
+                  icon: Icon(Icons.close_rounded, color: palette.muted, size: 19),
+                  tooltip: 'Close',
+                ),
+              ],
             ),
           ),
-          
-          const Divider(height: 1),
-
-          // Action Bar (Moved Above Editor)
+          Divider(height: 1, color: palette.border),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
-              color: isDark ? const Color(0xFF161B22) : const Color(0xFFF0F2F5),
-              border: const Border(bottom: BorderSide(color: Colors.white10)),
+              color: palette.chipSurface,
+              border: Border(bottom: BorderSide(color: palette.border)),
             ),
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
-                  // ── RUN button ──
                   ElevatedButton.icon(
                     onPressed: _isRunning ? null : _runCode,
-                    icon: _isRunning 
-                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                        : const Icon(Icons.play_arrow_rounded, size: 20),
-                    label: Text(_isRunning ? 'RUN' : 'RUN'),
+                    icon: _isRunning
+                        ? SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: palette.buttonFg,
+                            ),
+                          )
+                        : const Icon(Icons.play_arrow_rounded, size: 18),
+                    label: const Text('Run'),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF238636),
-                      foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                      backgroundColor: palette.buttonBg,
+                      foregroundColor: palette.buttonFg,
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 8,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -315,45 +353,49 @@ class _CodeExecutionPanelState extends State<CodeExecutionPanel> {
                           code: _codeController.text,
                           error: _error!,
                         );
-                        Navigator.pop(context); // Close panel to see the response
+                        Navigator.pop(context);
                       },
-                      icon: const Icon(Icons.bug_report_rounded, size: 16, color: Color(0xFFF43F5E)),
-                      label: const Text('FIX'),
+                      icon: Icon(
+                        Icons.bug_report_outlined,
+                        size: 16,
+                        color: palette.danger,
+                      ),
+                      label: const Text('Fix'),
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: const Color(0xFFF43F5E),
-                        side: const BorderSide(color: Color(0xFFF43F5E)),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        foregroundColor: palette.danger,
+                        side: BorderSide(color: palette.border),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
                       ),
                     ),
                     const SizedBox(width: 8),
                   ],
-                  // ── OPTIMIZE button ──
                   OutlinedButton.icon(
                     onPressed: () {
                       final cp = context.read<ChatProvider>();
                       cp.optimizeCode(_codeController.text, widget.language);
                       Navigator.pop(context);
                     },
-                    icon: const Icon(Icons.bolt_rounded, size: 16, color: Color(0xFFF59E0B)),
-                    label: const Text('OPTIMIZE'),
+                    icon: Icon(Icons.tune_rounded, size: 16, color: palette.accent),
+                    label: const Text('Optimize'),
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: const Color(0xFFF59E0B),
-                      side: const BorderSide(color: Color(0xFFF59E0B)),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      foregroundColor: palette.accent,
+                      side: BorderSide(color: palette.border),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),
-                  // ── HOT PATCH button ──
-                  _buildHotPatchButton(isDark),
+                  _buildHotPatchButton(palette),
                   if (_executionTime != null) ...[
                     const SizedBox(width: 12),
                     Text(
                       '${_executionTime}s',
                       style: GoogleFonts.jetBrainsMono(
-                        fontSize: 11,
-                        color: isDark ? Colors.white38 : Colors.black38,
+                        fontSize: 11.5,
+                        color: palette.muted,
                       ),
                     ),
                   ],
@@ -361,14 +403,10 @@ class _CodeExecutionPanelState extends State<CodeExecutionPanel> {
               ),
             ),
           ),
-          
-          const Divider(height: 1),
-
-          // Editor Section
           Expanded(
             flex: 6,
             child: Container(
-              color: isDark ? const Color(0xFF090C10) : const Color(0xFFF6F8FA),
+              color: palette.background,
               child: GestureDetector(
                 onTap: () => _focusNode.requestFocus(),
                 child: TextField(
@@ -377,68 +415,69 @@ class _CodeExecutionPanelState extends State<CodeExecutionPanel> {
                   autofocus: true,
                   maxLines: null,
                   expands: true,
-                  readOnly: false,
-                  enabled: true,
-                  cursorColor: const Color(0xFF238636),
+                  cursorColor: palette.accent,
                   style: GoogleFonts.jetBrainsMono(
-                    fontSize: 14,
+                    fontSize: 13.5,
                     height: 1.5,
-                    color: isDark ? const Color(0xFFE6EDF3) : Colors.black87,
+                    color: palette.text,
                   ),
                   decoration: const InputDecoration(
-                    contentPadding: EdgeInsets.all(20),
+                    contentPadding: EdgeInsets.all(16),
                     border: InputBorder.none,
                   ),
                 ),
               ),
             ),
           ),
-
-          // Terminal Section (with auto-heal notice + images)
+          Divider(height: 1, color: palette.border),
           Expanded(
             flex: 4,
             child: Container(
-              color: const Color(0xFF010409),
-              padding: const EdgeInsets.all(20),
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 300),
-                child: SingleChildScrollView(
-                  key: ValueKey('${_output.length}_${_error?.length}_${_images.length}_$_isRunning'),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      // ── Auto-Heal Notice Banner ──
-                      if (_notice != null)
-                        _buildAutoHealBanner(),
-                      
-                      if (_output.isEmpty && _error == null && !_isRunning && _images.isEmpty)
-                        Text(
-                          'Ready for execution...',
-                          style: GoogleFonts.jetBrainsMono(color: Colors.white24, fontSize: 13),
+              color: palette.isDark ? palette.background : palette.chipSurface,
+              padding: const EdgeInsets.all(16),
+              child: SingleChildScrollView(
+                key: ValueKey('${_output.length}_${_error?.length}_${_images.length}_$_isRunning'),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (_notice != null) _buildAutoHealBanner(palette),
+                    if (_output.isEmpty && _error == null && !_isRunning && _images.isEmpty)
+                      Text(
+                        'Output will appear here after running.',
+                        style: GoogleFonts.jetBrainsMono(
+                          color: palette.muted,
+                          fontSize: 12.5,
                         ),
-                      if (_isRunning)
-                        Text(
-                          'Executing code...',
-                          style: GoogleFonts.jetBrainsMono(color: const Color(0xFF6366F1), fontSize: 13),
-                        ).animate(onPlay: (c) => c.repeat()).shimmer(duration: 1.5.seconds),
-                      if (_output.isNotEmpty)
-                        Text(
-                          _output,
-                          style: GoogleFonts.jetBrainsMono(color: const Color(0xFF7EE787), fontSize: 13),
+                      ),
+                    if (_isRunning)
+                      Text(
+                        'Running...',
+                        style: GoogleFonts.jetBrainsMono(
+                          color: palette.accent,
+                          fontSize: 12.5,
                         ),
-                      if (_error != null)
-                        Text(
-                          _error!,
-                          style: GoogleFonts.jetBrainsMono(color: const Color(0xFFF85149), fontSize: 13),
+                      ),
+                    if (_output.isNotEmpty)
+                      Text(
+                        _output,
+                        style: GoogleFonts.jetBrainsMono(
+                          color: palette.text,
+                          fontSize: 12.5,
                         ),
-                      
-                      // ── Rendered Images (Graphs/Charts) ──
-                      if (_images.isNotEmpty) ...[
-                        const SizedBox(height: 16),
-                        ..._images.map((dataUri) => _buildImageCard(dataUri)),
-                      ],
+                      ),
+                    if (_error != null)
+                      Text(
+                        _error!,
+                        style: GoogleFonts.jetBrainsMono(
+                          color: palette.danger,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                    if (_images.isNotEmpty) ...[
+                      const SizedBox(height: 14),
+                      ..._images.map((dataUri) => _buildImageCard(palette, dataUri)),
                     ],
-                  ),
+                  ],
                 ),
               ),
             ),
@@ -448,125 +487,88 @@ class _CodeExecutionPanelState extends State<CodeExecutionPanel> {
     );
   }
 
-  // ═══════════════════════════════════════════════════
-  // HOT PATCH BUTTON — Premium violet/cyan gradient
-  // ═══════════════════════════════════════════════════
-  Widget _buildHotPatchButton(bool isDark) {
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(8),
-        gradient: const LinearGradient(
-          colors: [Color(0xFF7C3AED), Color(0xFF06B6D4)],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-      ),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: _isPatching ? null : _hotPatch,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _isPatching
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : const Icon(Icons.flash_on_rounded, size: 16, color: Colors.white),
-                const SizedBox(width: 6),
-                Text(
-                  'HOT PATCH',
-                  style: GoogleFonts.jetBrainsMono(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.white,
-                    letterSpacing: 0.5,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
+  Widget _buildHotPatchButton(AppPalette palette) {
+    return OutlinedButton.icon(
+      onPressed: _isPatching ? null : _hotPatch,
+      icon: _isPatching
+          ? SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: palette.accent,
+              ),
+            )
+          : Icon(Icons.flash_on_rounded, size: 16, color: palette.accent),
+      label: const Text('Hot patch'),
+      style: OutlinedButton.styleFrom(
+        foregroundColor: palette.text,
+        side: BorderSide(color: palette.border),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
     );
   }
 
-  // ═══════════════════════════════════════════════════
-  // AUTO-HEAL NOTICE BANNER
-  // ═══════════════════════════════════════════════════
-  Widget _buildAutoHealBanner() {
+  Widget _buildAutoHealBanner(AppPalette palette) {
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(10),
-        gradient: LinearGradient(
-          colors: [
-            const Color(0xFF7C3AED).withValues(alpha: 0.15),
-            const Color(0xFF06B6D4).withValues(alpha: 0.10),
-          ],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        border: Border.all(
-          color: const Color(0xFF7C3AED).withValues(alpha: 0.3),
-          width: 1,
-        ),
+        color: palette.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: palette.border),
       ),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(Icons.healing_rounded, size: 16, color: Color(0xFF7C3AED)),
+          Icon(Icons.healing_outlined, size: 16, color: palette.accent),
           const SizedBox(width: 8),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'AUTO-HEAL',
-                  style: GoogleFonts.jetBrainsMono(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w800,
-                    color: const Color(0xFF7C3AED),
-                    letterSpacing: 1.0,
+                  'Auto-heal',
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: palette.text,
                   ),
                 ),
                 const SizedBox(height: 2),
                 Text(
                   _notice!,
                   style: GoogleFonts.jetBrainsMono(
-                    fontSize: 11,
-                    color: const Color(0xFFB4BCD0),
-                    height: 1.4,
+                    fontSize: 11.5,
+                    color: palette.muted,
                   ),
                 ),
                 if (_autoInstalled.isNotEmpty) ...[
-                  const SizedBox(height: 4),
+                  const SizedBox(height: 6),
                   Wrap(
                     spacing: 6,
-                    children: _autoInstalled.map((pkg) => Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF238636).withValues(alpha: 0.2),
-                        borderRadius: BorderRadius.circular(4),
-                        border: Border.all(color: const Color(0xFF238636).withValues(alpha: 0.4)),
-                      ),
-                      child: Text(
-                        pkg,
-                        style: GoogleFonts.jetBrainsMono(
-                          fontSize: 10,
-                          color: const Color(0xFF7EE787),
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    )).toList(),
+                    children: _autoInstalled
+                        .map(
+                          (pkg) => Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: palette.chipSurface,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: palette.border),
+                            ),
+                            child: Text(
+                              pkg,
+                              style: GoogleFonts.jetBrainsMono(
+                                fontSize: 11,
+                                color: palette.accent,
+                              ),
+                            ),
+                          ),
+                        )
+                        .toList(),
                   ),
                 ],
               ],
@@ -574,20 +576,17 @@ class _CodeExecutionPanelState extends State<CodeExecutionPanel> {
           ),
         ],
       ),
-    ).animate().fadeIn(duration: 400.ms).slideY(begin: -0.1);
+    );
   }
 
-  // ═══════════════════════════════════════════════════
-  // IMAGE CARD — Glassmorphism display for graphs/plots
-  // ═══════════════════════════════════════════════════
-  Widget _buildImageCard(String dataUri) {
+  Widget _buildImageCard(AppPalette palette, String dataUri) {
     final bytes = _decodeBase64Image(dataUri);
     if (bytes == null) {
       return Padding(
         padding: const EdgeInsets.only(bottom: 8),
         child: Text(
-          '⚠️ Failed to decode image.',
-          style: GoogleFonts.jetBrainsMono(color: const Color(0xFFF59E0B), fontSize: 11),
+          'Failed to decode image output.',
+          style: GoogleFonts.jetBrainsMono(color: palette.warning, fontSize: 11.5),
         ),
       );
     }
@@ -595,48 +594,30 @@ class _CodeExecutionPanelState extends State<CodeExecutionPanel> {
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(14),
-        gradient: LinearGradient(
-          colors: [
-            Colors.white.withValues(alpha: 0.06),
-            Colors.white.withValues(alpha: 0.02),
-          ],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        border: Border.all(
-          color: Colors.white.withValues(alpha: 0.10),
-          width: 1,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: const Color(0xFF6366F1).withValues(alpha: 0.08),
-            blurRadius: 24,
-            spreadRadius: -4,
-          ),
-        ],
+        color: palette.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: palette.border),
       ),
+      clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Header
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.04),
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
+              color: palette.chipSurface,
+              border: Border(bottom: BorderSide(color: palette.border)),
             ),
             child: Row(
               children: [
-                const Icon(Icons.auto_graph_rounded, size: 14, color: Color(0xFF06B6D4)),
+                Icon(Icons.auto_graph_rounded, size: 15, color: palette.accent),
                 const SizedBox(width: 6),
                 Text(
-                  'GENERATED OUTPUT',
-                  style: GoogleFonts.jetBrainsMono(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w700,
-                    color: const Color(0xFF06B6D4),
-                    letterSpacing: 1.0,
+                  'Generated output',
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: palette.text,
                   ),
                 ),
                 const Spacer(),
@@ -647,28 +628,24 @@ class _CodeExecutionPanelState extends State<CodeExecutionPanel> {
                       const SnackBar(content: Text('Image data copied to clipboard')),
                     );
                   },
-                  child: const Icon(Icons.copy_rounded, size: 14, color: Color(0xFF606770)),
+                  child: Icon(Icons.copy_rounded, size: 15, color: palette.muted),
                 ),
               ],
             ),
           ),
-          // Image
-          ClipRRect(
-            borderRadius: const BorderRadius.vertical(bottom: Radius.circular(14)),
-            child: Image.memory(
-              bytes,
-              fit: BoxFit.contain,
-              errorBuilder: (_, _, _) => Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text(
-                  '⚠️ Image render failed.',
-                  style: GoogleFonts.jetBrainsMono(color: const Color(0xFFF59E0B), fontSize: 11),
-                ),
+          Image.memory(
+            bytes,
+            fit: BoxFit.contain,
+            errorBuilder: (_, _, _) => Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(
+                'Image render failed.',
+                style: GoogleFonts.jetBrainsMono(color: palette.warning, fontSize: 11.5),
               ),
             ),
           ),
         ],
       ),
-    ).animate().fadeIn(duration: 500.ms).scale(begin: const Offset(0.96, 0.96));
+    );
   }
 }

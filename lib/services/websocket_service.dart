@@ -42,16 +42,16 @@ class WebSocketService {
             final data = jsonDecode(message);
             _messageController.add(data);
           } catch (e) {
-            print('WS Data Error: $e');
+            debugPrint('WS Data Error: $e');
           }
         },
         onDone: () => _handleReconnect(),
         onError: (e) => _handleReconnect(),
       );
       
-      print('Connected to Sync Hub: $wsUrl');
+      debugPrint('Connected to Sync Hub: $wsUrl');
     } catch (e) {
-      print('WS Connection Error: $e');
+      debugPrint('WS Connection Error: $e');
       _handleReconnect();
     }
   }

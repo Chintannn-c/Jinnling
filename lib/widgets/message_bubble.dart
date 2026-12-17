@@ -1,19 +1,23 @@
+import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
-import 'package:ai_coding/providers/chat_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:flutter_animate/flutter_animate.dart';
-import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../models/message.dart';
+import '../providers/chat_provider.dart';
+import '../theme/app_palette.dart';
 import '../utils/code_parser.dart';
 import 'code_block.dart';
 import 'diagram_renderer.dart';
 import 'file_preview_renderer.dart';
 
-/// Chat message bubble with readable code-aware rendering.
-class MessageBubble extends StatelessWidget {
+/// Reading-first chat turn widget: right-aligned subtle bubble for user turns,
+/// edge-to-edge Source Serif 4 Markdown for assistant replies.
+class MessageBubble extends StatefulWidget {
   final Message message;
   final bool isDark;
   final bool isStreaming;
@@ -25,210 +29,225 @@ class MessageBubble extends StatelessWidget {
     this.isStreaming = false,
   });
 
-  bool get isUser => message.role == 'user';
+  @override
+  State<MessageBubble> createState() => _MessageBubbleState();
+}
 
-  // Model-specific color mapping for cinematic glows
-  Color _getAgentColor() {
-    if (isUser) return const Color(0xFF6366F1);
-    final m = (message.modelName ?? '').toLowerCase();
-    if (m.contains('gemini')) return const Color(0xFF4285F4); // Electric Blue
-    if (m.contains('qwen')) return const Color(0xFF00F2FF); // Cyber Cyan
-    if (m.contains('mistral')) return const Color(0xFFFF4B4B); // Security Red
-    if (m.contains('llama') || m.contains('groq')) {
-      return const Color(0xFF00FF88); // Optimizer Green
+class _MessageBubbleState extends State<MessageBubble>
+    with SingleTickerProviderStateMixin {
+  AnimationController? _entranceController;
+  Animation<double>? _fadeAnimation;
+  Animation<Offset>? _slideAnimation;
+
+  bool get _isUser => widget.message.role == 'user';
+
+  @override
+  void initState() {
+    super.initState();
+    if (_isUser) {
+      _entranceController = AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 200),
+      );
+      final curved = CurvedAnimation(
+        parent: _entranceController!,
+        curve: Curves.easeOutCubic,
+      );
+      _fadeAnimation = curved;
+      _slideAnimation = Tween<Offset>(
+        begin: const Offset(0, 8),
+        end: Offset.zero,
+      ).animate(curved);
+      _entranceController!.forward();
     }
-    if (m.contains('gpt') || m.contains('oss')) {
-      return const Color(0xFFFFD700); // Holographic Gold
-    }
-    return const Color(0xFF6366F1); // Default Neural Purple
   }
 
-  bool get isLoadingState => !isUser && message.content.trim().isEmpty && !message.isImage;
+  @override
+  void dispose() {
+    _entranceController?.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final agentColor = _getAgentColor();
-    final isWide = MediaQuery.of(context).size.width > 700;
+    final palette = AppPalette.of(context);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+
+    if (_isUser) {
+      final bubble = _UserMessageBubble(
+        message: widget.message,
+        isDark: widget.isDark,
+        palette: palette,
+      );
+      if (disableAnimations || _entranceController == null) {
+        return RepaintBoundary(child: bubble);
+      }
+      return RepaintBoundary(
+        child: AnimatedBuilder(
+          animation: _entranceController!,
+          builder: (context, child) {
+            return Opacity(
+              opacity: _fadeAnimation!.value,
+              child: Transform.translate(
+                offset: _slideAnimation!.value,
+                child: child,
+              ),
+            );
+          },
+          child: bubble,
+        ),
+      );
+    }
+
+    if (widget.isStreaming) {
+      final chatProvider = context.read<ChatProvider>();
+      return RepaintBoundary(
+        child: ValueListenableBuilder<String>(
+          valueListenable: chatProvider.streamingText,
+          builder: (context, liveText, _) {
+            final effectiveContent =
+                liveText.isNotEmpty ? liveText : widget.message.content;
+            return _AssistantTurn(
+              message: widget.message.copyWith(content: effectiveContent),
+              isDark: widget.isDark,
+              isStreaming: true,
+              palette: palette,
+            );
+          },
+        ),
+      );
+    }
 
     return RepaintBoundary(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        child: Row(
-          mainAxisAlignment: isLoadingState
-              ? MainAxisAlignment.center
-              : (isUser ? MainAxisAlignment.end : MainAxisAlignment.start),
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (isUser || isLoadingState) Spacer(flex: isWide ? 1 : 2),
-
-            Flexible(
-              flex: isWide ? 12 : 10,
-              child: Column(
-                crossAxisAlignment: isLoadingState
-                    ? CrossAxisAlignment.center
-                    : (isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start),
-                children: [
-                  _buildHeader(agentColor),
-                  const SizedBox(height: 8),
-                  Align(
-                    alignment: isLoadingState
-                        ? Alignment.center
-                        : (isUser ? Alignment.centerRight : Alignment.centerLeft),
-                    child: _buildMainBubble(context, agentColor),
-                  ),
-                  if (!isUser && !isStreaming)
-                    _buildFooter(context, agentColor),
-                ],
-              ),
-            ),
-
-            if (!isUser || isLoadingState) Spacer(flex: isWide ? 1 : 2),
-          ],
-        ),
+      child: _AssistantTurn(
+        message: widget.message,
+        isDark: widget.isDark,
+        isStreaming: false,
+        palette: palette,
       ),
     );
   }
+}
 
-  Widget _buildHeader(Color agentColor) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (!isUser) ...[
-            _PulseIndicator(color: agentColor),
-            const SizedBox(width: 8),
-          ],
-          Text(
-            (isUser ? 'You' : (message.modelName ?? 'Code Genie')),
-            style: GoogleFonts.inter(
-              fontSize: 11,
-              fontWeight: FontWeight.w500,
-              letterSpacing: 0,
-              color: isUser
-                  ? (isDark ? const Color(0xFF6B6B6B) : const Color(0xFFA3A3A3))
-                  : const Color(0xFF6B6B6B),
-            ),
-          ),
-          if (isUser) ...[
-            const SizedBox(width: 8),
-            Icon(
-              Icons.person_outline_rounded,
-              size: 12,
-              color: const Color(0xFF6B6B6B),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
+class _UserMessageBubble extends StatelessWidget {
+  final Message message;
+  final bool isDark;
+  final AppPalette palette;
 
-  Widget _buildMainBubble(BuildContext context, Color agentColor) {
-    final isWide = MediaQuery.of(context).size.width > 700;
-    return ConstrainedBox(
-      constraints: BoxConstraints(
-        maxWidth: isUser ? 520 : (isWide ? 680 : double.infinity),
-      ),
-      child: Container(
-            decoration: BoxDecoration(
-              color: isUser
-                  ? (isDark ? const Color(0xFF1C1C1C) : const Color(0xFFF5F5F5))
-                  : Colors.transparent,
-              borderRadius: isUser
-                  ? BorderRadius.circular(8)
-                  : BorderRadius.zero,
-              border: isUser
-                  ? Border.all(
-                      color: isDark
-                          ? const Color(0xFFFFFFFF).withValues(alpha: 0.1)
-                          : const Color(0x00000000).withValues(alpha: 0.08),
-                      width: 1,
-                    )
-                  : Border(
-                      left: BorderSide(
-                        color: agentColor,
-                        width: 2,
-                      ),
-                    ),
-            ),
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(
-                isUser ? 16 : 16,
-                isUser ? 12 : 12,
-                16,
-                12,
+  const _UserMessageBubble({
+    required this.message,
+    required this.isDark,
+    required this.palette,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxBubbleWidth = constraints.maxWidth * 0.80;
+        return Align(
+          alignment: Alignment.centerRight,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxBubbleWidth),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              decoration: BoxDecoration(
+                color: palette.userBubble,
+                borderRadius: BorderRadius.circular(18),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                   if (message.fileId != null) ...[
-                    Consumer<ChatProvider>(
-                      builder: (context, cp, _) {
-                        final staged = cp.selectedFiles.where((f) => f.fileId == message.fileId);
-                        final isImage = message.isImage || 
-                            (staged.isNotEmpty && staged.first.language == 'image') ||
-                            message.content.toLowerCase().contains('screenshot');
-                        
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            if (isImage)
-                              Container(
-                                margin: const EdgeInsets.only(bottom: 8),
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFF89DCEB).withValues(alpha: 0.15),
-                                  borderRadius: BorderRadius.circular(6),
-                                  border: Border.all(
-                                    color: const Color(0xFF89DCEB).withValues(alpha: 0.3),
-                                  ),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const Icon(
-                                      Icons.photo_size_select_actual_rounded,
-                                      color: Color(0xFF89DCEB),
-                                      size: 12,
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Text(
-                                      'Screenshot → UI Code',
-                                      style: GoogleFonts.outfit(
-                                        color: const Color(0xFF89DCEB),
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ).animate().fadeIn(duration: 300.ms),
-                            FilePreviewRenderer(
-                              fileId: message.fileId!,
-                              isDark: isDark,
-                            ),
-                          ],
-                        );
-                      }
+                  if (message.fileId != null) ...[
+                    FilePreviewRenderer(
+                      fileId: message.fileId!,
+                      isDark: isDark,
                     ),
-                    const SizedBox(height: 12),
+                    if (message.content.trim().isNotEmpty)
+                      const SizedBox(height: 10),
                   ],
-                  ..._buildContent(context, agentColor),
+                  if (message.content.trim().isNotEmpty)
+                    SelectionArea(
+                      child: Text(
+                        message.content,
+                        style: GoogleFonts.inter(
+                          fontSize: 15,
+                          height: 1.5,
+                          color: palette.text,
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),
-          )
-          .animate(target: 1)
-          .fadeIn(duration: 200.ms, curve: Curves.easeOut)
-          .slideY(begin: 0.01, end: 0, curve: Curves.easeOut),
+          ),
+        );
+      },
     );
   }
+}
 
-  List<Widget> _buildContent(BuildContext context, Color agentColor) {
-    List<Widget> children = [];
+class _AssistantTurn extends StatefulWidget {
+  final Message message;
+  final bool isDark;
+  final bool isStreaming;
+  final AppPalette palette;
 
-    // Purify content
-    String purified = message.content
+  const _AssistantTurn({
+    required this.message,
+    required this.isDark,
+    required this.isStreaming,
+    required this.palette,
+  });
+
+  @override
+  State<_AssistantTurn> createState() => _AssistantTurnState();
+}
+
+class _AssistantTurnState extends State<_AssistantTurn> {
+  String _bufferedText = '';
+  Timer? _flushTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _bufferedText = widget.message.content;
+  }
+
+  @override
+  void didUpdateWidget(covariant _AssistantTurn oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final incoming = widget.message.content;
+    if (!widget.isStreaming ||
+        MediaQuery.disableAnimationsOf(context) ||
+        incoming.isEmpty) {
+      _flushTimer?.cancel();
+      _bufferedText = incoming;
+      return;
+    }
+
+    if (incoming != _bufferedText) {
+      // Short coalesce buffer prevents layout thrash when tiny deltas burst in.
+      _flushTimer ??= Timer(const Duration(milliseconds: 24), () {
+        _flushTimer = null;
+        if (mounted && _bufferedText != widget.message.content) {
+          setState(() {
+            _bufferedText = widget.message.content;
+          });
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _flushTimer?.cancel();
+    super.dispose();
+  }
+
+  String _purify(String raw) {
+    return raw
         .split('\n')
         .where(
           (line) =>
@@ -236,231 +255,456 @@ class MessageBubble extends StatelessWidget {
               !line.startsWith('[Error:'),
         )
         .join('\n')
-        .trim();
+        .trimRight();
+  }
 
-    if (purified.isEmpty && !message.isImage) {
-      return [
-        _buildMinimalistThinkingIndicator(agentColor)
-      ];
+  /// Closes incomplete inline Markdown tokens during streaming so partial bold,
+  /// italics, inline code, or links never corrupt rendered paragraphs.
+  String _sanitizeInlineMarkdown(String text) {
+    var out = text;
+    if (out.isEmpty) return out;
+
+    final boldCount = RegExp(r'\*\*').allMatches(out).length;
+    if (boldCount.isOdd) {
+      out = '$out**';
     }
 
-    final segments = CodeParser.parse(purified);
-    children.addAll(
-      segments.map((s) {
-        if (s.isDiagram) {
-          if (kIsWeb) {
-            return Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: CodeBlock(
-                code: s.content,
-                language: 'mermaid',
-                isDark: isDark,
-              ),
-            );
-          }
-          return Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: DiagramRenderer(
-              diagramCode: s.content,
-              isStreaming: isStreaming,
-              agentColor: agentColor,
-            ),
-          );
-        } else if (s.isCode) {
-          return Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: CodeBlock(
-              code: s.content,
-              language: s.language,
-              isDark: isDark,
-            ),
-          );
-        } else            return Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: SelectableText(
-                s.content,
-                style: GoogleFonts.inter(
-                  fontSize: 15,
-                  height: 1.7,
-                  color: isUser
-                      ? (isDark ? const Color(0xFFF5F5F5) : const Color(0xFF0A0A0A))
-                      : (isDark
-                            ? const Color(0xFFF5F5F5)
-                            : const Color(0xFF0A0A0A)),
-                  letterSpacing: 0,
-                ),
-              ),
-            );
-        }
-      ).toList(),
-    );
+    final backtickCount =
+        RegExp(r'(?<!`)`(?!`)').allMatches(out).length;
+    if (backtickCount.isOdd) {
+      out = '$out`';
+    }
 
-    return children;
+    return out;
   }
 
-  Widget _buildFooter(BuildContext context, Color agentColor) {
-    return Padding(
-      padding: const EdgeInsets.only(top: 12, left: 8, right: 8),
-      child: Row(
-        mainAxisAlignment: isUser
-            ? MainAxisAlignment.end
-            : MainAxisAlignment.start,
-        children: [
-          if (!isUser) ...[
-            _AgentContributionIcon(agentColor: agentColor),
-            const SizedBox(width: 12),
-            Text(
-              DateFormat.jm().format(message.timestamp.toLocal()),
-              style: GoogleFonts.inter(
-                fontSize: 11,
-                color: const Color(0xFF6B6B6B),
-              ),
-            ),
-            const Spacer(),
-            _ActionIcon(
-              icon: Icons.copy_rounded,
-              color: const Color(0xFF6B6B6B),
-              onTap: () {
-                Clipboard.setData(ClipboardData(text: message.content));
-              },
-            ),
-            const SizedBox(width: 12),
-            _ActionIcon(
-              icon: Icons.auto_fix_high_rounded,
-              color: const Color(0xFF6B6B6B),
-              onTap: () {
-                context.read<ChatProvider>().sendMessage(
-                  prompt: "Explain the architecture of your previous response.",
-                );
-              },
-            ),
-          ],
-          if (isUser)
-            Text(
-              DateFormat.jm().format(message.timestamp.toLocal()),
-              style: GoogleFonts.inter(
-                fontSize: 11,
-                color: const Color(0xFF6B6B6B),
-              ),
-            ),
-        ],
+  MarkdownStyleSheet _buildStyleSheet(AppPalette palette) {
+    final bodyStyle = GoogleFonts.sourceSerif4(
+      fontSize: 16,
+      height: 1.6,
+      color: palette.text,
+    );
+    final uiMuted = GoogleFonts.inter(
+      fontSize: 14,
+      height: 1.5,
+      color: palette.muted,
+    );
+
+    return MarkdownStyleSheet(
+      p: bodyStyle,
+      pPadding: EdgeInsets.zero,
+      blockSpacing: 16,
+      h1: GoogleFonts.sourceSerif4(
+        fontSize: 24,
+        height: 1.35,
+        fontWeight: FontWeight.w700,
+        color: palette.text,
       ),
-    );
-  }
-
-  Widget _buildMinimalistThinkingIndicator(Color agentColor) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF141414) : const Color(0xFFF5F5F5),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(
-          color: isDark ? const Color(0xFFFFFFFF).withValues(alpha: 0.06) : const Color(0x00000000).withValues(alpha: 0.04),
-          width: 1,
+      h2: GoogleFonts.sourceSerif4(
+        fontSize: 20,
+        height: 1.4,
+        fontWeight: FontWeight.w700,
+        color: palette.text,
+      ),
+      h3: GoogleFonts.sourceSerif4(
+        fontSize: 18,
+        height: 1.45,
+        fontWeight: FontWeight.w600,
+        color: palette.text,
+      ),
+      h4: GoogleFonts.sourceSerif4(
+        fontSize: 16,
+        height: 1.5,
+        fontWeight: FontWeight.w600,
+        color: palette.text,
+      ),
+      listBullet: bodyStyle,
+      strong: bodyStyle.copyWith(fontWeight: FontWeight.w700),
+      em: bodyStyle.copyWith(fontStyle: FontStyle.italic),
+      a: bodyStyle.copyWith(
+        color: palette.accent,
+        decoration: TextDecoration.underline,
+        decorationColor: palette.accent.withValues(alpha: 0.6),
+      ),
+      code: GoogleFonts.jetBrainsMono(
+        fontSize: 13.5,
+        height: 1.45,
+        color: palette.text,
+        backgroundColor: palette.inlineCodeBg,
+      ),
+      blockquote: bodyStyle.copyWith(color: palette.muted),
+      blockquotePadding: const EdgeInsets.fromLTRB(14, 6, 8, 6),
+      blockquoteDecoration: BoxDecoration(
+        border: Border(
+          left: BorderSide(color: palette.border, width: 3),
         ),
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ThreePulsingDots(color: const Color(0xFF6B6B6B)),
-              const SizedBox(width: 12),
-              Text(
-                'Thinking...',
-                style: GoogleFonts.inter(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                  color: const Color(0xFF6B6B6B),
-                  letterSpacing: 0,
+      tableHead: uiMuted.copyWith(
+        fontWeight: FontWeight.w600,
+        color: palette.text,
+      ),
+      tableBody: GoogleFonts.inter(
+        fontSize: 14,
+        height: 1.45,
+        color: palette.text,
+      ),
+      tableBorder: TableBorder.all(color: palette.border, width: 1),
+      tableColumnWidth: const IntrinsicColumnWidth(),
+      tableCellsPadding: const EdgeInsets.symmetric(
+        horizontal: 12,
+        vertical: 8,
+      ),
+      horizontalRuleDecoration: BoxDecoration(
+        border: Border(
+          top: BorderSide(color: palette.border, width: 1),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = widget.palette;
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final displayText = _purify(
+      widget.isStreaming ? _bufferedText : widget.message.content,
+    );
+    final isThinking =
+        widget.isStreaming && displayText.trim().isEmpty && !widget.message.isError;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (isThinking)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 2),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _BrandMark(palette: palette),
+                const SizedBox(width: 10),
+                ThreePulsingDots(color: palette.muted),
+                const SizedBox(width: 10),
+                Text(
+                  'Thinking',
+                  style: GoogleFonts.inter(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                    color: palette.muted,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
+          )
+        else ...[
+          Align(
+            alignment: Alignment.centerLeft,
+            child: _BrandMark(palette: palette),
           ),
           const SizedBox(height: 10),
-          Container(
-            height: 2,
-            width: 140,
-            decoration: BoxDecoration(
-              color: isDark ? const Color(0xFF1C1C1C) : const Color(0xFFE5E5E5),
-              borderRadius: BorderRadius.circular(1),
-            ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(1),
-              child: LinearProgressIndicator(
-                backgroundColor: Colors.transparent,
-                valueColor: AlwaysStoppedAnimation(
-                  isDark ? const Color(0xFF8B8BF5) : const Color(0xFF6366F1),
-                ),
+          SelectionArea(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: _buildSegments(
+                context,
+                displayText,
+                palette,
+                disableAnimations,
               ),
             ),
           ),
+          if (widget.message.isError && !widget.isStreaming)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  onPressed: () =>
+                      context.read<ChatProvider>().retryMessage(widget.message),
+                  icon: Icon(
+                    Icons.refresh_rounded,
+                    size: 16,
+                    color: palette.accent,
+                  ),
+                  label: Text(
+                    'Retry',
+                    style: GoogleFonts.inter(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: palette.accent,
+                    ),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    side: BorderSide(color: palette.border),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          if (!widget.isStreaming && !widget.message.isError && displayText.trim().isNotEmpty)
+            _PostStreamActionBar(
+              message: widget.message,
+              palette: palette,
+              disableAnimations: disableAnimations,
+            ),
         ],
-      ),
+      ],
     );
+  }
+
+  List<Widget> _buildSegments(
+    BuildContext context,
+    String text,
+    AppPalette palette,
+    bool disableAnimations,
+  ) {
+    final segments = CodeParser.parse(text);
+    final styleSheet = _buildStyleSheet(palette);
+    final widgets = <Widget>[];
+
+    for (int i = 0; i < segments.length; i++) {
+      final segment = segments[i];
+      final isTrailing = i == segments.length - 1;
+      Widget child;
+
+      if (segment.isDiagram && !kIsWeb && !widget.isStreaming) {
+        child = Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: DiagramRenderer(
+            diagramCode: segment.content,
+            isStreaming: widget.isStreaming,
+            agentColor: palette.accent,
+          ),
+        );
+      } else if (segment.isCode || segment.isDiagram) {
+        child = CodeBlock(
+          key: ValueKey('code_${widget.message.messageId}_$i'),
+          code: segment.content,
+          language: segment.isDiagram ? 'mermaid' : segment.language,
+          isDark: widget.isDark,
+        );
+      } else {
+        final safeMarkdown = (widget.isStreaming && isTrailing)
+            ? _sanitizeInlineMarkdown(segment.content)
+            : segment.content;
+        child = _FadeOnAppear(
+          key: ValueKey('md_${widget.message.messageId}_$i'),
+          animate: widget.isStreaming && isTrailing && !disableAnimations,
+          child: MarkdownBody(
+            data: safeMarkdown,
+            selectable: false,
+            styleSheet: styleSheet,
+            onTapLink: (_, href, _) async {
+              if (href == null) return;
+              final uri = Uri.tryParse(href);
+              if (uri != null) {
+                await launchUrl(uri, mode: LaunchMode.externalApplication);
+              }
+            },
+          ),
+        );
+      }
+
+      widgets.add(child);
+      if (i < segments.length - 1) {
+        widgets.add(const SizedBox(height: 12));
+      }
+    }
+
+    return widgets;
   }
 }
 
-class _PulseIndicator extends StatelessWidget {
-  final Color color;
-  const _PulseIndicator({required this.color});
+class _FadeOnAppear extends StatefulWidget {
+  final Widget child;
+  final bool animate;
+
+  const _FadeOnAppear({
+    super.key,
+    required this.child,
+    required this.animate,
+  });
+
+  @override
+  State<_FadeOnAppear> createState() => _FadeOnAppearState();
+}
+
+class _FadeOnAppearState extends State<_FadeOnAppear>
+    with SingleTickerProviderStateMixin {
+  AnimationController? _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.animate) {
+      _controller = AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 150),
+      )..forward();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    // Static dot — no animation, no glow
-    return Container(
-      width: 6,
-      height: 6,
-      decoration: BoxDecoration(
-        color: color,
-        shape: BoxShape.circle,
-      ),
-    );
+    if (_controller == null) return widget.child;
+    return FadeTransition(opacity: _controller!, child: widget.child);
   }
 }
 
-class _AgentContributionIcon extends StatelessWidget {
-  final Color agentColor;
-  const _AgentContributionIcon({required this.agentColor});
+class _BrandMark extends StatelessWidget {
+  final AppPalette palette;
+  const _BrandMark({required this.palette});
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.all(4),
+      width: 22,
+      height: 22,
       decoration: BoxDecoration(
-        color: Colors.transparent,
-        shape: BoxShape.circle,
-        border: Border.all(color: const Color(0xFF6B6B6B).withValues(alpha: 0.2)),
+        color: palette.surface,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: palette.border),
       ),
-      child: Icon(Icons.hub_rounded, size: 10, color: const Color(0xFF6B6B6B)),
+      padding: const EdgeInsets.all(3),
+      child: Image.asset(
+        'assets/icon/app_icon.png',
+        fit: BoxFit.contain,
+        errorBuilder: (_, _, _) => Icon(
+          Icons.auto_awesome_rounded,
+          size: 14,
+          color: palette.accent,
+        ),
+      ),
     );
   }
 }
 
-class _ActionIcon extends StatelessWidget {
+class _PostStreamActionBar extends StatefulWidget {
+  final Message message;
+  final AppPalette palette;
+  final bool disableAnimations;
+
+  const _PostStreamActionBar({
+    required this.message,
+    required this.palette,
+    required this.disableAnimations,
+  });
+
+  @override
+  State<_PostStreamActionBar> createState() => _PostStreamActionBarState();
+}
+
+class _PostStreamActionBarState extends State<_PostStreamActionBar> {
+  bool _copied = false;
+  Timer? _copiedTimer;
+
+  @override
+  void dispose() {
+    _copiedTimer?.cancel();
+    super.dispose();
+  }
+
+  void _copyMessage() {
+    Clipboard.setData(ClipboardData(text: widget.message.content));
+    _copiedTimer?.cancel();
+    setState(() => _copied = true);
+    _copiedTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = widget.palette;
+    final feedback = widget.message.feedback;
+    final cp = context.read<ChatProvider>();
+
+    return AnimatedOpacity(
+      opacity: 1,
+      duration: widget.disableAnimations
+          ? Duration.zero
+          : const Duration(milliseconds: 150),
+      child: Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _ActionButton(
+              icon: _copied ? Icons.check_rounded : Icons.copy_rounded,
+              tooltip: _copied ? 'Copied' : 'Copy response',
+              color: _copied ? palette.accent : palette.muted,
+              onPressed: _copyMessage,
+            ),
+            _ActionButton(
+              icon: Icons.refresh_rounded,
+              tooltip: 'Retry',
+              color: palette.muted,
+              onPressed: () => cp.retryMessage(widget.message),
+            ),
+            _ActionButton(
+              icon: feedback == 1
+                  ? Icons.thumb_up_rounded
+                  : Icons.thumb_up_outlined,
+              tooltip: 'Helpful',
+              color: feedback == 1 ? palette.accent : palette.muted,
+              onPressed: () =>
+                  cp.setMessageFeedback(widget.message.messageId, 1),
+            ),
+            _ActionButton(
+              icon: feedback == -1
+                  ? Icons.thumb_down_rounded
+                  : Icons.thumb_down_outlined,
+              tooltip: 'Not helpful',
+              color: feedback == -1 ? palette.accent : palette.muted,
+              onPressed: () =>
+                  cp.setMessageFeedback(widget.message.messageId, -1),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ActionButton extends StatelessWidget {
   final IconData icon;
+  final String tooltip;
   final Color color;
-  final VoidCallback onTap;
-  const _ActionIcon({
+  final VoidCallback onPressed;
+
+  const _ActionButton({
     required this.icon,
+    required this.tooltip,
     required this.color,
-    required this.onTap,
+    required this.onPressed,
   });
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: Icon(icon, size: 14, color: const Color(0xFF6B6B6B)),
+    return IconButton(
+      icon: Icon(icon, size: 16, color: color),
+      tooltip: tooltip,
+      onPressed: onPressed,
+      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+      padding: const EdgeInsets.all(6),
+      splashRadius: 16,
     );
   }
 }
 
-
-
+/// Three soft pulsing dots on a 1.2 s loop respecting reduce-motion settings.
 class ThreePulsingDots extends StatefulWidget {
   final Color color;
   const ThreePulsingDots({super.key, required this.color});
@@ -470,61 +714,74 @@ class ThreePulsingDots extends StatefulWidget {
 }
 
 class _ThreePulsingDotsState extends State<ThreePulsingDots>
-    with TickerProviderStateMixin {
-  late List<AnimationController> _controllers;
+    with SingleTickerProviderStateMixin {
+  late AnimationController _controller;
 
   @override
   void initState() {
     super.initState();
-    _controllers = List.generate(3, (index) {
-      return AnimationController(
-        vsync: this,
-        duration: const Duration(milliseconds: 600),
-      );
-    });
-
-    _startAnimations();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1200),
+    )..repeat();
   }
 
-  void _startAnimations() async {
-    for (int i = 0; i < 3; i++) {
-      if (!mounted) return;
-      await Future.delayed(const Duration(milliseconds: 150));
-      if (mounted) {
-        _controllers[i].repeat(reverse: true);
-      }
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _controller.stop();
+    } else if (!_controller.isAnimating) {
+      _controller.repeat();
     }
   }
 
   @override
   void dispose() {
-    for (var controller in _controllers) {
-      controller.dispose();
-    }
+    _controller.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: List.generate(3, (index) {
-        return FadeTransition(
-          opacity: CurvedAnimation(
-            parent: _controllers[index],
-            curve: Curves.easeInOut,
-          ),
-          child: Container(
-            width: 5,
-            height: 5,
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    if (disableAnimations) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: List.generate(3, (_) {
+          return Container(
+            width: 6,
+            height: 6,
             margin: const EdgeInsets.symmetric(horizontal: 2.5),
             decoration: BoxDecoration(
-              color: widget.color,
+              color: widget.color.withValues(alpha: 0.65),
               shape: BoxShape.circle,
             ),
-          ),
+          );
+        }),
+      );
+    }
+
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: List.generate(3, (index) {
+            final phase = (_controller.value - index * 0.18) % 1.0;
+            final alpha = 0.25 + 0.65 * (0.5 + 0.5 * math.sin(phase * 2 * math.pi));
+            return Container(
+              width: 6,
+              height: 6,
+              margin: const EdgeInsets.symmetric(horizontal: 2.5),
+              decoration: BoxDecoration(
+                color: widget.color.withValues(alpha: alpha),
+                shape: BoxShape.circle,
+              ),
+            );
+          }),
         );
-      }),
+      },
     );
   }
 }

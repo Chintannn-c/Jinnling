@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import '../../theme/app_palette.dart';
+import '../design/app_primitives.dart';
 
-/// A clean, flat card with optional border. No blur, no glow.
+/// Calm card surface aligned with [AppPalette] (replaces legacy blur/glow card).
 class GlassCard extends StatelessWidget {
   final Widget child;
   final EdgeInsetsGeometry? padding;
@@ -17,7 +19,7 @@ class GlassCard extends StatelessWidget {
     required this.child,
     this.padding,
     this.margin,
-    this.borderRadius = 10,
+    this.borderRadius = 16,
     this.blur = 0,
     this.glowColor,
     this.glowIntensity = 0,
@@ -27,39 +29,14 @@ class GlassCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
-    Widget card = Container(
-      padding: padding ?? const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1C1C1C) : const Color(0xFFF5F5F5),
-        borderRadius: BorderRadius.circular(borderRadius),
-        border: showBorder
-            ? Border.all(
-                color: isDark
-                    ? const Color(0xFFFFFFFF).withValues(alpha: 0.1)
-                    : const Color(0x00000000).withValues(alpha: 0.08),
-                width: 1.0,
-              )
-            : null,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.12),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
+    final palette = AppPalette.of(context);
+    return AppCard(
+      padding: padding ?? const EdgeInsets.all(16),
+      margin: margin,
+      radius: borderRadius,
+      onTap: onTap,
+      borderColor: showBorder ? palette.border : Colors.transparent,
       child: child,
     );
-
-    if (margin != null) {
-      card = Padding(padding: margin!, child: card);
-    }
-
-    if (onTap != null) {
-      return GestureDetector(onTap: onTap, child: card);
-    }
-    return card;
   }
 }

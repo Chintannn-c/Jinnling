@@ -46,7 +46,6 @@ dependencies:
   
   # New: Animations & Auth Utilities
   flutter_animate: ^4.5.2
-  jwt_decoder: ^2.0.1
   google_sign_in: ^6.2.1
   flutter_secure_storage: ^9.0.0
   flutter_markdown: ^0.7.3+1

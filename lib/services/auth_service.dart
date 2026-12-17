@@ -54,6 +54,39 @@ class AuthService {
 
   bool _isSigningIn = false;
 
+  String _extractErrorMessage(http.Response response, String fallback) {
+    try {
+      final body = jsonDecode(response.body);
+      if (body is Map<String, dynamic>) {
+        final detail = body['detail'];
+        if (detail is String && detail.isNotEmpty) return detail;
+        if (detail is List && detail.isNotEmpty && detail.first is Map) {
+          final msg = (detail.first as Map)['msg'];
+          if (msg is String && msg.isNotEmpty) return msg;
+        }
+      }
+    } catch (_) {}
+    return '$fallback (${response.statusCode})';
+  }
+
+  Map<String, String> get _authHeaders => {
+        'Content-Type': 'application/json',
+        'Bypass-Tunnel-Reminder': 'true',
+        'ngrok-skip-browser-warning': 'true',
+        'X-Platform': kIsWeb
+            ? 'Web'
+            : (defaultTargetPlatform == TargetPlatform.iOS
+                ? 'iOS'
+                : (defaultTargetPlatform == TargetPlatform.android ? 'Android' : 'Desktop')),
+        'X-Device-Name': kIsWeb
+            ? 'Browser'
+            : (defaultTargetPlatform == TargetPlatform.macOS
+                ? 'macOS Desktop'
+                : (defaultTargetPlatform == TargetPlatform.windows
+                    ? 'Windows Desktop'
+                    : (defaultTargetPlatform == TargetPlatform.linux ? 'Linux Desktop' : 'Native Client'))),
+      };
+
   /// Login with Google (Direct OAuth2, no Firebase)
   Future<User> loginWithGoogle() async {
     if (_isSigningIn) {
@@ -63,38 +96,38 @@ class AuthService {
     _isSigningIn = true;
     final stopwatch = Stopwatch()..start();
     try {
-      print('🚀 [AuthService] Initiating Google Sign-In...');
+      debugPrint('🚀 [AuthService] Initiating Google Sign-In...');
       
       // Try silent sign-in first with a more reasonable timeout
       GoogleSignInAccount? googleUser;
       try {
-        print('📡 [AuthService] Attempting silent sign-in...');
+        debugPrint('📡 [AuthService] Attempting silent sign-in...');
         googleUser = await _googleSignIn.signInSilently().timeout(
           const Duration(seconds: 5), // Increased from 1s to 5s for better reliability
           onTimeout: () {
-            print('📡 [AuthService] Silent sign-in timed out after 5s');
+            debugPrint('📡 [AuthService] Silent sign-in timed out after 5s');
             return null;
           },
         );
       } catch (e) {
-        print('📡 [AuthService] Silent sign-in error: $e');
+        debugPrint('📡 [AuthService] Silent sign-in error: $e');
       }
       
       if (googleUser == null) {
-        print('📡 [AuthService] No silent session, launching interactive popup...');
+        debugPrint('📡 [AuthService] No silent session, launching interactive popup...');
         googleUser = await _googleSignIn.signIn();
       }
       
       if (googleUser == null) {
-        print('⚠️ [AuthService] Sign-in cancelled by user.');
+        debugPrint('⚠️ [AuthService] Sign-in cancelled by user.');
         throw Exception('Google sign-in cancelled');
       }
       
-      print('✅ [AuthService] Google account selected (${stopwatch.elapsedMilliseconds}ms): ${googleUser.email}');
+      debugPrint('✅ [AuthService] Google account selected (${stopwatch.elapsedMilliseconds}ms): ${googleUser.email}');
       
       final authStart = stopwatch.elapsedMilliseconds;
       final GoogleSignInAuthentication googleAuth = await googleUser.authentication;
-      print('🛡️ [AuthService] Google Tokens retrieved (${stopwatch.elapsedMilliseconds - authStart}ms)');
+      debugPrint('🛡️ [AuthService] Google Tokens retrieved (${stopwatch.elapsedMilliseconds - authStart}ms)');
       
       final String? idToken = googleAuth.idToken;
       if (idToken == null) {
@@ -102,41 +135,29 @@ class AuthService {
       }
 
       // Send ID token to our backend
-      print('📤 [AuthService] Verifying with backend...');
+      debugPrint('📤 [AuthService] Verifying with backend...');
       final backendStart = stopwatch.elapsedMilliseconds;
       final response = await _client.post(
         Uri.parse('${ApiConfig.baseUrl}${ApiConfig.googleLogin}'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Bypass-Tunnel-Reminder': 'true',
-          'ngrok-skip-browser-warning': 'true',
-          'X-Platform': kIsWeb ? 'Web' : (defaultTargetPlatform == TargetPlatform.iOS ? 'iOS' : (defaultTargetPlatform == TargetPlatform.android ? 'Android' : 'Desktop')),
-          'X-Device-Name': kIsWeb ? 'Browser' : (defaultTargetPlatform == TargetPlatform.macOS ? 'macOS Desktop' : (defaultTargetPlatform == TargetPlatform.windows ? 'Windows Desktop' : (defaultTargetPlatform == TargetPlatform.linux ? 'Linux Desktop' : 'Native Client'))),
-        },
+        headers: _authHeaders,
         body: jsonEncode({'id_token': idToken}),
       ).timeout(const Duration(seconds: 15)); // Add timeout to backend call
 
-      print('📥 [AuthService] Backend responded (${stopwatch.elapsedMilliseconds - backendStart}ms) with status: ${response.statusCode}');
+      debugPrint('📥 [AuthService] Backend responded (${stopwatch.elapsedMilliseconds - backendStart}ms) with status: ${response.statusCode}');
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
         final user = User.fromJson(data);
         await _saveSession(user);
-        print('✨ [AuthService] Login complete! Total time: ${stopwatch.elapsedMilliseconds}ms');
+        debugPrint('✨ [AuthService] Login complete! Total time: ${stopwatch.elapsedMilliseconds}ms');
         return user;
       } else {
-        String errorDetail;
-        try {
-          final data = jsonDecode(response.body);
-          errorDetail = data['detail'] ?? 'Authentication failed (${response.statusCode})';
-        } catch (_) {
-          errorDetail = 'Backend error (${response.statusCode}). Please check server logs.';
-        }
-        print('❌ [AuthService] Backend Auth Error: $errorDetail');
+        final errorDetail = _extractErrorMessage(response, 'Backend error');
+        debugPrint('❌ [AuthService] Backend Auth Error: $errorDetail');
         throw Exception(errorDetail);
       }
     } catch (e) {
-      print('❌ [AuthService] Google Login Failed: $e');
+      debugPrint('❌ [AuthService] Google Login Failed: $e');
       if (e.toString().contains('cancelled')) {
         throw Exception('Sign-in was cancelled.');
       }
@@ -149,17 +170,14 @@ class AuthService {
 
   /// Login with email and password
   Future<User> login(String email, String password) async {
-    final response = await _client.post(
-      Uri.parse('${ApiConfig.baseUrl}${ApiConfig.login}'),
-      headers: {
-        'Content-Type': 'application/json',
-        'Bypass-Tunnel-Reminder': 'true',
-        'ngrok-skip-browser-warning': 'true',
-        'X-Platform': kIsWeb ? 'Web' : (defaultTargetPlatform == TargetPlatform.iOS ? 'iOS' : (defaultTargetPlatform == TargetPlatform.android ? 'Android' : 'Desktop')),
-        'X-Device-Name': kIsWeb ? 'Browser' : (defaultTargetPlatform == TargetPlatform.macOS ? 'macOS Desktop' : (defaultTargetPlatform == TargetPlatform.windows ? 'Windows Desktop' : (defaultTargetPlatform == TargetPlatform.linux ? 'Linux Desktop' : 'Native Client'))),
-      },
-      body: jsonEncode({'email': email, 'password': password}),
-    );
+    final normalizedEmail = email.trim().toLowerCase();
+    final response = await _client
+        .post(
+          Uri.parse('${ApiConfig.baseUrl}${ApiConfig.login}'),
+          headers: _authHeaders,
+          body: jsonEncode({'email': normalizedEmail, 'password': password}),
+        )
+        .timeout(const Duration(seconds: 15));
 
     if (response.statusCode == 200) {
       final data = jsonDecode(response.body);
@@ -167,28 +185,24 @@ class AuthService {
       await _saveSession(user);
       return user;
     } else {
-      final error = jsonDecode(response.body)['detail'] ?? 'Login failed';
-      throw Exception(error);
+      throw Exception(_extractErrorMessage(response, 'Login failed'));
     }
   }
 
   /// Register new user
   Future<User> register(String email, String password, String fullName) async {
-    final response = await _client.post(
-      Uri.parse('${ApiConfig.baseUrl}${ApiConfig.register}'),
-      headers: {
-        'Content-Type': 'application/json',
-        'Bypass-Tunnel-Reminder': 'true',
-        'ngrok-skip-browser-warning': 'true',
-        'X-Platform': kIsWeb ? 'Web' : (defaultTargetPlatform == TargetPlatform.iOS ? 'iOS' : (defaultTargetPlatform == TargetPlatform.android ? 'Android' : 'Desktop')),
-        'X-Device-Name': kIsWeb ? 'Browser' : (defaultTargetPlatform == TargetPlatform.macOS ? 'macOS Desktop' : (defaultTargetPlatform == TargetPlatform.windows ? 'Windows Desktop' : (defaultTargetPlatform == TargetPlatform.linux ? 'Linux Desktop' : 'Native Client'))),
-      },
-      body: jsonEncode({
-        'email': email,
-        'password': password,
-        'full_name': fullName,
-      }),
-    );
+    final normalizedEmail = email.trim().toLowerCase();
+    final response = await _client
+        .post(
+          Uri.parse('${ApiConfig.baseUrl}${ApiConfig.register}'),
+          headers: _authHeaders,
+          body: jsonEncode({
+            'email': normalizedEmail,
+            'password': password,
+            'full_name': fullName.trim(),
+          }),
+        )
+        .timeout(const Duration(seconds: 15));
 
     if (response.statusCode == 200) {
       final data = jsonDecode(response.body);
@@ -196,9 +210,7 @@ class AuthService {
       await _saveSession(user);
       return user;
     } else {
-      final error =
-          jsonDecode(response.body)['detail'] ?? 'Registration failed';
-      throw Exception(error);
+      throw Exception(_extractErrorMessage(response, 'Registration failed'));
     }
   }
 
@@ -234,28 +246,34 @@ class AuthService {
     );
   }
 
-  /// Request password reset
-  Future<void> forgotPassword(String email) async {
-    final response = await _client.post(
-      Uri.parse('${ApiConfig.baseUrl}${ApiConfig.forgotPassword}'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'email': email}),
-    );
-
-    if (response.statusCode != 200) {
-      final error =
-          jsonDecode(response.body)['detail'] ??
-          'Password reset request failed';
-      throw Exception(error);
-    }
-  }
-
-  /// Clear session
+  /// Revoke session server-side (best-effort) and clear local auth storage
   Future<void> signOut() async {
+    final token = await _secureStorage.read(key: 'token');
+    if (token != null && token.isNotEmpty) {
+      try {
+        await _client
+            .post(
+              Uri.parse('${ApiConfig.baseUrl}${ApiConfig.logout}'),
+              headers: {
+                ..._authHeaders,
+                'Authorization': 'Bearer $token',
+              },
+            )
+            .timeout(const Duration(seconds: 5));
+      } catch (e) {
+        debugPrint('⚠️ [AuthService] Server logout failed (clearing local session anyway): $e');
+      }
+    }
+
     await _secureStorage.delete(key: 'token');
     final prefs = await SharedPreferences.getInstance();
-    await prefs.clear();
+    await prefs.remove('user_id');
+    await prefs.remove('email');
+    await prefs.remove('full_name');
+    await prefs.remove('picture_url');
     // Also sign out from Google to allow switching accounts
-    await _googleSignIn.signOut();
+    try {
+      await _googleSignIn.signOut();
+    } catch (_) {}
   }
 }

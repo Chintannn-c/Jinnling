@@ -1,16 +1,14 @@
-import 'dart:ui';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:provider/provider.dart';
 import 'package:http/http.dart' as http;
-import 'package:flutter_animate/flutter_animate.dart';
-import '../../providers/auth_provider.dart';
-import '../../providers/theme_provider.dart';
-import '../../providers/settings_provider.dart';
+import 'package:provider/provider.dart';
 import '../../config/api_config.dart';
-import '../../widgets/settings/glass_card.dart';
+import '../../providers/auth_provider.dart';
+import '../../providers/settings_provider.dart';
+import '../../theme/app_palette.dart';
+import '../../widgets/design/app_primitives.dart';
 import '../../widgets/settings/settings_toggle.dart';
 
 class AccountPage extends StatefulWidget {
@@ -21,29 +19,23 @@ class AccountPage extends StatefulWidget {
 }
 
 class _AccountPageState extends State<AccountPage> {
-  // Loading and Persistence States
   bool _isLoading = true;
   bool _syncing = false;
   bool _syncFailed = false;
 
-  // Hydrated User States
   String _fullName = 'Code Genie User';
   String _email = '';
   String? _pictureUrl;
   bool _twoFactor = false;
   bool _biometric = true;
 
-  // Dynamic Lists & Maps from Backend
   Map<String, dynamic> _connections = {
     'Google': true,
     'GitHub': false,
     'OpenRouter': true,
-    'Groq': true
+    'Groq': true,
   };
-  Map<String, dynamic> _usage = {'used': 4210891, 'limit': 10000000};
-  List<dynamic> _activeSessions = [];
-
-  // API Key local edit controller variables
+  Map<String, dynamic> _usage = {'used': 0, 'limit': 0};
   bool _showKeyPanel = false;
 
   @override
@@ -52,81 +44,78 @@ class _AccountPageState extends State<AccountPage> {
     _fetchProfile();
   }
 
-  // --- API SERVICE INTEGRATION HANDLERS ---
-
   Future<void> _fetchProfile({bool background = false}) async {
-    if (!background) {
-      setState(() {
+    setState(() {
+      if (!background) {
         _isLoading = true;
-        _syncFailed = false;
-      });
-    } else {
-      setState(() {
+      } else {
         _syncing = true;
-        _syncFailed = false;
-      });
-    }
+      }
+      _syncFailed = false;
+    });
 
-    final ap = context.read<AuthProvider>();
-    final token = ap.user?.token;
-
+    final token = context.read<AuthProvider>().user?.token;
     try {
-      final url = Uri.parse('${ApiConfig.baseUrl}/api/auth/profile');
-      final response = await http.get(
-        url,
-        headers: {
-          'Content-Type': 'application/json',
-          'Bypass-Tunnel-Reminder': 'true',
-          'ngrok-skip-browser-warning': 'true',
-          if (token != null) 'Authorization': 'Bearer $token',
-        },
-      ).timeout(const Duration(seconds: 8));
+      final response = await http
+          .get(
+            Uri.parse('${ApiConfig.baseUrl}/api/auth/profile'),
+            headers: {
+              'Content-Type': 'application/json',
+              'Bypass-Tunnel-Reminder': 'true',
+              'ngrok-skip-browser-warning': 'true',
+              if (token != null) 'Authorization': 'Bearer $token',
+            },
+          )
+          .timeout(const Duration(seconds: 8));
 
       if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        if (mounted) {
-          setState(() {
-            _fullName = data['full_name'] ?? 'Code Genie User';
-            _email = data['email'] ?? '';
-            _pictureUrl = data['picture_url'];
-            _twoFactor = data['two_factor'] ?? false;
-            _biometric = data['biometric'] ?? true;
-            _connections = data['connections'] ?? {};
-            _usage = data['usage'] ?? {'used': 4210891, 'limit': 10000000};
-            _activeSessions = data['active_sessions'] ?? [];
-            _isLoading = false;
-            _syncing = false;
-          });
-        }
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        if (!mounted) return;
+        setState(() {
+          _fullName = data['full_name'] ?? _fullName;
+          _email = data['email'] ?? _email;
+          _pictureUrl = data['picture_url'];
+          _twoFactor = data['two_factor'] ?? false;
+          _biometric = data['biometric'] ?? true;
+          _connections =
+              Map<String, dynamic>.from(data['connections'] ?? _connections);
+          _usage = Map<String, dynamic>.from(data['usage'] ?? _usage);
+          _isLoading = false;
+          _syncing = false;
+        });
       } else {
         throw Exception('Server error: ${response.statusCode}');
       }
-    } catch (e) {
-      print('❌ [AccountPage] Fetch Profile Error: $e');
-      if (mounted) {
-        setState(() {
-          _isLoading = false;
-          _syncing = false;
-          _syncFailed = true;
-        });
-        _showToast('Failed to hydrate settings from server. Running in offline fallback mode.', isError: true);
-      }
+    } catch (_) {
+      if (!mounted) return;
+      final fallbackUser = context.read<AuthProvider>().user;
+      setState(() {
+        if (fallbackUser != null) {
+          _fullName = fallbackUser.fullName ?? _fullName;
+          _email = fallbackUser.email;
+          _pictureUrl ??= fallbackUser.pictureUrl;
+        }
+        _isLoading = false;
+        _syncing = false;
+        _syncFailed = true;
+      });
     }
   }
 
-  Future<void> _updateSecuritySettings(bool twoFactor, bool biometric, {String? code}) async {
+  Future<void> _updateSecuritySettings(
+    bool twoFactor,
+    bool biometric, {
+    String? code,
+  }) async {
     setState(() {
       _syncing = true;
       _syncFailed = false;
     });
 
-    final ap = context.read<AuthProvider>();
-    final token = ap.user?.token;
-
+    final token = context.read<AuthProvider>().user?.token;
     try {
-      final url = Uri.parse('${ApiConfig.baseUrl}/api/auth/security/update');
       final response = await http.post(
-        url,
+        Uri.parse('${ApiConfig.baseUrl}/api/auth/security/update'),
         headers: {
           'Content-Type': 'application/json',
           if (token != null) 'Authorization': 'Bearer $token',
@@ -139,27 +128,23 @@ class _AccountPageState extends State<AccountPage> {
       );
 
       if (response.statusCode == 200) {
-        if (mounted) {
-          setState(() {
-            _twoFactor = twoFactor;
-            _biometric = biometric;
-            _syncing = false;
-          });
-        }
-        // Proactively refresh profile logs
+        if (!mounted) return;
+        setState(() {
+          _twoFactor = twoFactor;
+          _biometric = biometric;
+          _syncing = false;
+        });
         _fetchProfile(background: true);
       } else {
         throw Exception('Sync failed: ${response.statusCode}');
       }
-    } catch (e) {
-      print('❌ [AccountPage] Security Update Error: $e');
-      if (mounted) {
-        setState(() {
-          _syncing = false;
-          _syncFailed = true;
-        });
-        _showToast('Persistence failed. Reverting security changes.', isError: true);
-      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _syncing = false;
+        _syncFailed = true;
+      });
+      _showToast('Could not update security setting.', isError: true);
     }
   }
 
@@ -169,69 +154,22 @@ class _AccountPageState extends State<AccountPage> {
     final userEmail = ap.user?.email ?? _email;
 
     try {
-      final url = Uri.parse('${ApiConfig.baseUrl}/api/auth/security/send-code');
       final response = await http.post(
-        url,
+        Uri.parse('${ApiConfig.baseUrl}/api/auth/security/send-code'),
         headers: {
           'Content-Type': 'application/json',
           if (token != null) 'Authorization': 'Bearer $token',
         },
-        body: jsonEncode({
-          'email': userEmail,
-        }),
+        body: jsonEncode({'email': userEmail}),
       );
-
       if (response.statusCode == 200) {
-        final res = jsonDecode(response.body);
-        _showToast('Verification code sent to $userEmail!');
-        return res['dev_code']?.toString();
-      } else {
-        throw Exception('Failed to send code: ${response.statusCode}');
+        _showToast('Verification code sent to $userEmail');
+        return null;
       }
-    } catch (e) {
-      print('❌ [AccountPage] Send Code Error: $e');
-      _showToast('Failed to dispatch validation email.', isError: true);
+      throw Exception('Status ${response.statusCode}');
+    } catch (_) {
+      _showToast('Failed to send verification code.', isError: true);
       return null;
-    }
-  }
-
-  Future<void> _revokeSessionOnBackend(String sessionId) async {
-    // Optimistic UI updates
-    setState(() {
-      _activeSessions.removeWhere((s) => s['session_id'] == sessionId);
-      _syncing = true;
-    });
-
-    final ap = context.read<AuthProvider>();
-    final token = ap.user?.token;
-
-    try {
-      final url = Uri.parse('${ApiConfig.baseUrl}/api/auth/sessions/revoke');
-      final response = await http.post(
-        url,
-        headers: {
-          'Content-Type': 'application/json',
-          if (token != null) 'Authorization': 'Bearer $token',
-        },
-        body: jsonEncode({'session_id': sessionId}),
-      );
-
-      if (response.statusCode == 200) {
-        if (mounted) {
-          setState(() => _syncing = false);
-          _showToast('Active device session revoked successfully.');
-        }
-        _fetchProfile();
-      } else {
-        throw Exception('Revocation failed: ${response.statusCode}');
-      }
-    } catch (e) {
-      print('❌ [AccountPage] Session Revoke Error: $e');
-      if (mounted) {
-        setState(() => _syncing = false);
-        _showToast('Could not revoke device session. Please check connection.', isError: true);
-        _fetchProfile(); // reload original states
-      }
     }
   }
 
@@ -241,1535 +179,1002 @@ class _AccountPageState extends State<AccountPage> {
       _syncing = true;
     });
 
-    final ap = context.read<AuthProvider>();
-    final token = ap.user?.token;
-
+    final token = context.read<AuthProvider>().user?.token;
     try {
-      final url = Uri.parse('${ApiConfig.baseUrl}/api/auth/providers/toggle');
       final response = await http.post(
-        url,
+        Uri.parse('${ApiConfig.baseUrl}/api/auth/providers/toggle'),
         headers: {
           'Content-Type': 'application/json',
           if (token != null) 'Authorization': 'Bearer $token',
         },
-        body: jsonEncode({
-          'provider': provider,
-          'connected': connected,
-        }),
+        body: jsonEncode({'provider': provider, 'connected': connected}),
       );
-
       if (response.statusCode == 200) {
-        if (mounted) {
-          setState(() => _syncing = false);
-        }
-        _fetchProfile();
+        if (mounted) setState(() => _syncing = false);
+        _fetchProfile(background: true);
       } else {
-        throw Exception('Failed to toggle provider: ${response.statusCode}');
+        throw Exception('Status ${response.statusCode}');
       }
-    } catch (e) {
-      print('❌ [AccountPage] Provider Toggle Error: $e');
+    } catch (_) {
       if (mounted) {
         setState(() => _syncing = false);
-        _showToast('Provider settings synchronization failed.', isError: true);
-        _fetchProfile();
+        _showToast('Could not update provider connection.', isError: true);
+        _fetchProfile(background: true);
       }
     }
   }
 
   Future<void> _exportGdprData() async {
-    _showToast('Compressing GDPR data export package...');
-    final ap = context.read<AuthProvider>();
-    final token = ap.user?.token;
+    _showToast('Preparing data export...');
+    final token = context.read<AuthProvider>().user?.token;
 
     try {
-      final url = Uri.parse('${ApiConfig.baseUrl}/api/auth/privacy/export');
       final response = await http.post(
-        url,
+        Uri.parse('${ApiConfig.baseUrl}/api/auth/privacy/export'),
         headers: {
           'Content-Type': 'application/json',
           if (token != null) 'Authorization': 'Bearer $token',
         },
       );
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final prettyJson = const JsonEncoder.withIndent('  ').convert(data);
-
-        // Show a premium high-fidelity scrollable copyable Dialog
-        if (mounted) {
-          showDialog(
-            context: context,
-            builder: (ctx) {
-              final isDark = Theme.of(context).brightness == Brightness.dark;
-              return BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-                child: AlertDialog(
-                  backgroundColor: isDark ? const Color(0xFF141416) : Colors.white,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-                  title: Row(
-                    children: [
-                      const Icon(Icons.download_done_rounded, color: Color(0xFF10B981)),
-                      const SizedBox(width: 10),
-                      Text(
-                        'Data Export Ready',
-                        style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w900, fontSize: 18),
-                      ),
-                    ],
-                  ),
-                  content: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'All conversation transcripts, model logs, and profile records have been compiled into a secure JSON package.',
-                        style: GoogleFonts.plusJakartaSans(fontSize: 12, fontWeight: FontWeight.w500, height: 1.45, color: isDark ? Colors.white70 : Colors.black54),
-                      ),
-                      const SizedBox(height: 14),
-                      Container(
-                        height: 180,
-                        width: double.maxFinite,
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: isDark ? Colors.black26 : Colors.black.withValues(alpha: 0.05),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: isDark ? Colors.white10 : Colors.black12),
-                        ),
-                        child: SingleChildScrollView(
-                          child: Text(
-                            prettyJson,
-                            style: GoogleFonts.jetBrainsMono(fontSize: 10, color: isDark ? Colors.white54 : Colors.black87),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(ctx),
-                      child: Text('Close', style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w600, color: isDark ? Colors.white38 : Colors.black38)),
-                    ),
-                    ElevatedButton(
-                      onPressed: () {
-                        Clipboard.setData(ClipboardData(text: prettyJson));
-                        Navigator.pop(ctx);
-                        _showToast('Copied JSON export package to clipboard!');
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF6366F1),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                      child: Text('Copy JSON', style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.bold, color: Colors.white)),
-                    ),
-                  ],
-                ),
-              );
-            },
-          );
-        }
-      } else {
-        throw Exception('Export failed: ${response.statusCode}');
+      if (response.statusCode != 200) {
+        throw Exception('Status ${response.statusCode}');
       }
-    } catch (e) {
-      print('❌ [AccountPage] Data Export Error: $e');
-      _showToast('Failed to compile data export package.', isError: true);
+
+      final prettyJson =
+          const JsonEncoder.withIndent('  ').convert(jsonDecode(response.body));
+      if (!mounted) return;
+
+      final palette = AppPalette.of(context);
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AppModalCard(
+          maxWidth: 480,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Data export ready',
+                style: GoogleFonts.inter(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  color: palette.text,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Your profile, transcripts, and configuration export.',
+                style: GoogleFonts.inter(fontSize: 13, color: palette.muted),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                height: 180,
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: palette.chipSurface,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: palette.border),
+                ),
+                child: SingleChildScrollView(
+                  child: SelectableText(
+                    prettyJson,
+                    style: GoogleFonts.jetBrainsMono(
+                      fontSize: 11,
+                      color: palette.text,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: prettyJson));
+                      Navigator.of(ctx).pop();
+                      _showToast('Export JSON copied to clipboard.');
+                    },
+                    child: Text(
+                      'Copy JSON',
+                      style: GoogleFonts.inter(
+                        fontWeight: FontWeight.w600,
+                        color: palette.accent,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppPalette.ctaBg,
+                      foregroundColor: AppPalette.ctaFg,
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    child: Text(
+                      'Close',
+                      style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+    } catch (_) {
+      _showToast('Failed to export data.', isError: true);
     }
   }
 
   Future<void> _clearAiMemoryTranscripts() async {
-    _showToast('Erasing contextual databases and model indices...');
-    final ap = context.read<AuthProvider>();
-    final token = ap.user?.token;
-
+    _showToast('Clearing contextual memory...');
+    final token = context.read<AuthProvider>().user?.token;
     try {
-      final url = Uri.parse('${ApiConfig.baseUrl}/api/auth/privacy/clear-memory');
       final response = await http.post(
-        url,
+        Uri.parse('${ApiConfig.baseUrl}/api/auth/privacy/clear-memory'),
         headers: {
           'Content-Type': 'application/json',
           if (token != null) 'Authorization': 'Bearer $token',
         },
       );
-
       if (response.statusCode == 200) {
-        _showToast('All indexing states and conversation logs erased successfully.', isError: true);
+        _showToast('Memory transcripts cleared.');
         _fetchProfile(background: true);
       } else {
-        throw Exception('Erase context failed: ${response.statusCode}');
+        throw Exception('Status ${response.statusCode}');
       }
-    } catch (e) {
-      print('❌ [AccountPage] Clear Memory Error: $e');
-      _showToast('Erase operation aborted due to server error.', isError: true);
+    } catch (_) {
+      _showToast('Could not clear memory on server.', isError: true);
     }
   }
 
-  // --- UI INTERACTIVE METHODS ---
-
   void _showToast(String message, {bool isError = false}) {
+    if (!mounted) return;
+    final palette = AppPalette.of(context);
     ScaffoldMessenger.of(context).clearSnackBars();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Row(
           children: [
             Icon(
-              isError ? Icons.error_outline_rounded : Icons.check_circle_outline_rounded,
-              color: isError ? Colors.redAccent : const Color(0xFF10B981),
+              isError
+                  ? Icons.error_outline_rounded
+                  : Icons.check_circle_outline_rounded,
+              size: 18,
+              color: isError ? palette.danger : palette.success,
             ),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
                 message,
-                style: GoogleFonts.plusJakartaSans(
-                  fontWeight: FontWeight.w600,
-                  fontSize: 13,
-                  color: Colors.white,
-                ),
+                style: GoogleFonts.inter(fontSize: 13, color: palette.text),
               ),
             ),
           ],
         ),
-        backgroundColor: const Color(0xFF1E1E24).withValues(alpha: 0.95),
+        backgroundColor: palette.surface,
         behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        duration: const Duration(seconds: 3),
       ),
     );
   }
 
-  void _simulateAvatarUpload() {
-    showModalBottomSheet(
+  void _showAvatarSheet() {
+    final palette = AppPalette.of(context);
+    showModalBottomSheet<void>(
       context: context,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) {
-        return GlassCard(
-          padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                'Change Profile Image',
-                style: GoogleFonts.plusJakartaSans(fontSize: 18, fontWeight: FontWeight.w900),
+      backgroundColor: palette.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Profile photo',
+              style: GoogleFonts.inter(
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+                color: palette.text,
               ),
-              const SizedBox(height: 20),
-              ListTile(
-                leading: const Icon(Icons.photo_library_rounded, color: Color(0xFF6366F1)),
-                title: Text('Choose from Gallery', style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w600)),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _runCropUploadAnimation();
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.camera_alt_rounded, color: Color(0xFF10B981)),
-                title: Text('Take Photo', style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w600)),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _runCropUploadAnimation();
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.delete_sweep_rounded, color: Colors.redAccent),
-                title: Text('Remove Avatar', style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w600, color: Colors.redAccent)),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  setState(() => _pictureUrl = null);
-                  _showToast('Profile avatar removed successfully.');
-                },
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  void _runCropUploadAnimation() {
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) {
-        final isDark = Theme.of(context).brightness == Brightness.dark;
-        Future.delayed(const Duration(seconds: 2), () {
-          if (mounted && Navigator.canPop(ctx)) {
-            Navigator.pop(ctx);
-            setState(() {
-              _pictureUrl = 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?q=80&w=256&auto=format&fit=crop';
-            });
-            _showToast('Profile image synchronized and cached successfully!');
-          }
-        });
-
-        return BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
-          child: AlertDialog(
-            backgroundColor: isDark ? const Color(0xFF121214) : Colors.white,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const SizedBox(height: 16),
-                const CircularProgressIndicator(
-                  valueColor: AlwaysStoppedAnimation<Color>(Color(0xFF6366F1)),
-                ),
-                const SizedBox(height: 24),
-                Text(
-                  'Compressing & Uploading...',
-                  style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w800, fontSize: 15),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Optimizing image formats via neural CDN',
-                  style: GoogleFonts.plusJakartaSans(fontSize: 12, color: isDark ? Colors.white38 : Colors.black38, fontWeight: FontWeight.w500),
-                ),
-                const SizedBox(height: 16),
-              ],
             ),
-          ),
-        );
-      },
+            const SizedBox(height: 12),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.photo_library_outlined, color: palette.accent),
+              title: Text(
+                'Choose from library',
+                style: GoogleFonts.inter(fontSize: 14, color: palette.text),
+              ),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _showToast('Profile photo syncing is handled via Google login.');
+              },
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.refresh_rounded, color: palette.muted),
+              title: Text(
+                'Sync from account',
+                style: GoogleFonts.inter(fontSize: 14, color: palette.text),
+              ),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _fetchProfile(background: true);
+              },
+            ),
+          ],
+        ),
+      ),
     );
   }
 
   void _toggleConnection(String provider) {
+    final palette = AppPalette.of(context);
     final currentlyConnected = _connections[provider] ?? false;
 
     if (currentlyConnected) {
-      showDialog(
+      showDialog<void>(
         context: context,
-        builder: (ctx) {
-          final isDark = Theme.of(context).brightness == Brightness.dark;
-          return BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
-            child: AlertDialog(
-              backgroundColor: isDark ? const Color(0xFF121214) : Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              title: Text(
+        builder: (ctx) => AppModalCard(
+          maxWidth: 400,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
                 'Disconnect $provider?',
-                style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w800, fontSize: 18),
-              ),
-              content: Text(
-                'You will no longer be able to use your $provider tokens to access secure multi-agent contexts.',
-                style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w500, fontSize: 13, color: isDark ? Colors.white54 : Colors.black54),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  child: Text('Cancel', style: GoogleFonts.plusJakartaSans(color: isDark ? Colors.white38 : Colors.black38, fontWeight: FontWeight.w600)),
+                style: GoogleFonts.inter(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  color: palette.text,
                 ),
-                TextButton(
-                  onPressed: () {
-                    Navigator.pop(ctx);
-                    _toggleProviderOnBackend(provider, false);
-                  },
-                  child: Text('Disconnect', style: GoogleFonts.plusJakartaSans(color: Colors.redAccent, fontWeight: FontWeight.w700)),
-                ),
-              ],
-            ),
-          );
-        },
-      );
-    } else {
-      showDialog(
-        context: context,
-        barrierDismissible: false,
-        builder: (ctx) {
-          final isDark = Theme.of(context).brightness == Brightness.dark;
-          Future.delayed(const Duration(seconds: 2), () {
-            if (mounted && Navigator.canPop(ctx)) {
-              Navigator.pop(ctx);
-              _toggleProviderOnBackend(provider, true);
-              _showToast('Successfully connected to $provider!');
-            }
-          });
-
-          return BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
-            child: AlertDialog(
-              backgroundColor: isDark ? const Color(0xFF121214) : Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'You will no longer use $provider credentials with this account.',
+                style: GoogleFonts.inter(fontSize: 13, color: palette.muted),
+              ),
+              const SizedBox(height: 20),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
                 children: [
-                  const SizedBox(height: 16),
-                  const CircularProgressIndicator(
-                    valueColor: AlwaysStoppedAnimation<Color>(Color(0xFF6366F1)),
+                  TextButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    child: Text(
+                      'Cancel',
+                      style: GoogleFonts.inter(color: palette.muted),
+                    ),
                   ),
-                  const SizedBox(height: 24),
-                  Text(
-                    'Authorizing secure credentials with $provider...',
-                    style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w800, fontSize: 15),
+                  const SizedBox(width: 8),
+                  ElevatedButton(
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      _toggleProviderOnBackend(provider, false);
+                    },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: palette.danger,
+                      foregroundColor: Colors.white,
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    child: Text(
+                      'Disconnect',
+                      style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+                    ),
                   ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Acquiring secure API tokens',
-                    style: GoogleFonts.plusJakartaSans(fontSize: 12, color: isDark ? Colors.white38 : Colors.black38, fontWeight: FontWeight.w500),
-                  ),
-                  const SizedBox(height: 16),
                 ],
               ),
-            ),
-          );
-        },
+            ],
+          ),
+        ),
       );
+    } else {
+      _toggleProviderOnBackend(provider, true);
     }
   }
 
-  void _setupTwoFactor(bool enable) {
+  Future<void> _setupTwoFactor(bool enable) async {
+    final palette = AppPalette.of(context);
     if (!enable) {
-      showDialog(
+      final confirmed = await showDialog<bool>(
         context: context,
-        builder: (ctx) {
-          final isDark = Theme.of(context).brightness == Brightness.dark;
-          return BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
-            child: AlertDialog(
-              backgroundColor: isDark ? const Color(0xFF121214) : Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              title: Text(
-                'Disable 2FA?',
-                style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w800, fontSize: 18),
-              ),
-              content: Text(
-                'This will significantly lower your cybersecurity trust rating. Are you sure you want to disable 2FA?',
-                style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w500, fontSize: 13, color: isDark ? Colors.white54 : Colors.black54),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  child: Text('Cancel', style: GoogleFonts.plusJakartaSans(color: isDark ? Colors.white38 : Colors.black38, fontWeight: FontWeight.w600)),
+        builder: (ctx) => AppModalCard(
+          maxWidth: 380,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Disable two-factor auth?',
+                style: GoogleFonts.inter(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  color: palette.text,
                 ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Disabling 2FA reduces account protection.',
+                style: GoogleFonts.inter(fontSize: 13, color: palette.muted),
+              ),
+              const SizedBox(height: 20),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.of(ctx).pop(false),
+                    child: Text(
+                      'Cancel',
+                      style: GoogleFonts.inter(color: palette.muted),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton(
+                    onPressed: () => Navigator.of(ctx).pop(true),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: palette.danger,
+                      foregroundColor: Colors.white,
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    child: Text(
+                      'Disable',
+                      style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+      if (confirmed == true) {
+        await _updateSecuritySettings(false, _biometric);
+      }
+      return;
+    }
+
+    final controller = TextEditingController();
+    bool sending = false;
+    final userEmail = context.read<AuthProvider>().user?.email ?? _email;
+
+    final verifiedCode = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AppModalCard(
+          maxWidth: 420,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Two-factor verification',
+                style: GoogleFonts.inter(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  color: palette.text,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Send a 6-digit code to $userEmail to enable 2FA.',
+                style: GoogleFonts.inter(fontSize: 13, color: palette.muted),
+              ),
+              const SizedBox(height: 14),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton(
+                  onPressed: sending
+                      ? null
+                      : () async {
+                          setDialogState(() => sending = true);
+                          await _sendGmailVerificationCode();
+                          if (ctx.mounted) {
+                            setDialogState(() => sending = false);
+                          }
+                        },
+                  style: OutlinedButton.styleFrom(
+                    side: BorderSide(color: palette.border),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
+                  child: Text(
+                    sending ? 'Sending...' : 'Send verification code',
+                    style: GoogleFonts.inter(
+                      fontWeight: FontWeight.w600,
+                      color: palette.accent,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: controller,
+                keyboardType: TextInputType.number,
+                maxLength: 6,
+                textAlign: TextAlign.center,
+                onChanged: (_) => setDialogState(() {}),
+                style: GoogleFonts.jetBrainsMono(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 6,
+                  color: palette.text,
+                ),
+                decoration: InputDecoration(
+                  counterText: '',
+                  hintText: '000000',
+                  hintStyle: GoogleFonts.jetBrainsMono(color: palette.muted),
+                  filled: true,
+                  fillColor: palette.chipSurface,
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: palette.border),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: palette.accent, width: 1.5),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 18),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    child: Text(
+                      'Cancel',
+                      style: GoogleFonts.inter(color: palette.muted),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton(
+                    onPressed: controller.text.trim().length == 6
+                        ? () => Navigator.of(ctx).pop(controller.text.trim())
+                        : null,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppPalette.ctaBg,
+                      foregroundColor: AppPalette.ctaFg,
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    child: Text(
+                      'Verify & enable',
+                      style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    controller.dispose();
+    if (verifiedCode != null) {
+      await _updateSecuritySettings(true, _biometric, code: verifiedCode);
+    }
+  }
+
+  Future<void> _confirmClearMemory() async {
+    final palette = AppPalette.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AppModalCard(
+        maxWidth: 400,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Clear context memory?',
+              style: GoogleFonts.inter(
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+                color: palette.text,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'This permanently removes saved conversation memory indices.',
+              style: GoogleFonts.inter(fontSize: 13, color: palette.muted),
+            ),
+            const SizedBox(height: 20),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
                 TextButton(
-                  onPressed: () {
-                    Navigator.pop(ctx);
-                    _updateSecuritySettings(false, _biometric);
-                  },
-                  child: Text('Disable', style: GoogleFonts.plusJakartaSans(color: Colors.redAccent, fontWeight: FontWeight.w700)),
+                  onPressed: () => Navigator.of(ctx).pop(false),
+                  child: Text(
+                    'Cancel',
+                    style: GoogleFonts.inter(color: palette.muted),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                ElevatedButton(
+                  onPressed: () => Navigator.of(ctx).pop(true),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: palette.danger,
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  child: Text(
+                    'Clear memory',
+                    style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed == true) {
+      await _clearAiMemoryTranscripts();
+    }
+  }
+
+  Future<void> _confirmDeleteAccount() async {
+    final palette = AppPalette.of(context);
+    final controller = TextEditingController();
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final matches = controller.text.trim() == 'DELETE';
+          return AppModalCard(
+            maxWidth: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Delete account',
+                  style: GoogleFonts.inter(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                    color: palette.danger,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Type DELETE to confirm permanent removal of this account and its data.',
+                  style: GoogleFonts.inter(fontSize: 13, color: palette.muted),
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: controller,
+                  onChanged: (_) => setDialogState(() {}),
+                  style: GoogleFonts.jetBrainsMono(
+                    fontSize: 14,
+                    color: palette.text,
+                  ),
+                  decoration: InputDecoration(
+                    hintText: 'DELETE',
+                    hintStyle: GoogleFonts.jetBrainsMono(color: palette.muted),
+                    filled: true,
+                    fillColor: palette.chipSurface,
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: palette.border),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: palette.danger, width: 1.5),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.of(ctx).pop(false),
+                      child: Text(
+                        'Cancel',
+                        style: GoogleFonts.inter(color: palette.muted),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    ElevatedButton(
+                      onPressed:
+                          matches ? () => Navigator.of(ctx).pop(true) : null,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: palette.danger,
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      child: Text(
+                        'Delete forever',
+                        style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
           );
         },
-      );
-    } else {
-      final controller = TextEditingController();
-      String? devCode;
-      bool sendingCode = false;
+      ),
+    );
 
-      showDialog(
-        context: context,
-        barrierDismissible: false,
-        builder: (ctx) {
-          final isDark = Theme.of(context).brightness == Brightness.dark;
-          final ap = context.read<AuthProvider>();
-          final userEmail = ap.user?.email ?? _email;
-          
-          return StatefulBuilder(
-            builder: (context, setDialogState) {
-              return BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
-                child: AlertDialog(
-                  backgroundColor: isDark ? const Color(0xFF121214) : Colors.white,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-                  title: Row(
-                    children: [
-                      const Icon(Icons.mail_lock_rounded, color: Color(0xFF6366F1)),
-                      const SizedBox(width: 10),
-                      Text(
-                        'Gmail Verification (2FA)',
-                        style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w900, fontSize: 16),
-                      ),
-                    ],
-                  ),
-                  content: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'For enhanced cybersecurity protection, we will send a secure 6-digit OTP to your registered Gmail account.',
-                          style: GoogleFonts.plusJakartaSans(fontSize: 12, fontWeight: FontWeight.w500, height: 1.45, color: isDark ? Colors.white70 : Colors.black87),
-                        ),
-                        const SizedBox(height: 14),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                          decoration: BoxDecoration(
-                            color: isDark ? Colors.white.withValues(alpha: 0.03) : Colors.black.withValues(alpha: 0.02),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: isDark ? Colors.white10 : Colors.black12),
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(Icons.alternate_email_rounded, size: 16, color: isDark ? Colors.white38 : Colors.black38),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  userEmail,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: GoogleFonts.jetBrainsMono(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.bold,
-                                    color: const Color(0xFF6366F1),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        if (devCode == null)
-                          SizedBox(
-                            width: double.maxFinite,
-                            child: ElevatedButton.icon(
-                              onPressed: sendingCode 
-                                ? null 
-                                : () async {
-                                    setDialogState(() => sendingCode = true);
-                                    final code = await _sendGmailVerificationCode();
-                                    setDialogState(() {
-                                      sendingCode = false;
-                                      devCode = code;
-                                    });
-                                  },
-                              icon: sendingCode 
-                                ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, valueColor: AlwaysStoppedAnimation<Color>(Colors.white)))
-                                : const Icon(Icons.send_rounded, size: 14),
-                              label: Text(sendingCode ? 'Dispatching...' : 'Send OTP to Gmail', style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.bold)),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFF6366F1),
-                                foregroundColor: Colors.white,
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                              ),
-                            ),
-                          )
-                        else ...[
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text(
-                                'Enter Gmail OTP Code:',
-                                style: GoogleFonts.plusJakartaSans(fontSize: 11, fontWeight: FontWeight.bold, color: isDark ? Colors.white38 : Colors.black45),
-                              ),
-                              GestureDetector(
-                                onTap: () {
-                                  controller.text = devCode!;
-                                  setDialogState(() {});
-                                },
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFF10B981).withValues(alpha: 0.15),
-                                    borderRadius: BorderRadius.circular(4),
-                                  ),
-                                  child: Text(
-                                    'Auto-fill dev OTP ($devCode)',
-                                    style: GoogleFonts.plusJakartaSans(fontSize: 9, fontWeight: FontWeight.bold, color: const Color(0xFF10B981)),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          TextField(
-                            controller: controller,
-                            keyboardType: TextInputType.number,
-                            maxLength: 6,
-                            textAlign: TextAlign.center,
-                            style: GoogleFonts.jetBrainsMono(
-                              fontSize: 22,
-                              fontWeight: FontWeight.bold,
-                              letterSpacing: 8,
-                            ),
-                            decoration: InputDecoration(
-                              counterText: '',
-                              filled: true,
-                              fillColor: isDark ? Colors.white.withValues(alpha: 0.04) : Colors.black.withValues(alpha: 0.03),
-                              hintText: '000000',
-                              hintStyle: TextStyle(color: isDark ? Colors.white24 : Colors.black26),
-                              contentPadding: const EdgeInsets.symmetric(vertical: 10),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(12),
-                                borderSide: BorderSide(color: isDark ? Colors.white12 : Colors.black12),
-                              ),
-                              focusedBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(12),
-                                borderSide: const BorderSide(color: Color(0xFF6366F1), width: 1.5),
-                              ),
-                            ),
-                            onChanged: (val) {
-                              setDialogState(() {});
-                            },
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(ctx),
-                      child: Text('Cancel', style: GoogleFonts.plusJakartaSans(color: isDark ? Colors.white38 : Colors.black38, fontWeight: FontWeight.w600)),
-                    ),
-                    TextButton(
-                      onPressed: controller.text.length == 6
-                          ? () {
-                              Navigator.pop(ctx);
-                              _updateSecuritySettings(true, _biometric, code: controller.text);
-                            }
-                          : null,
-                      child: Text(
-                        'Verify & Enable',
-                        style: GoogleFonts.plusJakartaSans(
-                          fontWeight: FontWeight.w800,
-                          color: controller.text.length == 6 ? const Color(0xFF6366F1) : (isDark ? Colors.white12 : Colors.black12),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            },
-          );
-        },
-      );
+    controller.dispose();
+    if (confirmed == true && mounted) {
+      await context.read<AuthProvider>().signOut();
+      if (mounted) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      }
     }
   }
-
-  void _confirmDeleteAccount() {
-    final controller = TextEditingController();
-    showDialog(
-      context: context,
-      builder: (ctx) {
-        final isDark = Theme.of(context).brightness == Brightness.dark;
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            final matches = controller.text.trim() == 'DELETE';
-            return BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-              child: AlertDialog(
-                backgroundColor: isDark ? const Color(0xFF141416) : Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20), side: const BorderSide(color: Colors.redAccent, width: 0.5)),
-                title: Row(
-                  children: [
-                    const Icon(Icons.warning_amber_rounded, color: Colors.redAccent, size: 24),
-                    const SizedBox(width: 10),
-                    Text(
-                      'Delete Account?',
-                      style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w900, color: Colors.redAccent, fontSize: 18),
-                    ),
-                  ],
-                ),
-                content: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'This operation is permanent and immediately deletes all conversation logs, settings, caches, and attached tokens.',
-                      style: GoogleFonts.plusJakartaSans(fontSize: 13, height: 1.45, fontWeight: FontWeight.w500, color: isDark ? Colors.white70 : Colors.black54),
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      'Type DELETE below to confirm:',
-                      style: GoogleFonts.plusJakartaSans(fontSize: 11, fontWeight: FontWeight.w700, color: isDark ? Colors.white38 : Colors.black38),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: controller,
-                      style: GoogleFonts.plusJakartaSans(fontSize: 14, fontWeight: FontWeight.w700),
-                      decoration: InputDecoration(
-                        filled: true,
-                        fillColor: isDark ? Colors.white.withValues(alpha: 0.04) : Colors.black.withValues(alpha: 0.03),
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                        hintText: 'DELETE',
-                        hintStyle: TextStyle(color: isDark ? Colors.white12 : Colors.black12),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide(color: isDark ? Colors.white12 : Colors.black12),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: const BorderSide(color: Colors.redAccent, width: 1.5),
-                        ),
-                      ),
-                      onChanged: (val) {
-                        setDialogState(() {});
-                      },
-                    ),
-                  ],
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: Text('Cancel', style: GoogleFonts.plusJakartaSans(color: isDark ? Colors.white38 : Colors.black38, fontWeight: FontWeight.w600)),
-                  ),
-                  TextButton(
-                    onPressed: matches
-                        ? () {
-                            Navigator.pop(ctx); // Close dialog
-                            Navigator.pop(context); // Close AccountPage
-                            context.read<AuthProvider>().signOut();
-                            _showToast('Your account was successfully deleted. Goodbye!', isError: true);
-                          }
-                        : null,
-                    child: Text(
-                      'Delete Forever',
-                      style: GoogleFonts.plusJakartaSans(
-                        fontWeight: FontWeight.w800,
-                        color: matches ? Colors.redAccent : (isDark ? Colors.white12 : Colors.black12),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
-    );
-  }
-
-  // --- RENDERING ROUTINES ---
 
   @override
   Widget build(BuildContext context) {
-    final isDark = context.watch<ThemeProvider>().isDark;
-    
-    return Scaffold(
-      backgroundColor: isDark ? const Color(0xFF08080A) : const Color(0xFFF1F5F9),
-      body: SafeArea(
-        child: _isLoading 
-            ? _buildShimmerSkeleton(isDark)
-            : CustomScrollView(
-                physics: const BouncingScrollPhysics(),
-                slivers: [
-                  // Sync Health Tracking floating pill inside Header
-                  SliverToBoxAdapter(child: _buildHeader(context, isDark)),
-                  
-                  // Profile Details Hero Card
-                  SliverToBoxAdapter(child: _buildProfileHero(isDark)),
-                  
-                  // API Provider Connected Hub
-                  SliverToBoxAdapter(child: _buildConnectedHub(isDark)),
+    final palette = AppPalette.of(context);
+    final sp = context.watch<SettingsProvider>();
+    final initial = _fullName.isNotEmpty ? _fullName[0].toUpperCase() : 'U';
 
-                  // Security Panel & MFA Configuration
-                  SliverToBoxAdapter(child: _buildSecurityControlPanel(isDark)),
-
-                  // API Token Keys & Organization panel (Expandable)
-                  SliverToBoxAdapter(child: _buildApiKeyPanel(isDark)),
-
-                  // Active session & device managers
-                  SliverToBoxAdapter(child: _buildActiveSessionsPanel(isDark)),
-
-                  // Data Privacy Control Panel
-                  SliverToBoxAdapter(child: _buildPrivacyControlPanel(isDark)),
-
-                  // Danger Zone Warning settings
-                  SliverToBoxAdapter(child: _buildDangerZone(isDark)),
-                ],
-              ),
-      ),
-    );
-  }
-
-  Widget _buildHeader(BuildContext context, bool isDark) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-      child: Row(
-        children: [
-          GestureDetector(
-            onTap: () => Navigator.pop(context),
-            child: Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: isDark ? Colors.white.withValues(alpha: 0.06) : Colors.black.withValues(alpha: 0.04),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: isDark ? Colors.white.withValues(alpha: 0.08) : Colors.black.withValues(alpha: 0.06)),
-              ),
-              child: Icon(Icons.arrow_back_rounded, size: 20, color: isDark ? Colors.white70 : Colors.black87),
-            ),
+    return AppScaffold(
+      title: 'Account & Profile',
+      maxWidth: 760,
+      actions: [
+        if (_syncing)
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 10),
+            child: AppPill(label: 'Syncing'),
+          )
+        else if (_syncFailed)
+          Padding(
+            padding: const EdgeInsets.only(right: 4),
+            child: AppPill(label: 'Offline', color: palette.warning),
           ),
-          const SizedBox(width: 16),
-          Text(
-            'Control Center',
-            style: GoogleFonts.plusJakartaSans(
-              fontSize: 22, fontWeight: FontWeight.w800,
-              color: isDark ? Colors.white : Colors.black,
-              letterSpacing: -0.5,
-            ),
-          ),
-          const Spacer(),
-          // Floating dynamic sync telemetries
-          GestureDetector(
-            onTap: _fetchProfile,
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 300),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                color: _syncFailed 
-                    ? Colors.redAccent.withValues(alpha: 0.1) 
-                    : (_syncing ? Colors.amber.withValues(alpha: 0.1) : const Color(0xFF10B981).withValues(alpha: 0.1)),
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: _syncFailed 
-                      ? Colors.redAccent.withValues(alpha: 0.3) 
-                      : (_syncing ? Colors.amber.withValues(alpha: 0.3) : const Color(0xFF10B981).withValues(alpha: 0.3)),
-                ),
+        IconButton(
+          tooltip: 'Refresh profile',
+          onPressed: _fetchProfile,
+          icon: Icon(Icons.refresh_rounded, size: 20, color: palette.text),
+        ),
+      ],
+      body: _isLoading
+          ? Center(
+              child: CircularProgressIndicator(
+                strokeWidth: 2.2,
+                color: palette.accent,
               ),
-              child: Row(
-                children: [
-                  Container(
-                    width: 6, height: 6,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: _syncFailed 
-                          ? Colors.redAccent 
-                          : (_syncing ? Colors.amber : const Color(0xFF10B981)),
-                    ),
-                  ).animate(onPlay: (c) => _syncing ? c.repeat() : c.stop()).shimmer(duration: 1000.ms),
-                  const SizedBox(width: 6),
-                  Text(
-                    _syncFailed ? 'Offline fallback' : (_syncing ? 'Syncing...' : 'Synced'),
-                    style: GoogleFonts.plusJakartaSans(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w800,
-                      color: _syncFailed 
-                          ? Colors.redAccent 
-                          : (_syncing ? Colors.amber : const Color(0xFF10B981)),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildProfileHero(bool isDark) {
-    // Dynamic Score Trust Indicator Calculation
-    final int trustScore = _twoFactor ? 95 : 65;
-    
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-      child: GlassCard(
-        glowColor: const Color(0xFF6366F1),
-        glowIntensity: 0.15,
-        child: Column(
-          children: [
-            Row(
+            )
+          : ListView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
               children: [
-                // Avatar with upload selection capabilities
-                GestureDetector(
-                  onTap: _simulateAvatarUpload,
-                  child: Stack(
-                    alignment: Alignment.bottomRight,
+                AppCard(
+                  child: Row(
                     children: [
-                      Container(
-                        padding: const EdgeInsets.all(3),
-                        decoration: const BoxDecoration(
-                          shape: BoxShape.circle,
-                          gradient: LinearGradient(
-                            colors: [Color(0xFF6366F1), Color(0xFFA855F7), Color(0xFFEC4899)],
-                          ),
-                        ),
+                      GestureDetector(
+                        onTap: _showAvatarSheet,
                         child: CircleAvatar(
-                          radius: 36,
-                          backgroundColor: isDark ? const Color(0xFF141418) : Colors.white,
-                          backgroundImage: _pictureUrl != null
-                              ? NetworkImage(_pictureUrl!)
-                              : null,
-                          child: _pictureUrl == null
+                          radius: 26,
+                          backgroundColor: palette.accentSoft,
+                          backgroundImage:
+                              (_pictureUrl != null && _pictureUrl!.isNotEmpty)
+                                  ? NetworkImage(_pictureUrl!)
+                                  : null,
+                          child: (_pictureUrl == null || _pictureUrl!.isEmpty)
                               ? Text(
-                                  _fullName.isNotEmpty ? _fullName[0] : 'C',
-                                  style: GoogleFonts.plusJakartaSans(
-                                    fontSize: 24, fontWeight: FontWeight.w800,
-                                    color: const Color(0xFF6366F1),
+                                  initial,
+                                  style: GoogleFonts.inter(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w600,
+                                    color: palette.accent,
                                   ),
                                 )
                               : null,
                         ),
                       ),
-                      Container(
-                        padding: const EdgeInsets.all(4),
-                        decoration: const BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: Color(0xFF6366F1),
-                        ),
-                        child: const Icon(Icons.edit_rounded, size: 10, color: Colors.white),
-                      ),
-                    ],
-                  ),
-                ).animate().scale(delay: 100.ms, duration: 300.ms),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        _fullName,
-                        style: GoogleFonts.plusJakartaSans(
-                          fontSize: 18, fontWeight: FontWeight.w900,
-                          color: isDark ? Colors.white : Colors.black,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        _email,
-                        style: GoogleFonts.plusJakartaSans(
-                          fontSize: 13, fontWeight: FontWeight.w500,
-                          color: isDark ? Colors.white38 : Colors.black45,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          _badge('PRO TIER', const Color(0xFFA855F7), isDark),
-                          const SizedBox(width: 6),
-                          _badge('VERIFIED', const Color(0xFF10B981), isDark),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-                // Security Trust Score Indicator Gauge
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: (trustScore > 80 ? const Color(0xFF10B981) : Colors.orangeAccent).withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: (trustScore > 80 ? const Color(0xFF10B981) : Colors.orangeAccent).withValues(alpha: 0.25),
-                    ),
-                  ),
-                  child: Column(
-                    children: [
-                      Text(
-                        '$trustScore%',
-                        style: GoogleFonts.jetBrainsMono(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w800,
-                          color: trustScore > 80 ? const Color(0xFF10B981) : Colors.orangeAccent,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'TRUST SCORE',
-                        style: GoogleFonts.plusJakartaSans(
-                          fontSize: 8,
-                          fontWeight: FontWeight.w800,
-                          color: isDark ? Colors.white38 : Colors.black45,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 18),
-            // Cumulative Token consumption bar chart
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      'AI USAGE LIMITS',
-                      style: GoogleFonts.plusJakartaSans(
-                        fontSize: 9, fontWeight: FontWeight.w800,
-                        color: isDark ? Colors.white38 : Colors.black45,
-                        letterSpacing: 1,
-                      ),
-                    ),
-                    Text(
-                      '${(_usage['used'] / 1000000).toStringAsFixed(2)}M / ${(_usage['limit'] / 1000000).toStringAsFixed(0)}M tokens',
-                      style: GoogleFonts.jetBrainsMono(
-                        fontSize: 9, fontWeight: FontWeight.w700,
-                        color: const Color(0xFF6366F1),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: LinearProgressIndicator(
-                    value: _usage['used'] / _usage['limit'],
-                    minHeight: 6,
-                    backgroundColor: isDark ? Colors.white.withValues(alpha: 0.05) : Colors.black.withValues(alpha: 0.05),
-                    valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF6366F1)),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildConnectedHub(bool isDark) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(4, 12, 4, 8),
-            child: Text(
-              'CONNECTED PROVIDERS HUB',
-              style: GoogleFonts.plusJakartaSans(
-                fontSize: 10, fontWeight: FontWeight.w800,
-                color: isDark ? Colors.white24 : Colors.black26,
-                letterSpacing: 1.5,
-              ),
-            ),
-          ),
-          GlassCard(
-            child: Column(
-              children: [
-                _connectionTile('Google', Icons.g_mobiledata_rounded, const Color(0xFF4285F4), _connections['Google'] ?? false, isDark, 'Quota: 95% remaining'),
-                _divider(isDark),
-                _connectionTile('GitHub', Icons.code_rounded, const Color(0xFF10B981), _connections['GitHub'] ?? false, isDark, 'Scope: full_repo access'),
-                _divider(isDark),
-                _connectionTile('OpenRouter', Icons.hub_rounded, const Color(0xFF8B5CF6), _connections['OpenRouter'] ?? false, isDark, 'Failover Router Active'),
-                _divider(isDark),
-                _connectionTile('Groq', Icons.bolt_rounded, const Color(0xFFF59E0B), _connections['Groq'] ?? false, isDark, 'Low Latency Llama pipeline'),
-              ],
-            ),
-          ),
-        ],
-      ),
-    ).animate().fadeIn(delay: 200.ms, duration: 450.ms);
-  }
-
-  Widget _buildSecurityControlPanel(bool isDark) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(4, 8, 4, 8),
-            child: Text(
-              'CYBERSECURITY CONTROL CENTER',
-              style: GoogleFonts.plusJakartaSans(
-                fontSize: 10, fontWeight: FontWeight.w800,
-                color: isDark ? Colors.white24 : Colors.black26,
-                letterSpacing: 1.5,
-              ),
-            ),
-          ),
-          SettingsToggle(
-            label: 'Two-Factor Authentication',
-            subtitle: 'Secure setup utilizing authenticator TOTP codes',
-            icon: Icons.security_rounded,
-            value: _twoFactor,
-            onChanged: _setupTwoFactor,
-            accentColor: const Color(0xFF22C55E),
-          ),
-          const SizedBox(height: 8),
-          SettingsToggle(
-            label: 'Biometric Integration',
-            subtitle: 'Native Apple FaceID / TouchID keys',
-            icon: Icons.fingerprint_rounded,
-            value: _biometric,
-            onChanged: (v) => _updateSecuritySettings(_twoFactor, v),
-            accentColor: const Color(0xFF3B82F6),
-          ),
-        ],
-      ),
-    ).animate().fadeIn(delay: 250.ms, duration: 450.ms);
-  }
-
-  Widget _buildApiKeyPanel(bool isDark) {
-    final settings = context.watch<SettingsProvider>();
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-      child: Column(
-        children: [
-          GestureDetector(
-            onTap: () => setState(() => _showKeyPanel = !_showKeyPanel),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-              decoration: BoxDecoration(
-                color: isDark ? Colors.white.withValues(alpha: 0.03) : Colors.black.withValues(alpha: 0.02),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: isDark ? Colors.white.withValues(alpha: 0.05) : Colors.black.withValues(alpha: 0.05)),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.key_rounded, color: Color(0xFF6366F1), size: 20),
-                  const SizedBox(width: 12),
-                  Text(
-                    'API Key Management Panel',
-                    style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.bold, fontSize: 13, color: isDark ? Colors.white : Colors.black87),
-                  ),
-                  const Spacer(),
-                  Icon(
-                    _showKeyPanel ? Icons.expand_less_rounded : Icons.expand_more_rounded,
-                    color: isDark ? Colors.white30 : Colors.black26,
-                  ),
-                ],
-              ),
-            ),
-          ),
-          if (_showKeyPanel)
-            Padding(
-              padding: const EdgeInsets.only(top: 10),
-              child: GlassCard(
-                child: Column(
-                  children: [
-                    _buildApiKeyRow('Gemini Key', settings.geminiApiKey, (v) => settings.updateApiKey('gemini', v), isDark),
-                    _divider(isDark),
-                    _buildApiKeyRow('Groq Key', settings.groqApiKey, (v) => settings.updateApiKey('groq', v), isDark),
-                    _divider(isDark),
-                    _buildApiKeyRow('OpenRouter Key', settings.openrouterApiKey, (v) => settings.updateApiKey('openrouter', v), isDark),
-                  ],
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildApiKeyRow(String name, String value, Function(String) onSave, bool isDark) {
-    final controller = TextEditingController(text: value);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(name, style: GoogleFonts.plusJakartaSans(fontSize: 12, fontWeight: FontWeight.bold, color: isDark ? Colors.white70 : Colors.black87)),
-                const SizedBox(height: 4),
-                TextField(
-                  controller: controller,
-                  obscureText: true,
-                  style: GoogleFonts.jetBrainsMono(fontSize: 12),
-                  decoration: InputDecoration(
-                    hintText: 'Unconfigured API Key',
-                    hintStyle: TextStyle(color: isDark ? Colors.white24 : Colors.black26),
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(vertical: 6),
-                    border: InputBorder.none,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          IconButton(
-            icon: const Icon(Icons.save_as_rounded, size: 18, color: Color(0xFF6366F1)),
-            onPressed: () {
-              onSave(controller.text);
-              _showToast('$name rotation confirmed successfully.');
-            },
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildActiveSessionsPanel(bool isDark) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(4, 8, 4, 8),
-            child: Text(
-              'ACTIVE SESSIONS & DEVICES',
-              style: GoogleFonts.plusJakartaSans(
-                fontSize: 10, fontWeight: FontWeight.w800,
-                color: isDark ? Colors.white24 : Colors.black26,
-                letterSpacing: 1.5,
-              ),
-            ),
-          ),
-          if (_activeSessions.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Center(
-                child: Text('No active external sessions.', style: GoogleFonts.plusJakartaSans(color: Colors.white24, fontSize: 12)),
-              ),
-            ),
-          ..._activeSessions.map((session) {
-            final isCurrent = session['session_id'] == 'current';
-            return Container(
-              margin: const EdgeInsets.only(bottom: 8),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: isDark ? Colors.white.withValues(alpha: 0.02) : Colors.white,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: isCurrent ? const Color(0xFF6366F1).withValues(alpha: 0.3) : (isDark ? Colors.white.withValues(alpha: 0.05) : Colors.black.withValues(alpha: 0.05))),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    session['device'].toString().contains('iPhone') ? Icons.phone_iphone_rounded : Icons.computer_rounded,
-                    color: isCurrent ? const Color(0xFF6366F1) : (isDark ? Colors.white54 : Colors.black54),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          session['device'] ?? 'Unknown device',
-                          style: GoogleFonts.plusJakartaSans(
-                            fontSize: 13, fontWeight: FontWeight.bold,
-                            color: isDark ? Colors.white : Colors.black87,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          '${session['location']} • IP: ${session['ip']}',
-                          style: GoogleFonts.plusJakartaSans(
-                            fontSize: 11, fontWeight: FontWeight.w500,
-                            color: isDark ? Colors.white38 : Colors.black45,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: isCurrent ? const Color(0xFF6366F1).withValues(alpha: 0.15) : Colors.redAccent.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: GestureDetector(
-                      onTap: () {
-                        if (isCurrent) {
-                          _showToast('Cannot revoke your current active workspace session.', isError: true);
-                        } else {
-                          _revokeSessionOnBackend(session['session_id']);
-                        }
-                      },
-                      child: Text(
-                        isCurrent ? 'Current' : 'Revoke',
-                        style: GoogleFonts.plusJakartaSans(
-                          fontSize: 10, fontWeight: FontWeight.bold,
-                          color: isCurrent ? const Color(0xFF6366F1) : Colors.redAccent,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ).animate().slideX(begin: 0.05, duration: 250.ms).fadeIn();
-          }),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPrivacyControlPanel(bool isDark) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(4, 8, 4, 8),
-            child: Text(
-              'DATA & PRIVACY PREFERENCES',
-              style: GoogleFonts.plusJakartaSans(
-                fontSize: 10, fontWeight: FontWeight.w800,
-                color: isDark ? Colors.white24 : Colors.black26,
-                letterSpacing: 1.5,
-              ),
-            ),
-          ),
-          GlassCard(
-            child: Column(
-              children: [
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.cloud_download_rounded, color: Color(0xFF10B981)),
-                  title: Text('Export Personal Data', style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.bold, fontSize: 13)),
-                  subtitle: Text('Download conversation logs (GDPR package)', style: GoogleFonts.plusJakartaSans(fontSize: 11, color: isDark ? Colors.white38 : Colors.black45)),
-                  trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 12),
-                  onTap: _exportGdprData,
-                ),
-                _divider(isDark),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.layers_clear_rounded, color: Colors.orangeAccent),
-                  title: Text('Clear AI Memory trans', style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.bold, fontSize: 13)),
-                  subtitle: Text('Erase indexing pipelines and workspace caches', style: GoogleFonts.plusJakartaSans(fontSize: 11, color: isDark ? Colors.white38 : Colors.black45)),
-                  trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 12),
-                  onTap: () {
-                    showDialog(
-                      context: context,
-                      builder: (ctx) {
-                        final isDark = Theme.of(context).brightness == Brightness.dark;
-                        return BackdropFilter(
-                          filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-                          child: AlertDialog(
-                            backgroundColor: isDark ? const Color(0xFF141416) : Colors.white,
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-                            title: Row(
-                              children: [
-                                const Icon(Icons.warning_amber_rounded, color: Colors.orangeAccent),
-                                const SizedBox(width: 10),
-                                Text(
-                                  'Clear Context Memory?',
-                                  style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w900, fontSize: 18),
-                                ),
-                              ],
-                            ),
-                            content: Text(
-                              'This immediately clears conversational cache systems and resets models memory contexts. This action is instantaneous and cannot be undone.',
-                              style: GoogleFonts.plusJakartaSans(
-                                fontSize: 12, 
-                                fontWeight: FontWeight.w500, 
-                                height: 1.45, 
-                                color: isDark ? Colors.white70 : Colors.black54,
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _fullName,
+                              style: GoogleFonts.inter(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                                color: palette.text,
                               ),
                             ),
-                            actions: [
-                              TextButton(
-                                onPressed: () => Navigator.pop(ctx),
-                                child: Text(
-                                  'Cancel',
-                                  style: GoogleFonts.plusJakartaSans(
-                                    fontWeight: FontWeight.w600,
-                                    color: isDark ? Colors.white38 : Colors.black38,
-                                  ),
-                                ),
-                              ),
-                              ElevatedButton(
-                                onPressed: () {
-                                  Navigator.pop(ctx);
-                                  _clearAiMemoryTranscripts();
-                                },
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: Colors.orangeAccent,
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                                ),
-                                child: Text(
-                                  'Erase Context',
-                                  style: GoogleFonts.plusJakartaSans(
-                                    fontWeight: FontWeight.bold,
-                                    color: Colors.white,
-                                  ),
+                            if (_email.isNotEmpty) ...[
+                              const SizedBox(height: 2),
+                              Text(
+                                _email,
+                                style: GoogleFonts.inter(
+                                  fontSize: 13,
+                                  color: palette.muted,
                                 ),
                               ),
                             ],
+                            if ((_usage['limit'] ?? 0) > 0) ...[
+                              const SizedBox(height: 8),
+                              AppPill(
+                                label:
+                                    'Usage ${_usage['used'] ?? 0} / ${_usage['limit']}',
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                const AppSectionLabel('Connected accounts'),
+                AppCard(
+                  padding: EdgeInsets.zero,
+                  child: Column(
+                    children: [
+                      for (int i = 0; i < _connections.length; i++) ...[
+                        if (i > 0)
+                          Divider(
+                              height: 1, thickness: 1, color: palette.border),
+                        _connectionRow(
+                          palette,
+                          _connections.keys.elementAt(i),
+                          _connections.values.elementAt(i) == true,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+
+                const AppSectionLabel('Security'),
+                SettingsToggle(
+                  label: 'Two-factor authentication',
+                  subtitle: 'Require email OTP verification on sign in',
+                  icon: Icons.mark_email_read_outlined,
+                  value: _twoFactor,
+                  onChanged: _setupTwoFactor,
+                  accentColor: palette.accent,
+                ),
+                SettingsToggle(
+                  label: 'Biometric lock',
+                  subtitle: 'Use device authentication when available',
+                  icon: Icons.fingerprint_rounded,
+                  value: _biometric,
+                  onChanged: (v) => _updateSecuritySettings(_twoFactor, v),
+                  accentColor: palette.accent,
+                ),
+
+                const AppSectionLabel('Custom API keys'),
+                AppCard(
+                  padding: EdgeInsets.zero,
+                  child: Column(
+                    children: [
+                      InkWell(
+                        onTap: () =>
+                            setState(() => _showKeyPanel = !_showKeyPanel),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 14,
                           ),
-                        );
-                      },
-                    );
-                  },
+                          child: Row(
+                            children: [
+                              Icon(Icons.vpn_key_outlined,
+                                  size: 18, color: palette.accent),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Text(
+                                  'Provider API keys',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w500,
+                                    color: palette.text,
+                                  ),
+                                ),
+                              ),
+                              Icon(
+                                _showKeyPanel
+                                    ? Icons.expand_less_rounded
+                                    : Icons.expand_more_rounded,
+                                color: palette.muted,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (_showKeyPanel) ...[
+                        Divider(
+                            height: 1, thickness: 1, color: palette.border),
+                        _apiKeyStatusRow(
+                          palette,
+                          'Gemini',
+                          sp.geminiApiKey.isNotEmpty,
+                        ),
+                        Divider(
+                            height: 1, thickness: 1, color: palette.border),
+                        _apiKeyStatusRow(
+                          palette,
+                          'Groq',
+                          sp.groqApiKey.isNotEmpty,
+                        ),
+                        Divider(
+                            height: 1, thickness: 1, color: palette.border),
+                        _apiKeyStatusRow(
+                          palette,
+                          'OpenRouter',
+                          sp.openrouterApiKey.isNotEmpty,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+
+                const AppSectionLabel('Privacy & data'),
+                AppCard(
+                  padding: EdgeInsets.zero,
+                  child: Column(
+                    children: [
+                      ListTile(
+                        leading: Icon(Icons.download_outlined,
+                            size: 20, color: palette.accent),
+                        title: Text(
+                          'Export personal data',
+                          style: GoogleFonts.inter(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                            color: palette.text,
+                          ),
+                        ),
+                        subtitle: Text(
+                          'Download conversations and profile archive',
+                          style: GoogleFonts.inter(
+                            fontSize: 12,
+                            color: palette.muted,
+                          ),
+                        ),
+                        trailing: Icon(Icons.chevron_right_rounded,
+                            color: palette.muted),
+                        onTap: _exportGdprData,
+                      ),
+                      Divider(height: 1, thickness: 1, color: palette.border),
+                      ListTile(
+                        leading: Icon(Icons.layers_clear_outlined,
+                            size: 20, color: palette.warning),
+                        title: Text(
+                          'Clear AI memory',
+                          style: GoogleFonts.inter(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                            color: palette.text,
+                          ),
+                        ),
+                        subtitle: Text(
+                          'Erase workspace memory indices on server',
+                          style: GoogleFonts.inter(
+                            fontSize: 12,
+                            color: palette.muted,
+                          ),
+                        ),
+                        trailing: Icon(Icons.chevron_right_rounded,
+                            color: palette.muted),
+                        onTap: _confirmClearMemory,
+                      ),
+                    ],
+                  ),
+                ),
+
+                const AppSectionLabel('Danger zone'),
+                AppCard(
+                  onTap: _confirmDeleteAccount,
+                  borderColor: palette.danger.withValues(alpha: 0.35),
+                  child: Row(
+                    children: [
+                      Icon(Icons.delete_forever_outlined,
+                          size: 20, color: palette.danger),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Delete account',
+                              style: GoogleFonts.inter(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: palette.danger,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Permanently remove this account and all saved data',
+                              style: GoogleFonts.inter(
+                                fontSize: 12,
+                                color: palette.muted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(Icons.chevron_right_rounded, color: palette.danger),
+                    ],
+                  ),
                 ),
               ],
             ),
+    );
+  }
+
+  Widget _connectionRow(AppPalette palette, String name, bool connected) {
+    return InkWell(
+      onTap: () => _toggleConnection(name),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+        child: Row(
+          children: [
+            Icon(Icons.link_rounded, size: 18, color: palette.muted),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                name,
+                style: GoogleFonts.inter(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                  color: palette.text,
+                ),
+              ),
+            ),
+            AppPill(
+              label: connected ? 'Connected' : 'Connect',
+              color: connected ? palette.success : palette.muted,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _apiKeyStatusRow(
+    AppPalette palette,
+    String provider,
+    bool configured,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              provider,
+              style: GoogleFonts.inter(fontSize: 13, color: palette.text),
+            ),
+          ),
+          AppPill(
+            label: configured ? 'Custom' : 'Server default',
+            color: configured ? palette.accent : palette.muted,
           ),
         ],
       ),
     );
   }
-
-  Widget _buildDangerZone(bool isDark) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 24, 20, 40),
-      child: GlassCard(
-        glowColor: Colors.redAccent,
-        glowIntensity: 0.08,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.warning_amber_rounded, color: Colors.redAccent.withValues(alpha: 0.8), size: 20),
-                const SizedBox(width: 10),
-                Text(
-                  'Danger Zone',
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 15, fontWeight: FontWeight.w700, color: Colors.redAccent,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Text(
-              'Permanently delete your account and all associated data. This action cannot be undone.',
-              style: GoogleFonts.plusJakartaSans(
-                fontSize: 12, fontWeight: FontWeight.w500,
-                color: isDark ? Colors.white38 : Colors.black38,
-                height: 1.5,
-              ),
-            ),
-            const SizedBox(height: 16),
-            OutlinedButton(
-              onPressed: _confirmDeleteAccount,
-              style: OutlinedButton.styleFrom(
-                side: BorderSide(color: Colors.redAccent.withValues(alpha: 0.4)),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-              child: Text(
-                'Delete Account',
-                style: GoogleFonts.plusJakartaSans(
-                  fontSize: 13, fontWeight: FontWeight.w700, color: Colors.redAccent,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  // --- COMPILER SKELETON LOADER MASKS ---
-
-  Widget _buildShimmerSkeleton(bool isDark) {
-    return Padding(
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Header skeleton
-          Row(
-            children: [
-              Container(width: 40, height: 40, decoration: BoxDecoration(color: isDark ? Colors.white10 : Colors.black.withValues(alpha: 0.05), borderRadius: BorderRadius.circular(14))),
-              const SizedBox(width: 16),
-              Container(width: 120, height: 24, decoration: BoxDecoration(color: isDark ? Colors.white10 : Colors.black.withValues(alpha: 0.05), borderRadius: BorderRadius.circular(6))),
-            ],
-          ).animate(onPlay: (c) => c.repeat()).shimmer(duration: 1000.ms),
-          const SizedBox(height: 30),
-          
-          // Profile card skeleton
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: isDark ? Colors.white.withValues(alpha: 0.02) : Colors.black.withValues(alpha: 0.01),
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: isDark ? Colors.white10 : Colors.black.withValues(alpha: 0.05)),
-            ),
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    Container(width: 72, height: 72, decoration: BoxDecoration(color: isDark ? Colors.white10 : Colors.black.withValues(alpha: 0.05), shape: BoxShape.circle)),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Container(width: 140, height: 18, decoration: BoxDecoration(color: isDark ? Colors.white10 : Colors.black.withValues(alpha: 0.05), borderRadius: BorderRadius.circular(4))),
-                          const SizedBox(height: 6),
-                          Container(width: 180, height: 12, decoration: BoxDecoration(color: isDark ? Colors.white10 : Colors.black.withValues(alpha: 0.05), borderRadius: BorderRadius.circular(4))),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 20),
-                Container(width: double.maxFinite, height: 8, decoration: BoxDecoration(color: isDark ? Colors.white10 : Colors.black.withValues(alpha: 0.05), borderRadius: BorderRadius.circular(4))),
-              ],
-            ),
-          ).animate(onPlay: (c) => c.repeat()).shimmer(duration: 1200.ms),
-          const SizedBox(height: 30),
-
-          // Security switches skeletons
-          Container(width: 160, height: 16, decoration: BoxDecoration(color: isDark ? Colors.white10 : Colors.black.withValues(alpha: 0.05), borderRadius: BorderRadius.circular(4))),
-          const SizedBox(height: 12),
-          Container(
-            height: 60,
-            decoration: BoxDecoration(
-              color: isDark ? Colors.white.withValues(alpha: 0.02) : Colors.black.withValues(alpha: 0.01),
-              borderRadius: BorderRadius.circular(16),
-            ),
-          ).animate(onPlay: (c) => c.repeat()).shimmer(duration: 1200.ms),
-          const SizedBox(height: 12),
-          Container(
-            height: 60,
-            decoration: BoxDecoration(
-              color: isDark ? Colors.white.withValues(alpha: 0.02) : Colors.black.withValues(alpha: 0.01),
-              borderRadius: BorderRadius.circular(16),
-            ),
-          ).animate(onPlay: (c) => c.repeat()).shimmer(duration: 1200.ms),
-        ],
-      ),
-    );
-  }
-
-  Widget _badge(String label, Color color, bool isDark) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: color.withValues(alpha: 0.25)),
-      ),
-      child: Text(
-        label,
-        style: GoogleFonts.plusJakartaSans(fontSize: 8, fontWeight: FontWeight.w800, color: color, letterSpacing: 0.5),
-      ),
-    );
-  }
-
-  Widget _connectionTile(String name, IconData icon, Color color, bool connected, bool isDark, String scope) {
-    return InkWell(
-      onTap: () => _toggleConnection(name),
-      borderRadius: BorderRadius.circular(12),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
-        child: Row(
-          children: [
-            Container(
-              width: 36, height: 36,
-              decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(icon, color: color, size: 20),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(name, style: GoogleFonts.plusJakartaSans(
-                    fontSize: 14, fontWeight: FontWeight.w600,
-                    color: isDark ? Colors.white : Colors.black87,
-                  )),
-                  const SizedBox(height: 2),
-                  Text(scope, style: GoogleFonts.plusJakartaSans(
-                    fontSize: 10, fontWeight: FontWeight.w500,
-                    color: isDark ? Colors.white30 : Colors.black38,
-                  )),
-                ],
-              ),
-            ),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: connected
-                    ? const Color(0xFF10B981).withValues(alpha: 0.1)
-                    : Colors.white.withValues(alpha: 0.04),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Text(
-                connected ? 'Connected' : 'Connect',
-                style: GoogleFonts.plusJakartaSans(
-                  fontSize: 11, fontWeight: FontWeight.w700,
-                  color: connected ? const Color(0xFF10B981) : (isDark ? Colors.white38 : Colors.black38),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _divider(bool isDark) {
-    return Divider(color: isDark ? Colors.white.withValues(alpha: 0.05) : Colors.black.withValues(alpha: 0.05), height: 1);
-  }
 }
-

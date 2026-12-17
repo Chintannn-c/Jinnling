@@ -1,9 +1,10 @@
-import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter_animate/flutter_animate.dart';
+import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import '../theme/app_palette.dart';
 import 'code_block.dart';
+import 'design/app_primitives.dart';
 
 class DiagramRenderer extends StatefulWidget {
   final String diagramCode;
@@ -122,89 +123,57 @@ class _DiagramRendererState extends State<DiagramRenderer> {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
     if (widget.isStreaming) {
-      return _buildSkeleton();
+      return _buildSkeleton(palette);
     }
 
     if (kIsWeb || _controller == null) {
       return CodeBlock(
         code: widget.diagramCode,
         language: 'mermaid',
-        isDark: true,
+        isDark: palette.isDark,
       );
     }
 
     return Container(
-      height: 350,
+      height: 340,
       margin: const EdgeInsets.symmetric(vertical: 8),
       decoration: BoxDecoration(
-        color: const Color(0xFF0F172A).withValues(alpha: 0.5),
+        color: palette.surface,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: widget.agentColor.withValues(alpha: 0.3),
-        ),
+        border: Border.all(color: palette.border),
       ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(12),
-        child: WebViewWidget(controller: _controller!),
-      ),
+      clipBehavior: Clip.antiAlias,
+      child: WebViewWidget(controller: _controller!),
     );
   }
 
-  Widget _buildSkeleton() {
-    return Container(
-      height: 200,
+  Widget _buildSkeleton(AppPalette palette) {
+    return AppCard(
+      radius: 12,
       margin: const EdgeInsets.symmetric(vertical: 8),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: const Color(0xFF0F172A).withValues(alpha: 0.8),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: widget.agentColor.withValues(alpha: 0.5),
-          width: 1.5,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: widget.agentColor.withValues(alpha: 0.2),
-            blurRadius: 15,
-            spreadRadius: 2,
-          )
-        ],
-      ),
-      child: Column(
+      padding: const EdgeInsets.all(24),
+      child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(Icons.auto_graph_rounded, size: 40, color: widget.agentColor)
-              .animate(onPlay: (c) => c.repeat(reverse: true))
-              .scale(begin: const Offset(1, 1), end: const Offset(1.2, 1.2), duration: 800.ms),
-          const SizedBox(height: 16),
+          SizedBox(
+            width: 18,
+            height: 18,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: palette.accent,
+            ),
+          ),
+          const SizedBox(width: 12),
           Text(
-            "Building Architecture Graph...",
-            style: GoogleFonts.plusJakartaSans(
-              color: Colors.white,
-              fontWeight: FontWeight.w700,
-              fontSize: 14,
+            'Building diagram...',
+            style: GoogleFonts.inter(
+              color: palette.muted,
+              fontWeight: FontWeight.w500,
+              fontSize: 13.5,
             ),
-          ).animate(onPlay: (c) => c.repeat()).shimmer(
-                color: widget.agentColor.withValues(alpha: 0.8),
-                duration: 1500.ms,
-              ),
-          const SizedBox(height: 16),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: List.generate(
-              5,
-              (index) => Container(
-                margin: const EdgeInsets.symmetric(horizontal: 4),
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  color: widget.agentColor,
-                  shape: BoxShape.circle,
-                ),
-              ).animate(onPlay: (c) => c.repeat()).fadeIn(delay: (index * 150).ms, duration: 600.ms).then().fadeOut(duration: 600.ms),
-            ),
-          )
+          ),
         ],
       ),
     );

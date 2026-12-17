@@ -1,18 +1,33 @@
+import asyncio
+import hashlib
 import logging
+from datetime import datetime, timedelta, timezone
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import jwt, JWTError
+
 from app.config import get_settings
+from app.database import get_database
+from app.services.redis_service import redis_service
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 
+
+def hash_token(token: str) -> str:
+    """Return SHA-256 hex digest for a raw bearer JWT."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+async def get_current_token_hash(token: str = Depends(oauth2_scheme)) -> str:
+    """Dependency returning the SHA-256 hash of the bearer token."""
+    return hash_token(token)
+
+
 async def get_current_user_id(token: str = Depends(oauth2_scheme)) -> str:
-    """
-    Dependency to verify JWT and return the current user_id (sub).
-    """
+    """Verify JWT signature, expiry, and active non-revoked session; return user_id."""
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
@@ -22,47 +37,42 @@ async def get_current_user_id(token: str = Depends(oauth2_scheme)) -> str:
         payload = jwt.decode(
             token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM]
         )
-        user_id: str = payload.get("sub")
+        user_id: str | None = payload.get("sub")
         if user_id is None:
             raise credentials_exception
-            
-        # Verify if token is revoked
-        import hashlib
-        from app.services.redis_service import redis_service
-        from app.database import get_db
-        from datetime import datetime, timezone
-        import asyncio
-        
-        token_hash = hashlib.sha256(token.encode('utf-8')).hexdigest()
-        
+
+        token_hash = hash_token(token)
+
         # 1. Fast Redis Blacklist check
-        is_revoked = await redis_service.get(f"revoked_token:{token_hash}")
-        if is_revoked:
-            logger.warning(f"🔒 [SECURITY] Access rejected: token hash {token_hash} is blacklisted in Redis.")
+        if await redis_service.get(f"revoked_token:{token_hash}"):
+            logger.warning("🔒 [SECURITY] Rejected blacklisted token hash %s", token_hash[:12])
             raise credentials_exception
-            
-        # 2. MongoDB Fallback lookup & session activity logging
-        db = await get_db()
+
+        # 2. Require an existing, non-revoked MongoDB session
+        db = get_database()
         session = await db.user_sessions.find_one({"session_token_hash": token_hash})
-        if session:
-            if session.get("revoked"):
-                # Cache revoked status in Redis for 1 hour to prevent DB spam
-                await redis_service.set(f"revoked_token:{token_hash}", True, expire_seconds=3600)
-                logger.warning(f"🔒 [SECURITY] Access rejected: session {session['_id']} was revoked in MongoDB.")
-                raise credentials_exception
-                
-            # Asynchronously update last_seen timestamp in the background
-            async def update_last_seen_task():
+        if not session or session.get("revoked"):
+            await redis_service.set(f"revoked_token:{token_hash}", True, expire_seconds=3600)
+            logger.warning("🔒 [SECURITY] Rejected missing/revoked session for user %s", user_id)
+            raise credentials_exception
+
+        # Throttle last_seen DB writes to once per minute per session
+        now = datetime.now(timezone.utc)
+        last_seen = session.get("last_seen")
+        if isinstance(last_seen, datetime) and last_seen.tzinfo is None:
+            last_seen = last_seen.replace(tzinfo=timezone.utc)
+        if not isinstance(last_seen, datetime) or (now - last_seen) > timedelta(seconds=60):
+            async def _touch_last_seen():
                 try:
                     await db.user_sessions.update_one(
                         {"_id": session["_id"]},
-                        {"$set": {"last_seen": datetime.now(timezone.utc)}}
+                        {"$set": {"last_seen": now}},
                     )
                 except Exception as ex:
-                    logger.error(f"Failed to update session last_seen: {ex}")
-            
-            asyncio.create_task(update_last_seen_task())
-            
+                    logger.error("Failed to update session last_seen: %s", ex)
+
+            asyncio.create_task(_touch_last_seen())
+
         return user_id
     except JWTError as e:
         logger.error(f"JWT Verification Error: {e}")

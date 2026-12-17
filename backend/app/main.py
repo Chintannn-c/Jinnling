@@ -2,14 +2,14 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 import uuid
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Depends
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 import os
 import asyncio
 from app.config import get_settings
-from app.database import connect_to_mongo, close_mongo_connection, get_db
+from app.database import connect_to_mongo, close_mongo_connection, get_db, get_database
+from app.routes.deps import get_current_user_id, hash_token
 from app.services.task_engine import task_engine
 from app.routes import chat, history, upload, auth, execution, planning, sync, security, critic
 from app.services.socket_manager import manager as socket_manager
@@ -19,6 +19,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from app.limiter import limiter
+from app.services.tracing_service import init_tracing, shutdown_tracing
 
 # Initialize Production Logging
 setup_logging()
@@ -50,55 +51,32 @@ logger.info(f"🔍 [DIAGNOSTIC] ENVIRONMENT: {os.environ.get('RAILWAY_ENVIRONMEN
 async def lifespan(app: FastAPI):
     """Application lifecycle: startup and shutdown."""
     logger.info("🚩 [STARTUP] Phase 1: Initializing Lifecycle...")
-    
+    init_tracing()
     settings = get_settings()
     settings.validate_production_safety()
-    
-    # --- NON-BLOCKING BACKGROUND INIT ---
-    async def initialize_infrastructure():
-        # 1. Database Connection
-        try:
-            logger.info(f"🚩 [STARTUP] Background: Connecting to MongoDB (DB: {settings.DB_NAME})...")
-            await connect_to_mongo()
-            logger.info("✅ [STARTUP] MongoDB Connection: SUCCESS")
-        except Exception as e:
-            logger.error(f"❌ [STARTUP] MongoDB Connection: FAILED - {e}")
 
-        # 2. Redis Connection (Upstash)
-        try:
-            from app.services.redis_service import redis_service
-            logger.info("🚩 [STARTUP] Background: Connecting to Upstash Redis...")
-            await redis_service.connect()
-            app.state.redis = redis_service
-        except Exception as e:
-            logger.warning(f"⚠️ [STARTUP] Redis Connection: OPTIONAL FAILURE - {e}")
-            app.state.redis = None
+    logger.info(f"🚩 [STARTUP] Connecting to MongoDB (DB: {settings.DB_NAME})...")
+    await connect_to_mongo()
+    logger.info("✅ [STARTUP] MongoDB Connection: SUCCESS")
 
-        # 3. Directories
-        try:
-            os.makedirs(settings.ARTIFACTS_PATH, exist_ok=True)
-            os.makedirs(settings.UPLOAD_PATH, exist_ok=True)
-            logger.info("✅ [STARTUP] Directories verified.")
-        except Exception as e:
-            logger.error(f"❌ [STARTUP] Directory creation: FAILED - {e}")
+    try:
+        from app.services.redis_service import redis_service
+        await redis_service.connect()
+        app.state.redis = redis_service
+    except Exception as e:
+        logger.warning(f"⚠️ [STARTUP] Redis Connection: OPTIONAL FAILURE - {e}")
+        app.state.redis = None
 
-    # Start initialization in background
-    asyncio.create_task(initialize_infrastructure())
-    
-    # Initialize Task Engine
+    os.makedirs(settings.ARTIFACTS_PATH, exist_ok=True)
+    os.makedirs(settings.UPLOAD_PATH, exist_ok=True)
     await task_engine.start(num_workers=3)
 
-    # 4.5 Initialize Audit Logger with DB
-    async def init_audit():
-        try:
-            await asyncio.sleep(3)  # Wait for DB to connect
-            db = await get_db()
-            from app.services.audit_logger import audit_logger
-            await audit_logger.initialize(db)
-        except Exception as e:
-            logger.warning(f"⚠️ Audit logger DB init deferred: {e}")
-    
-    asyncio.create_task(init_audit())
+    try:
+        db = get_database()
+        from app.services.audit_logger import audit_logger
+        await audit_logger.initialize(db)
+    except Exception as e:
+        logger.warning(f"⚠️ Audit logger DB init warning: {e}")
 
     # 4. Background Tasks
     logger.info("🚩 [STARTUP] Phase 5: Starting Background Workers...")
@@ -120,6 +98,7 @@ async def lifespan(app: FastAPI):
     heartbeat_task.cancel()
     await task_engine.stop()
     await close_mongo_connection()
+    shutdown_tracing()
     logger.info("🛑 [SHUTDOWN] Finished.")
 
 
@@ -133,12 +112,17 @@ app = FastAPI(
 # 1. Immediate Health Check (High Priority & Non-Blocking)
 @app.get("/api/health")
 async def health_check():
-    """Lightweight health check for Railway."""
+    """Health check verifying database readiness."""
+    try:
+        db = get_database()
+        await db.command("ping")
+    except Exception:
+        return JSONResponse(status_code=503, content={"status": "unhealthy", "database": "disconnected"})
     return {
         "status": "healthy",
         "service": "Code Genie API",
         "timestamp": os.environ.get("RAILWAY_DEPLOY_TIMESTAMP", "local"),
-        "port": os.environ.get("PORT", "8000")
+        "port": os.environ.get("PORT", "8000"),
     }
 
 # 2. Public Traffic Tracker
@@ -182,28 +166,26 @@ async def detailed_health_check():
         "redis": "connected" if hasattr(app.state, 'redis') and app.state.redis else "not_configured"
     }
 
-# ── Orchestration Dashboard APIs ──
+# ── Orchestration Dashboard APIs (Protected) ──
 @app.get("/api/orchestration/stats")
-async def orchestration_stats():
-    """Live orchestration metrics for the Cinematic Cockpit."""
+async def orchestration_stats(current_user_id: str = Depends(get_current_user_id)):
+    """Live orchestration metrics for the cockpit."""
     from app.services.orchestrator_service import orchestrator
-    from app.services.workflow_runtime import workflow_runtime
     from app.services.agent_permissions import permission_manager
     from app.services.approval_gates import approval_gate_manager
     stats = orchestrator.get_orchestration_stats()
-    stats["workflows"] = workflow_runtime.get_stats()
     stats["permissions"] = permission_manager.get_stats()
     stats["approval_gates"] = approval_gate_manager.get_stats()
     return stats
 
 @app.get("/api/orchestration/security")
-async def security_dashboard():
+async def security_dashboard(current_user_id: str = Depends(get_current_user_id)):
     """Security Operations Center (SOC) data."""
     from app.services.security_gateway import security_gateway
     return security_gateway.get_stats()
 
 @app.get("/api/orchestration/audit")
-async def audit_trail():
+async def audit_trail(current_user_id: str = Depends(get_current_user_id)):
     """Recent audit events for forensic inspection."""
     from app.services.audit_logger import audit_logger
     return {
@@ -213,19 +195,18 @@ async def audit_trail():
     }
 
 @app.get("/api/orchestration/workflows")
-async def list_workflows():
+async def list_workflows(current_user_id: str = Depends(get_current_user_id)):
     """List all active workflows."""
-    from app.services.workflow_runtime import workflow_runtime
-    return {"workflows": workflow_runtime.get_active_workflows()}
+    return {"workflows": []}
 
 @app.get("/api/orchestration/approvals")
-async def list_approvals():
+async def list_approvals(current_user_id: str = Depends(get_current_user_id)):
     """List pending approval requests."""
     from app.services.approval_gates import approval_gate_manager
     return {"pending": approval_gate_manager.get_pending()}
 
 @app.post("/api/orchestration/approvals/{request_id}")
-async def resolve_approval(request_id: str, approved: bool = True):
+async def resolve_approval(request_id: str, approved: bool = True, current_user_id: str = Depends(get_current_user_id)):
     """Approve or deny a pending gate request."""
     from app.services.approval_gates import approval_gate_manager
     result = approval_gate_manager.resolve(request_id, approved)
@@ -253,14 +234,18 @@ app.add_middleware(RateLimitMiddleware)
 
 # CORS (Must be outer layer)
 origins = settings.allowed_origins
-
-# Also include defaults for local dev
+cors_regex = None
 if not settings.is_production and "*" not in origins:
-    origins.extend(["http://localhost", "http://localhost:8000", "http://127.0.0.1:8000"])
+    cors_regex = (
+        r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
+        r"|^https://[a-z0-9-]+\.ngrok-free\.(app|dev)$"
+        r"|^https://[a-z0-9-]+\.ngrok\.io$"
+    )
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
+    allow_origin_regex=cors_regex,
     allow_credentials="*" not in origins,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -288,10 +273,8 @@ async def websocket_endpoint(websocket: WebSocket, user_id: str, token: str | No
         
     try:
         from jose import jwt
-        import hashlib
         from app.services.redis_service import redis_service
-        from app.database import get_db
-        
+
         settings = get_settings()
         payload = jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
         token_user_id = payload.get("sub")
@@ -299,22 +282,19 @@ async def websocket_endpoint(websocket: WebSocket, user_id: str, token: str | No
             logger.warning(f"❌ WebSocket connection rejected for {user_id}: Token mismatch")
             await websocket.close(code=1008)
             return
-            
-        token_hash = hashlib.sha256(token.encode('utf-8')).hexdigest()
-        
-        # Verify if token is revoked in Redis
-        is_revoked = await redis_service.get(f"revoked_token:{token_hash}")
-        if is_revoked:
+
+        token_hash = hash_token(token)
+
+        if await redis_service.get(f"revoked_token:{token_hash}"):
             logger.warning(f"❌ WebSocket connection rejected for {user_id}: Session revoked in Redis")
             await websocket.close(code=1008)
             return
-            
-        # Verify in MongoDB
-        db = await get_db()
+
+        db = get_database()
         session = await db.user_sessions.find_one({"session_token_hash": token_hash})
-        if session and session.get("revoked"):
+        if not session or session.get("revoked"):
             await redis_service.set(f"revoked_token:{token_hash}", True, expire_seconds=3600)
-            logger.warning(f"❌ WebSocket connection rejected for {user_id}: Session revoked in MongoDB")
+            logger.warning(f"❌ WebSocket connection rejected for {user_id}: Session missing or revoked")
             await websocket.close(code=1008)
             return
             
@@ -362,14 +342,6 @@ async def not_found_handler(request: Request, exc):
         
     return JSONResponse(status_code=404, content={"detail": "Resource not found"})
 
-
-# 4. Static File Mounting (Initial placeholders)
-# These remain at module level for routing, but the directories are ensured in lifespan
-try:
-    app.mount("/artifacts", StaticFiles(directory=settings.ARTIFACTS_PATH), name="artifacts")
-    logger.info(f"📁 Artifacts route registered")
-except Exception as e:
-    logger.warning(f"⚠️ Initial mounting warning (expected if dir missing): {e}")
 
 logger.info("🚀 Code Genie Module Loaded Successfully")
 

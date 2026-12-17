@@ -1,264 +1,332 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
-import 'package:intl/intl.dart';
-import '../providers/notification_provider.dart';
 import '../models/notification_model.dart';
+import '../providers/notification_provider.dart';
+import '../theme/app_palette.dart';
+import '../widgets/design/app_primitives.dart';
 
 class NotificationScreen extends StatelessWidget {
   const NotificationScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final np = context.watch<NotificationProvider>();
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final palette = AppPalette.of(context);
 
-    return Scaffold(
-      backgroundColor: isDark ? Colors.black : const Color(0xFFF8FAFC),
-      appBar: AppBar(
-        backgroundColor: isDark ? Colors.black : Colors.white,
-        elevation: 0,
-        title: Text(
-          'Notifications',
-          style: GoogleFonts.plusJakartaSans(
-            fontWeight: FontWeight.w800,
-            fontSize: 20,
-            color: isDark ? Colors.white : Colors.black,
-          ),
-        ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.bug_report_rounded, color: Colors.orange),
-            onPressed: () => np.addTestNotification(),
-            tooltip: 'Send Test Notification',
-          ),
-          if (np.unreadCount > 0)
-            TextButton(
-              onPressed: () => np.markAllAsRead(),
-              child: Text(
-                'Mark all as read',
-                style: GoogleFonts.plusJakartaSans(
-                  fontWeight: FontWeight.w600,
-                  color: const Color(0xFF6366F1),
+    return Consumer<NotificationProvider>(
+      builder: (context, provider, _) {
+        return AppScaffold(
+          title: 'Notifications',
+          maxWidth: 760,
+          actions: [
+            if (provider.unreadCount > 0)
+              TextButton(
+                onPressed: provider.markAllAsRead,
+                child: Text(
+                  'Mark read',
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: palette.accent,
+                  ),
                 ),
               ),
-            ),
-          IconButton(
-            icon: Icon(Icons.delete_sweep_rounded, color: isDark ? Colors.white60 : Colors.black54),
-            onPressed: () => _showClearDialog(context, np),
-            tooltip: 'Clear all',
-          ),
-        ],
-      ),
-      body: np.isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : np.notifications.isEmpty
-              ? _buildEmptyState(isDark)
-              : ListView.builder(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  itemCount: np.notifications.length,
-                  itemBuilder: (context, index) {
-                    final notification = np.notifications[index];
-                    return _NotificationTile(notification: notification);
-                  },
+            if (provider.notifications.isNotEmpty)
+              IconButton(
+                tooltip: 'Clear all',
+                onPressed: () => _confirmClearAll(context, provider),
+                icon: Icon(
+                  Icons.delete_sweep_outlined,
+                  color: palette.muted,
+                  size: 20,
                 ),
+              ),
+          ],
+          body: _buildBody(context, provider, palette),
+        );
+      },
     );
   }
 
-  Widget _buildEmptyState(bool isDark) {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Container(
-            padding: const EdgeInsets.all(32),
-            decoration: BoxDecoration(
-              color: isDark ? Colors.white.withValues(alpha: 0.05) : Colors.black.withValues(alpha: 0.03),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(
-              Icons.notifications_none_rounded,
-              size: 80,
-              color: isDark ? Colors.white10 : Colors.black12,
-            ),
-          ),
-          const SizedBox(height: 24),
-          Text(
-            'No notifications yet',
-            style: GoogleFonts.plusJakartaSans(
-              fontSize: 18,
-              color: isDark ? Colors.white38 : Colors.black38,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'When you receive alerts, they will appear here.',
-            style: GoogleFonts.plusJakartaSans(
-              fontSize: 14,
-              color: isDark ? Colors.white24 : Colors.black26,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _showClearDialog(BuildContext context, NotificationProvider np) {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF111111) : Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Text('Clear All?', style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w800)),
-        content: Text(
-          'This will permanently delete all your notification history.',
-          style: GoogleFonts.plusJakartaSans(),
+  Widget _buildBody(
+    BuildContext context,
+    NotificationProvider provider,
+    AppPalette palette,
+  ) {
+    if (provider.isLoading && provider.notifications.isEmpty) {
+      return Center(
+        child: CircularProgressIndicator(
+          strokeWidth: 2.2,
+          color: palette.accent,
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-          TextButton(
-            onPressed: () {
-              np.clearAll();
-              Navigator.pop(context);
-            },
-            child: const Text('Clear All', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+      );
+    }
+
+    if (provider.notifications.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(
+                  color: palette.surface,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: palette.border),
+                ),
+                child: Icon(
+                  Icons.notifications_none_rounded,
+                  size: 22,
+                  color: palette.muted,
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'All caught up',
+                style: GoogleFonts.inter(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  color: palette.text,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Alerts about runs, sessions, and updates appear here.',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  color: palette.muted,
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
+      );
+    }
+
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+      itemCount: provider.notifications.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 10),
+      itemBuilder: (context, index) {
+        final item = provider.notifications[index];
+        return _NotificationTile(
+          item: item,
+          onTap: () => provider.markAsRead(item.id),
+          onDismissed: () => provider.deleteNotification(item.id),
+        );
+      },
+    );
+  }
+
+  Future<void> _confirmClearAll(
+    BuildContext context,
+    NotificationProvider provider,
+  ) async {
+    final palette = AppPalette.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AppModalCard(
+        maxWidth: 380,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Clear notifications',
+              style: GoogleFonts.inter(
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+                color: palette.text,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Remove all saved notifications from this device?',
+              style: GoogleFonts.inter(
+                fontSize: 13,
+                color: palette.muted,
+              ),
+            ),
+            const SizedBox(height: 20),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(false),
+                  child: Text(
+                    'Cancel',
+                    style: GoogleFonts.inter(color: palette.muted),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                ElevatedButton(
+                  onPressed: () => Navigator.of(ctx).pop(true),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: palette.danger,
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  child: Text(
+                    'Clear',
+                    style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
+    if (confirmed == true) {
+      await provider.clearAll();
+    }
   }
 }
 
 class _NotificationTile extends StatelessWidget {
-  final NotificationModel notification;
+  final NotificationModel item;
+  final VoidCallback onTap;
+  final VoidCallback onDismissed;
 
-  const _NotificationTile({required this.notification});
+  const _NotificationTile({
+    required this.item,
+    required this.onTap,
+    required this.onDismissed,
+  });
+
+  IconData _iconFor(String type) {
+    switch (type) {
+      case 'message':
+        return Icons.chat_bubble_outline_rounded;
+      case 'security':
+        return Icons.shield_outlined;
+      case 'deployment':
+        return Icons.rocket_launch_outlined;
+      default:
+        return Icons.notifications_none_rounded;
+    }
+  }
+
+  String _formatRelative(DateTime ts) {
+    final diff = DateTime.now().difference(ts);
+    if (diff.inMinutes < 1) return 'Just now';
+    if (diff.inHours < 1) return '${diff.inMinutes}m ago';
+    if (diff.inDays < 1) return '${diff.inHours}h ago';
+    if (diff.inDays < 7) return '${diff.inDays}d ago';
+    return '${ts.day}/${ts.month}/${ts.year}';
+  }
 
   @override
   Widget build(BuildContext context) {
-    final np = context.read<NotificationProvider>();
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final palette = AppPalette.of(context);
+    final unread = !item.isRead;
 
     return Dismissible(
-      key: Key(notification.id),
+      key: Key(item.id),
       direction: DismissDirection.endToStart,
+      onDismissed: (_) => onDismissed(),
       background: Container(
         alignment: Alignment.centerRight,
         padding: const EdgeInsets.only(right: 20),
-        decoration: const BoxDecoration(
-          color: Colors.redAccent,
+        decoration: BoxDecoration(
+          color: palette.danger.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(16),
         ),
-        child: const Icon(Icons.delete_rounded, color: Colors.white),
+        child: Icon(Icons.delete_outline_rounded, color: palette.danger),
       ),
-      onDismissed: (_) => np.deleteNotification(notification.id),
-      child: InkWell(
-        onTap: () {
-          if (!notification.isRead) np.markAsRead(notification.id);
-        },
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-          decoration: BoxDecoration(
-            color: notification.isRead ? Colors.transparent : (isDark ? Colors.white.withValues(alpha: 0.03) : const Color(0xFF6366F1).withValues(alpha: 0.03)),
-            border: Border(
-              bottom: BorderSide(color: isDark ? Colors.white.withValues(alpha: 0.05) : Colors.black.withValues(alpha: 0.05)),
+      child: AppCard(
+        onTap: onTap,
+        padding: const EdgeInsets.all(14),
+        borderColor:
+            unread ? palette.accent.withValues(alpha: 0.45) : palette.border,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: unread ? palette.accentSoft : palette.chipSurface,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: palette.border),
+              ),
+              child: Icon(
+                _iconFor(item.type),
+                size: 18,
+                color: unread ? palette.accent : palette.muted,
+              ),
             ),
-          ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _buildTypeIcon(),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            notification.title,
-                            style: GoogleFonts.plusJakartaSans(
-                              fontWeight: notification.isRead ? FontWeight.w600 : FontWeight.w800,
-                              fontSize: 15,
-                              color: isDark ? Colors.white : Colors.black87,
-                            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          item.title,
+                          style: GoogleFonts.inter(
+                            fontSize: 14,
+                            fontWeight:
+                                unread ? FontWeight.w600 : FontWeight.w500,
+                            color: palette.text,
                           ),
                         ),
-                        Text(
-                          DateFormat.jm().format(notification.timestamp),
-                          style: GoogleFonts.plusJakartaSans(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: isDark ? Colors.white24 : Colors.black26,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        _formatRelative(item.timestamp),
+                        style: GoogleFonts.inter(
+                          fontSize: 11,
+                          color: palette.muted,
+                        ),
+                      ),
+                      if (unread) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            color: palette.accent,
+                            shape: BoxShape.circle,
                           ),
                         ),
                       ],
-                    ),
-                    const SizedBox(height: 6),
+                    ],
+                  ),
+                  if (item.body.isNotEmpty) ...[
+                    const SizedBox(height: 4),
                     Text(
-                      notification.body,
-                      style: GoogleFonts.plusJakartaSans(
+                      item.body,
+                      style: GoogleFonts.inter(
                         fontSize: 13,
-                        color: isDark ? Colors.white60 : Colors.black54,
-                        height: 1.5,
+                        height: 1.45,
+                        color: palette.muted,
                       ),
                     ),
                   ],
-                ),
+                ],
               ),
-              if (!notification.isRead)
-                Container(
-                  margin: const EdgeInsets.only(left: 12, top: 4),
-                  width: 10,
-                  height: 10,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF6366F1),
-                    shape: BoxShape.circle,
-                    boxShadow: [
-                      BoxShadow(
-                        color: const Color(0xFF6366F1).withValues(alpha: 0.4),
-                        blurRadius: 8,
-                        offset: const Offset(0, 2),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
+            ),
+            const SizedBox(width: 4),
+            IconButton(
+              tooltip: 'Dismiss',
+              onPressed: onDismissed,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+              icon: Icon(Icons.close_rounded, size: 16, color: palette.muted),
+            ),
+          ],
         ),
       ),
-    );
-  }
-
-  Widget _buildTypeIcon() {
-    IconData icon;
-    Color color;
-
-    switch (notification.type) {
-      case 'message':
-        icon = Icons.chat_bubble_rounded;
-        color = const Color(0xFF6366F1);
-        break;
-      case 'like':
-        icon = Icons.favorite_rounded;
-        color = Colors.pink;
-        break;
-      case 'system':
-      default:
-        icon = Icons.info_rounded;
-        color = Colors.blue;
-        break;
-    }
-
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        shape: BoxShape.circle,
-      ),
-      child: Icon(icon, size: 20, color: color),
     );
   }
 }

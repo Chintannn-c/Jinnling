@@ -194,12 +194,18 @@ class ProductionSecurityMiddleware:
 
         start_time = time.time()
         
+        is_https = scope.get("scheme") == "https" or any(
+            k.lower() == b"x-forwarded-proto" and v.lower() == b"https"
+            for k, v in scope.get("headers", [])
+        )
+
         async def send_wrapper(message):
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
                 headers["X-Content-Type-Options"] = "nosniff"
                 headers["X-Frame-Options"] = "DENY"
-                headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+                if is_https:
+                    headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
                 headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' ws: wss: http: https:; frame-ancestors 'none';"
                 headers["X-XSS-Protection"] = "1; mode=block"
                 headers["Referrer-Policy"] = "strict-origin-when-cross-origin"

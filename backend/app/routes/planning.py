@@ -54,7 +54,8 @@ async def get_plan(
         plan = await db.plans.find_one({"id": plan_id})
         if not plan:
             raise HTTPException(status_code=404, detail="Plan not found")
-        # Remove MongoDB _id object
+        if plan.get("user_id") != current_user_id:
+            raise HTTPException(status_code=403, detail="Access denied")
         plan.pop("_id", None)
         return plan
     except HTTPException:
@@ -96,10 +97,13 @@ async def execute_plan(
     try:
         # Save initial approval status in DB
         db = await get_db()
+        existing = await db.plans.find_one({"id": plan_id}, {"user_id": 1})
+        if existing and existing.get("user_id") != current_user_id:
+            raise HTTPException(status_code=403, detail="Access denied")
         await db.plans.update_one(
             {"id": plan_id},
-            {"$set": {"is_approved": True, "status": "running"}},
-            upsert=True
+            {"$set": {"user_id": current_user_id, "is_approved": True, "status": "running"}},
+            upsert=True,
         )
 
         # We run the autonomous plan in the background so we don't block the HTTP response

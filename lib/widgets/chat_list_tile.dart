@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
-import '../models/chat.dart';
 import 'package:intl/intl.dart';
+import '../models/chat.dart';
+import '../theme/app_palette.dart';
 
-/// Tile widget for displaying a chat in the sidebar/history list.
+/// Tile widget for displaying a chat in the sidebar and history list.
 class ChatListTile extends StatelessWidget {
   final Chat chat;
   final bool isSelected;
@@ -22,56 +24,44 @@ class ChatListTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(12),
           onTap: onTap,
+          onLongPress: () {
+            HapticFeedback.mediumImpact();
+            onDelete();
+          },
           child: AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
+            duration: disableAnimations
+                ? Duration.zero
+                : const Duration(milliseconds: 160),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
-              color: isSelected
-                  ? (isDark ? const Color(0xFF242424) : const Color(0xFFF5F5F5))
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(8),
+              color: isSelected ? palette.chipSurface : Colors.transparent,
+              borderRadius: BorderRadius.circular(12),
+              border: isSelected ? Border.all(color: palette.border) : null,
             ),
             child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                // Icon
-                Container(
-                  width: 36,
-                  height: 36,
-                  margin: const EdgeInsets.only(top: 4),
-                  decoration: BoxDecoration(
-                    color: isSelected
-                        ? (isDark ? const Color(0xFF333333) : const Color(0xFFEEEEEE))
-                        : isDark
-                            ? Colors.white.withValues(alpha: 0.06)
-                            : Colors.black.withValues(alpha: 0.04),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Icon(
-                    Icons.chat_bubble_outline_rounded,
-                    size: 18,
-                    color: isSelected
-                        ? (isDark ? const Color(0xFFF5F5F5) : const Color(0xFF0A0A0A))
-                        : isDark
-                            ? Colors.white.withValues(alpha: 0.5)
-                            : Colors.black.withValues(alpha: 0.4),
-                  ),
+                Icon(
+                  Icons.chat_bubble_outline_rounded,
+                  size: 16,
+                  color: isSelected ? palette.accent : palette.muted,
                 ),
-                const SizedBox(width: 12),
-                // Title + snippet + date
+                const SizedBox(width: 10),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           Expanded(
                             child: Text(
@@ -79,48 +69,49 @@ class ChatListTile extends StatelessWidget {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: GoogleFonts.inter(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: isDark ? Colors.white : Colors.black87,
+                                fontSize: 13.5,
+                                fontWeight:
+                                    isSelected ? FontWeight.w600 : FontWeight.w500,
+                                color: palette.text,
                               ),
                             ),
                           ),
-                          const SizedBox(width: 8),
-                          
-                          // Delete Button (Visible on selection or hover simulated)
-                          if (isSelected) 
+                          const SizedBox(width: 6),
+                          if (isSelected)
                             IconButton(
-                              icon: const Icon(Icons.delete_outline_rounded, size: 16, color: Colors.redAccent),
+                              icon: Icon(
+                                Icons.delete_outline_rounded,
+                                size: 16,
+                                color: palette.danger,
+                              ),
                               onPressed: onDelete,
                               padding: EdgeInsets.zero,
                               constraints: const BoxConstraints(),
-                              tooltip: 'Delete Chat',
+                              tooltip: 'Delete chat',
                             )
                           else
                             Text(
                               _formatTime(chat.updatedAt),
                               style: GoogleFonts.inter(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w500,
-                                color: isDark
-                                    ? Colors.white38
-                                    : Colors.black38,
+                                fontSize: 11,
+                                color: palette.muted,
                               ),
                             ),
                         ],
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        chat.lastMessageSnippet ?? 'No messages yet...',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: GoogleFonts.inter(
-                          fontSize: 12,
-                          color: isDark
-                              ? Colors.white.withValues(alpha: 0.4)
-                              : Colors.black.withValues(alpha: 0.4),
+                      if (chat.lastMessageSnippet != null &&
+                          chat.lastMessageSnippet!.trim().isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          chat.lastMessageSnippet!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.inter(
+                            fontSize: 12,
+                            color: palette.muted,
+                          ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
                 ),
@@ -133,16 +124,17 @@ class ChatListTile extends StatelessWidget {
   }
 
   String _formatTime(DateTime dt) {
+    final localDt = dt.toLocal();
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
-    final chatDate = DateTime(dt.year, dt.month, dt.day);
+    final chatDate = DateTime(localDt.year, localDt.month, localDt.day);
 
     if (chatDate == today) {
-      return DateFormat.jm().format(dt.toLocal());
+      return DateFormat.jm().format(localDt);
     } else if (chatDate == today.subtract(const Duration(days: 1))) {
       return 'Yesterday';
     } else {
-      return DateFormat.MMMd().format(dt.toLocal());
+      return DateFormat.MMMd().format(localDt);
     }
   }
 }

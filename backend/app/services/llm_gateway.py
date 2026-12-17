@@ -10,8 +10,12 @@ from app.services import (
     github_service,
     mistral_service,
     huggingface_service,
+    ollama_service,
 )
+from app.services.local_inference_provider import local_inference_provider
+from app.services.routing import task_router
 from app.config import get_settings
+from app.services.tracing_service import trace_span
 
 import asyncio
 import time
@@ -25,6 +29,123 @@ active_streams: Dict[str, asyncio.Event] = {}
 # Stores the ongoing generation so a dropped connection can resume
 stream_buffers: Dict[str, List[str]] = {}
 
+async def _build_gemini_contents(
+    history: List[Dict],
+    prompt_text: str,
+    file_id: Optional[str],
+    log_vision: bool = False,
+) -> List[Dict]:
+    """Build Gemini-compatible message history with optional vision image attachment."""
+    contents = []
+    for msg in history:
+        role = msg.get("role", "user")
+        if role in ("assistant", "ai"):
+            role = "model"
+        contents.append({"role": role, "parts": [{"text": msg["content"]}]})
+
+    user_parts: list = [{"text": prompt_text}]
+    if file_id:
+        meta = await chat_service.get_file_metadata(file_id)
+        if meta and meta.get("mime_type", "").startswith("image/"):
+            import os
+
+            if os.path.exists(meta["file_path"]):
+                try:
+                    with open(meta["file_path"], "rb") as img_f:
+                        img_data = img_f.read()
+                    from google.genai import types
+
+                    user_parts.append(
+                        types.Part.from_bytes(data=img_data, mime_type=meta["mime_type"])
+                    )
+                    if log_vision:
+                        logger.info(
+                            f"📸 [VISION] Injected image attachment '{meta['file_name']}' into Gemini request parts."
+                        )
+                except Exception as img_err:
+                    if log_vision:
+                        logger.error(f"❌ [VISION] Failed to load image bytes: {img_err}")
+
+    contents.append({"role": "user", "parts": user_parts})
+    return contents
+
+
+async def _stream_local_guarded(
+    messages: List[Dict],
+    model: Optional[str],
+    temperature: Optional[float],
+    max_tokens: Optional[int],
+    meta_out: dict,
+    ttft_timeout_s: float,
+) -> AsyncGenerator[str, None]:
+    """Probe local OpenAI-compat server (500ms) and enforce a strict TTFT timeout."""
+    healthy, detected_model = await local_inference_provider.health_check()
+    if not healthy:
+        raise RuntimeError("Local inference engine is offline or failed health probe")
+
+    resolved_model = model or detected_model
+    gen = local_inference_provider.stream_generate(
+        messages,
+        model=resolved_model,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        meta_out=meta_out,
+    )
+    iterator = gen.__aiter__()
+    try:
+        first_chunk = await asyncio.wait_for(iterator.__anext__(), timeout=ttft_timeout_s)
+    except asyncio.TimeoutError as exc:
+        await gen.aclose()
+        raise RuntimeError(
+            f"Local engine did not emit first token within {ttft_timeout_s}s"
+        ) from exc
+
+    yield first_chunk
+    async for chunk in iterator:
+        yield chunk
+
+
+async def _stream_cloud_backup(
+    history: List[Dict],
+    prompt_text: str,
+    file_id: Optional[str],
+    temperature: Optional[float],
+    max_tokens: Optional[int],
+    keys: Dict[str, str],
+    response_meta: dict,
+) -> AsyncGenerator[str, None]:
+    """Try Gemini cloud backup first, escalating to Groq if Gemini fails."""
+    settings = get_settings()
+    try:
+        contents = await _build_gemini_contents(history, prompt_text, file_id)
+        response_meta["provider"] = "gemini"
+        response_meta["model"] = settings.GEMINI_MODEL
+        async for chunk in gemini_service.stream_generate(
+            contents,
+            temperature=temperature,
+            max_output_tokens=max_tokens,
+            api_key=keys.get("gemini"),
+            meta_out=response_meta,
+        ):
+            yield chunk
+        return
+    except Exception as gemini_err:
+        logger.warning(f"Cloud Gemini backup failed ({gemini_err}); escalating to Groq...")
+
+    response_meta["provider"] = "groq"
+    response_meta["model"] = "qwen/qwen3.8-27b"
+    messages = history + [{"role": "user", "content": prompt_text}]
+    async for chunk in groq_service.stream_generate(
+        messages,
+        model="qwen/qwen3.8-27b",
+        temperature=temperature,
+        max_tokens=max_tokens,
+        api_key=keys.get("groq"),
+        meta_out=response_meta,
+    ):
+        yield chunk
+
+
 async def stream_with_failover(
     provider: str,
     model_name: Optional[str],
@@ -37,7 +158,12 @@ async def stream_with_failover(
     temperature: Optional[float] = None,
     max_tokens: Optional[int] = None,
     custom_api_keys: Optional[Dict[str, str]] = None,
-    file_id: Optional[str] = None
+    file_id: Optional[str] = None,
+    deep_mode: bool = False,
+    plan_mode: bool = False,
+    force_cloud: bool = False,
+    force_local: bool = False,
+    file_ids: Optional[List[str]] = None,
 ) -> AsyncGenerator[ServerSentEvent, None]:
     """
     Centralized streaming logic with automatic failover to Gemini.
@@ -85,181 +211,277 @@ async def stream_with_failover(
     
     last_heartbeat = time.time()
 
-    try:
-        # Expose real-time dynamic context status badges to the frontend
-        yield ServerSentEvent(data=json.dumps({"text": "", "status": "Retrieving prior conversation memory...", "done": False}))
-        await asyncio.sleep(0.3)
-        
-        if "FILE ATTACHED" in prompt_text or "--- FILE" in prompt_text:
-            yield ServerSentEvent(data=json.dumps({"text": "", "status": "Parsing attached documents...", "done": False}))
-            await asyncio.sleep(0.3)
-            yield ServerSentEvent(data=json.dumps({"text": "", "status": "Injecting vector code references...", "done": False}))
-            await asyncio.sleep(0.3)
-            
-        yield ServerSentEvent(data=json.dumps({"text": "", "status": "Compiling unified context prompt...", "done": False}))
-        await asyncio.sleep(0.3)
-
-        # --- PHASE 1: Primary Request ---
+    with trace_span(
+        "llm.stream_with_failover",
+        {
+            "openinference.span.kind": "LLM",
+            "llm.provider": provider,
+            "llm.model_name": model_name or "default",
+            "session.id": chat_id,
+            "user.id": current_user_id,
+            "code_genie.msg_type": msg_type,
+        },
+    ) as root_span:
         try:
-            if provider == "gemini":
-                contents = []
-                for msg in history:
-                    role = msg.get("role", "user")
-                    if role == "ai":
-                        role = "model"
-                    contents.append({"role": role, "parts": [{"text": msg["content"]}]})
-                
-                # vision-to-code support: detect screenshot image file attachments
-                user_parts = [{"text": prompt_text}]
-                if file_id:
-                    meta = await chat_service.get_file_metadata(file_id)
-                    if meta and meta.get("mime_type", "").startswith("image/"):
-                        import os
-                        if os.path.exists(meta["file_path"]):
-                            try:
-                                with open(meta["file_path"], "rb") as img_f:
-                                    img_data = img_f.read()
-                                from google.genai import types
-                                img_part = types.Part.from_bytes(data=img_data, mime_type=meta["mime_type"])
-                                user_parts.append(img_part)
-                                logger.info(f"📸 [VISION] Injected image attachment '{meta['file_name']}' into Gemini request parts.")
-                            except Exception as img_err:
-                                logger.error(f"❌ [VISION] Failed to load image bytes: {img_err}")
-                
-                contents.append({"role": "user", "parts": user_parts})
-                stream = gemini_service.stream_generate(
-                    contents,
-                    model=model_name,
-                    temperature=temperature,
-                    max_output_tokens=max_tokens,
-                    api_key=keys.get("gemini"),
+            yield ServerSentEvent(data=json.dumps({"text": "", "status": "Retrieving prior conversation memory...", "done": False}))
+
+            if "FILE ATTACHED" in prompt_text or "--- FILE" in prompt_text:
+                yield ServerSentEvent(data=json.dumps({"text": "", "status": "Parsing attached documents...", "done": False}))
+
+            yield ServerSentEvent(data=json.dumps({"text": "", "status": "Compiling unified context prompt...", "done": False}))
+
+            # --- PHASE 1: Complexity Routing + Primary Request ---
+            route_decision = None
+            active_provider = provider
+            if provider in ("gemini", "local") and not deep_mode:
+                route_decision = task_router.route(
+                    prompt_text,
+                    history=history,
+                    msg_type=msg_type,
+                    plan_mode=plan_mode,
+                    deep_mode=deep_mode,
+                    file_ids=file_ids or ([file_id] if file_id else None),
+                    force_cloud=force_cloud,
+                    force_local=force_local or (provider == "local"),
+                    local_enabled=settings.LOCAL_LLM_ENABLED,
+                    token_threshold=settings.LOCAL_ROUTER_TOKEN_THRESHOLD,
                 )
-                final_model_name = model_name or settings.GEMINI_MODEL
-            elif provider == "openrouter":
-                model = model_name or "meta-llama/llama-3.3-70b-instruct:free"
-                messages = history + [{"role": "user", "content": prompt_text}]
-                stream = openrouter_service.stream_generate(
-                    messages, 
-                    model=model,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    api_key=keys.get("openrouter")
+                active_provider = "local" if route_decision.target == "local" else "gemini"
+                root_span.set_attribute("router.target", route_decision.target)
+                root_span.set_attribute("router.reason", route_decision.reason)
+
+            response_meta: dict = {
+                "provider": active_provider,
+                "model": model_name or settings.GEMINI_MODEL,
+            }
+            try:
+                if deep_mode:
+                    from app.services.orchestrator_service import orchestrator
+
+                    yield ServerSentEvent(data=json.dumps({
+                        "text": "",
+                        "status": "Deploying parallel specialist agents...",
+                        "done": False,
+                    }))
+                    response_meta["provider"] = "orchestrator"
+                    stream = orchestrator.stream_collaborative_response(
+                        prompt=prompt_text,
+                        history=history,
+                        user_id=current_user_id,
+                        meta_out=response_meta,
+                    )
+                    final_model_name = settings.GEMINI_MODEL
+                elif active_provider == "local":
+                    yield ServerSentEvent(data=json.dumps({
+                        "text": "",
+                        "status": "Running on local engine...",
+                        "done": False,
+                    }))
+                    messages = history + [{"role": "user", "content": prompt_text}]
+                    stream = _stream_local_guarded(
+                        messages=messages,
+                        model=model_name,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        meta_out=response_meta,
+                        ttft_timeout_s=settings.LOCAL_LLM_TTFT_TIMEOUT_S,
+                    )
+                    final_model_name = model_name or settings.LOCAL_LLM_MODEL or "local-model"
+                elif active_provider == "gemini":
+                    contents = await _build_gemini_contents(history, prompt_text, file_id, log_vision=True)
+                    stream = gemini_service.stream_generate(
+                        contents,
+                        model=model_name,
+                        temperature=temperature,
+                        max_output_tokens=max_tokens,
+                        api_key=keys.get("gemini"),
+                        meta_out=response_meta,
+                    )
+                    final_model_name = model_name or settings.GEMINI_MODEL
+                elif active_provider == "openrouter":
+                    model = model_name or "meta-llama/llama-3.3-70b-instruct:free"
+                    messages = history + [{"role": "user", "content": prompt_text}]
+                    stream = openrouter_service.stream_generate(
+                        messages,
+                        model=model,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        api_key=keys.get("openrouter"),
+                    )
+                    final_model_name = model
+                elif active_provider == "groq":
+                    model = model_name or "qwen/qwen3.8-27b"
+                    messages = history + [{"role": "user", "content": prompt_text}]
+                    stream = groq_service.stream_generate(
+                        messages,
+                        model=model,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        api_key=keys.get("groq"),
+                        meta_out=response_meta,
+                    )
+                    final_model_name = model
+                elif active_provider == "huggingface":
+                    messages = history + [{"role": "user", "content": prompt_text}]
+                    stream = huggingface_service.stream_generate(messages)
+                    final_model_name = model_name or "mistralai/Mistral-7B-Instruct-v0.3"
+                elif active_provider == "github":
+                    model = model_name or "gpt-4o-mini"
+                    messages = history + [{"role": "user", "content": prompt_text}]
+                    stream = github_service.stream_generate(
+                        messages,
+                        model=model,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        api_key=keys.get("github"),
+                    )
+                    final_model_name = model
+                elif active_provider == "mistral":
+                    model = model_name or "mistral-large-latest"
+                    messages = history + [{"role": "user", "content": prompt_text}]
+                    stream = mistral_service.stream_generate(
+                        messages,
+                        model=model,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        api_key=keys.get("mistral"),
+                    )
+                    final_model_name = model
+                elif active_provider == "ollama":
+                    model = model_name or settings.OLLAMA_MODEL
+                    messages = history + [{"role": "user", "content": prompt_text}]
+                    stream = ollama_service.stream_generate(
+                        messages,
+                        model=model,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                    )
+                    final_model_name = f"ollama/{model}"
+                else:
+                    raise ValueError(f"Unsupported provider: {active_provider}")
+
+                async for chunk in stream:
+                    if cancel_event.is_set():
+                        logger.info(f"🛑 [STREAM CONTROL] Stream cancellation triggered in primary provider for chat {chat_id}")
+                        break
+
+                    if time.time() - last_heartbeat > 5.0:
+                        yield ServerSentEvent(data=json.dumps({"type": "ping", "timestamp": time.time()}))
+                        last_heartbeat = time.time()
+
+                    full_response.append(chunk)
+                    stream_buffers[chat_id].append(chunk)
+                    yield ServerSentEvent(data=json.dumps({"text": chunk, "done": False}))
+
+            except Exception as e:
+                root_span.set_attribute("llm.failover_triggered", True)
+                root_span.record_exception(e)
+                if active_provider == "gemini":
+                    logger.warning(f"Primary provider (gemini) failed: {e}. Attempting failover to Groq...")
+                    final_model_name = "qwen/qwen3.8-27b"
+                    response_meta = {"provider": "groq", "model": final_model_name}
+                    messages = history + [{"role": "user", "content": prompt_text}]
+                    stream = groq_service.stream_generate(
+                        messages,
+                        model="qwen/qwen3.8-27b",
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        api_key=keys.get("groq"),
+                        meta_out=response_meta,
+                    )
+                else:
+                    logger.warning(f"Primary provider ({active_provider}) failed: {e}. Escalating to Cloud API...")
+                    if active_provider == "local":
+                        yield ServerSentEvent(data=json.dumps({
+                            "text": "",
+                            "status": "Local engine unavailable; escalating to Cloud API...",
+                            "done": False,
+                        }))
+                    stream = _stream_cloud_backup(
+                        history=history,
+                        prompt_text=prompt_text,
+                        file_id=file_id,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        keys=keys,
+                        response_meta=response_meta,
+                    )
+                    final_model_name = settings.GEMINI_MODEL
+                async for chunk in stream:
+                    if cancel_event.is_set():
+                        logger.info(f"🛑 [STREAM CONTROL] Stream cancellation triggered in backup provider for chat {chat_id}")
+                        break
+
+                    if time.time() - last_heartbeat > 5.0:
+                        yield ServerSentEvent(data=json.dumps({"type": "ping", "timestamp": time.time()}))
+                        last_heartbeat = time.time()
+
+                    full_response.append(chunk)
+                    stream_buffers[chat_id].append(chunk)
+                    yield ServerSentEvent(data=json.dumps({"text": chunk, "done": False}))
+
+            # --- PHASE 3: Success Handling ---
+            if cancel_event.is_set():
+                logger.info(f"🛑 [STREAM CONTROL] Save partial generation for cancelled chat {chat_id}")
+                complete_text = "".join(full_response) + "\n\n[Generation stopped by user]"
+                root_span.set_attribute("llm.model_name", final_model_name)
+                root_span.set_attribute("llm.output_chars", len(complete_text))
+                message_id = await chat_service.save_message(
+                    chat_id=chat_id,
+                    role="ai",
+                    content=complete_text,
+                    current_user_id=current_user_id,
+                    msg_type=msg_type,
+                    language=language,
+                    model_name=final_model_name,
+                    file_id=file_id,
                 )
-                final_model_name = model
-            elif provider == "groq":
-                model = model_name or "llama-3.3-70b-versatile"
-                messages = history + [{"role": "user", "content": prompt_text}]
-                stream = groq_service.stream_generate(
-                    messages, 
-                    model=model,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    api_key=keys.get("groq")
+                yield ServerSentEvent(
+                    event="message",
+                    data=json.dumps({
+                        "text": "",
+                        "done": True,
+                        "chat_id": chat_id,
+                        "message_id": message_id,
+                        "model_name": final_model_name,
+                    }),
                 )
-                final_model_name = model
-            elif provider == "huggingface":
-                messages = history + [{"role": "user", "content": prompt_text}]
-                stream = huggingface_service.stream_generate(messages)
-                final_model_name = model_name or "mistralai/Mistral-7B-Instruct-v0.3"
-            elif provider == "github":
-                model = model_name or "gpt-4o-mini"
-                messages = history + [{"role": "user", "content": prompt_text}]
-                stream = github_service.stream_generate(
-                    messages, 
-                    model=model,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    api_key=keys.get("github")
-                )
-                final_model_name = model
-            elif provider == "mistral":
-                model = model_name or "mistral-large-latest"
-                messages = history + [{"role": "user", "content": prompt_text}]
-                stream = mistral_service.stream_generate(
-                    messages, 
-                    model=model,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    api_key=keys.get("mistral")
-                )
-                final_model_name = model
+                return
+
+            if not full_response:
+                raise ValueError("No response generated from any provider")
+
+            complete_text = "".join(full_response)
+            used_provider = response_meta.get("provider", provider).upper()
+            final_model_name = response_meta.get("model", final_model_name)
+            total_tokens = response_meta.get("total_tokens")
+            in_tokens = response_meta.get("input_tokens")
+            out_tokens = response_meta.get("output_tokens")
+            if total_tokens is None:
+                est_in = max(1, len(prompt_text) // 4)
+                est_out = max(1, len(complete_text) // 4)
+                token_summary = f"{est_in + est_out} (estimated; in: ~{est_in}, out: ~{est_out})"
             else:
-                raise ValueError(f"Unsupported provider: {provider}")
-            
-            async for chunk in stream:
-                if cancel_event.is_set():
-                    logger.info(f"🛑 [STREAM CONTROL] Stream cancellation triggered in primary provider for chat {chat_id}")
-                    break
-                
-                # Prevent connection timeouts with a heartbeat ping every 5 seconds
-                if time.time() - last_heartbeat > 5.0:
-                    yield ServerSentEvent(data=json.dumps({"type": "ping", "timestamp": time.time()}))
-                    last_heartbeat = time.time()
+                token_summary = f"{total_tokens} (in: {in_tokens}, out: {out_tokens})"
+                root_span.set_attribute("llm.total_tokens", total_tokens)
 
-                full_response.append(chunk)
-                stream_buffers[chat_id].append(chunk)
-                yield ServerSentEvent(data=json.dumps({"text": chunk, "done": False}))
-        
-        except Exception as e:
-            logger.warning(f"Primary provider ({provider}) failed: {e}. Attempting failover to Gemini...")
-            # --- PHASE 2: Failover to Gemini ---
-            contents = []
-            for msg in history:
-                role = msg.get("role", "user")
-                if role in ("assistant", "ai"): role = "model" # Gemini compatibility
-                contents.append({"role": role, "parts": [{"text": msg["content"]}]})
-            
-            # vision-to-code support: detect screenshot image file attachments
-            user_parts = [{"text": prompt_text}]
-            if file_id:
-                meta = await chat_service.get_file_metadata(file_id)
-                if meta and meta.get("mime_type", "").startswith("image/"):
-                    import os
-                    if os.path.exists(meta["file_path"]):
-                        try:
-                            with open(meta["file_path"], "rb") as img_f:
-                                img_data = img_f.read()
-                            from google.genai import types
-                            img_part = types.Part.from_bytes(data=img_data, mime_type=meta["mime_type"])
-                            user_parts.append(img_part)
-                        except Exception: pass
-
-            contents.append({"role": "user", "parts": user_parts})
-            final_model_name = f"GEMINI-BACKUP ({settings.GEMINI_MODEL})"
-            
-            stream = gemini_service.stream_generate(
-                contents,
-                temperature=temperature,
-                max_output_tokens=max_tokens,
-                api_key=keys.get("gemini"),
+            logger.info(
+                f"🤖 [AI RESPONSE] Provider: {used_provider} | "
+                f"Model: {final_model_name} | Total Tokens: {token_summary}"
             )
-            async for chunk in stream:
-                if cancel_event.is_set():
-                    logger.info(f"🛑 [STREAM CONTROL] Stream cancellation triggered in backup provider for chat {chat_id}")
-                    break
-                    
-                if time.time() - last_heartbeat > 5.0:
-                    yield ServerSentEvent(data=json.dumps({"type": "ping", "timestamp": time.time()}))
-                    last_heartbeat = time.time()
-
-                full_response.append(chunk)
-                stream_buffers[chat_id].append(chunk)
-                yield ServerSentEvent(data=json.dumps({"text": chunk, "done": False}))
-
-        # --- PHASE 3: Success Handling ---
-        if cancel_event.is_set():
-            logger.info(f"🛑 [STREAM CONTROL] Save partial generation for cancelled chat {chat_id}")
-            complete_text = "".join(full_response) + "\n\n[Generation stopped by user]"
+            root_span.set_attribute("llm.model_name", final_model_name)
+            root_span.set_attribute("llm.output_chars", len(complete_text))
             message_id = await chat_service.save_message(
-                chat_id=chat_id, 
-                role="ai", 
+                chat_id=chat_id,
+                role="ai",
                 content=complete_text,
                 current_user_id=current_user_id,
-                msg_type=msg_type, 
+                msg_type=msg_type,
                 language=language,
                 model_name=final_model_name,
                 file_id=file_id,
             )
+
             yield ServerSentEvent(
                 event="message",
                 data=json.dumps({
@@ -270,70 +492,43 @@ async def stream_with_failover(
                     "model_name": final_model_name,
                 }),
             )
-            return
 
-        if not full_response:
-            raise ValueError("No response generated from any provider")
+        except Exception as e:
+            root_span.record_exception(e)
+            logger.error(f"LLM Gateway Error: {e}")
+            error_msg = "AI can't generate answer, please try later"
 
-        complete_text = "".join(full_response)
-        message_id = await chat_service.save_message(
-            chat_id=chat_id, 
-            role="ai", 
-            content=complete_text,
-            current_user_id=current_user_id,
-            msg_type=msg_type, 
-            language=language,
-            model_name=final_model_name,
-            file_id=file_id,
-        )
+            # Save partial response if possible so it's not lost
+            if full_response:
+                try:
+                    complete_text = "".join(full_response) + f"\n\n[STREAM INTERRUPTED: {e}]"
+                    await chat_service.save_message(
+                        chat_id=chat_id,
+                        role="ai",
+                        content=complete_text,
+                        current_user_id=current_user_id,
+                        msg_type=msg_type,
+                        language=language,
+                        model_name=final_model_name,
+                        file_id=file_id,
+                    )
+                except Exception:
+                    pass
 
-        yield ServerSentEvent(
-            event="message",
-            data=json.dumps({
-                "text": "",
-                "done": True,
-                "chat_id": chat_id,
-                "message_id": message_id,
-                "model_name": final_model_name,
-            }),
-        )
-
-    except Exception as e:
-        logger.error(f"LLM Gateway Error: {e}")
-        error_msg = "AI engine encountered a temporary error. Please try again."
-        
-        # Save partial response if possible so it's not lost
-        if full_response:
-            try:
-                complete_text = "".join(full_response) + f"\n\n[STREAM INTERRUPTED: {e}]"
-                await chat_service.save_message(
-                    chat_id=chat_id, 
-                    role="ai", 
-                    content=complete_text,
-                    current_user_id=current_user_id,
-                    msg_type=msg_type, 
-                    language=language,
-                    model_name=final_model_name,
-                    file_id=file_id
-                )
-            except: pass
-
-        yield ServerSentEvent(data=json.dumps({"text": error_msg, "done": False}))
-        yield ServerSentEvent(
-            event="message",
-            data=json.dumps({
-                "text": "",
-                "done": True,
-                "chat_id": chat_id,
-                "error": error_msg
-            }),
-        )
-    finally:
-        active_streams.pop(chat_id, None)
-        # Give the client a 5-minute window to reconnect and pull the buffer if they drop
-        # But for now, we just clear it upon clean exit
-        if chat_id in stream_buffers and not cancel_event.is_set():
-            asyncio.create_task(_delayed_buffer_cleanup(chat_id))
+            yield ServerSentEvent(data=json.dumps({"text": error_msg, "done": False}))
+            yield ServerSentEvent(
+                event="message",
+                data=json.dumps({
+                    "text": "",
+                    "done": True,
+                    "chat_id": chat_id,
+                    "error": error_msg,
+                }),
+            )
+        finally:
+            active_streams.pop(chat_id, None)
+            if chat_id in stream_buffers and not cancel_event.is_set():
+                asyncio.create_task(_delayed_buffer_cleanup(chat_id))
 
 async def _delayed_buffer_cleanup(chat_id: str, delay: int = 300):
     await asyncio.sleep(delay)

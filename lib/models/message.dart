@@ -1,3 +1,5 @@
+import 'chat.dart';
+
 /// Message model representing a single chat message.
 class Message {
   final String messageId;
@@ -9,6 +11,9 @@ class Message {
   final String? fileId;
   final bool isImage;
   final String? modelName;
+  final bool isError;
+  final String? retryPrompt;
+  final int feedback; // -1 down, 0 none, 1 up
 
   Message({
     required this.messageId,
@@ -20,6 +25,9 @@ class Message {
     this.fileId,
     this.isImage = false,
     this.modelName,
+    this.isError = false,
+    this.retryPrompt,
+    this.feedback = 0,
   });
 
   factory Message.fromJson(Map<String, dynamic> json) {
@@ -29,10 +37,13 @@ class Message {
       content: json['content'] ?? '',
       type: json['type'] ?? 'generate',
       language: json['language'] ?? 'python',
-      timestamp: DateTime.parse(json['timestamp']),
+      timestamp: parseServerTimestamp(json['timestamp']),
       fileId: json['file_id'],
       isImage: json['is_image'] ?? false,
       modelName: json['model_name'],
+      isError: json['is_error'] ?? false,
+      retryPrompt: json['retry_prompt'],
+      feedback: (json['feedback'] as num?)?.toInt() ?? 0,
     );
   }
 
@@ -47,6 +58,9 @@ class Message {
       'file_id': fileId,
       'is_image': isImage,
       'model_name': modelName,
+      if (isError) 'is_error': isError,
+      if (retryPrompt != null) 'retry_prompt': retryPrompt,
+      if (feedback != 0) 'feedback': feedback,
     };
   }
 
@@ -74,6 +88,7 @@ class Message {
   factory Message.aiStreaming({
     required String type,
     required String language,
+    String? retryPrompt,
   }) {
     return Message(
       messageId: 'streaming_${DateTime.now().millisecondsSinceEpoch}',
@@ -82,11 +97,19 @@ class Message {
       type: type,
       language: language,
       timestamp: DateTime.now(),
+      retryPrompt: retryPrompt,
     );
   }
 
-  /// Create a copy with updated content (for streaming updates)
-  Message copyWith({String? content, String? messageId, String? modelName}) {
+  /// Create a copy with updated fields (for streaming updates and feedback)
+  Message copyWith({
+    String? content,
+    String? messageId,
+    String? modelName,
+    bool? isError,
+    String? retryPrompt,
+    int? feedback,
+  }) {
     return Message(
       messageId: messageId ?? this.messageId,
       role: role,
@@ -97,6 +120,9 @@ class Message {
       fileId: fileId,
       isImage: isImage,
       modelName: modelName ?? this.modelName,
+      isError: isError ?? this.isError,
+      retryPrompt: retryPrompt ?? this.retryPrompt,
+      feedback: feedback ?? this.feedback,
     );
   }
 }

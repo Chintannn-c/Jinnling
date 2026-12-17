@@ -1,13 +1,10 @@
 import 'dart:io';
-import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:provider/provider.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import 'package:hive_flutter/hive_flutter.dart';
-import '../../providers/theme_provider.dart';
-import '../../widgets/settings/glass_card.dart';
+import '../../theme/app_palette.dart';
+import '../../widgets/design/app_primitives.dart';
 
 class StoragePage extends StatefulWidget {
   const StoragePage({super.key});
@@ -17,12 +14,11 @@ class StoragePage extends StatefulWidget {
 }
 
 class _StoragePageState extends State<StoragePage> {
-  double _aiCacheSize = 12.4; // MB
-  double _workspaceSize = 8.5; // MB
-  double _semanticMemorySize = 1.2; // MB
-  double _artifactsSize = 0.0; // MB
-  double _tempFilesSize = 4.8; // MB
-
+  double _aiCacheSize = 12.4;
+  double _workspaceSize = 8.5;
+  double _semanticMemorySize = 1.2;
+  double _artifactsSize = 0.0;
+  double _tempFilesSize = 4.8;
   bool _isCalculating = true;
 
   @override
@@ -34,8 +30,7 @@ class _StoragePageState extends State<StoragePage> {
   Future<void> _loadActualSizes() async {
     setState(() => _isCalculating = true);
     if (kIsWeb) {
-      // Simulate small web storage sizes
-      await Future.delayed(const Duration(milliseconds: 300));
+      await Future.delayed(const Duration(milliseconds: 200));
       if (mounted) {
         setState(() {
           _aiCacheSize = 2.4;
@@ -50,33 +45,23 @@ class _StoragePageState extends State<StoragePage> {
     }
 
     try {
-      // Calculate uploads folder size (Workspace files)
-      final uploadsDir = Directory('./uploads');
-      final double uploadsMB = await _getDirSize(uploadsDir);
+      final uploadsMB = await _getDirSize(Directory('./uploads'));
+      final buildMB = await _getDirSize(Directory('./build'));
 
-      // Calculate build/temp sizes if they exist
-      final buildDir = Directory('./build');
-      final double buildMB = await _getDirSize(buildDir);
-
-      // Hive Database size calculations (estimating based on standard location size)
-      double dbMB = 0.2;
+      double dbMB = 0.25;
       try {
-        final dbDir = Directory('./.dart_tool/hive_flutter');
-        dbMB = await _getDirSize(dbDir);
-        if (dbMB == 0) {
-          dbMB = 0.25; // Safe minimum estimate
-        }
+        final measured =
+            await _getDirSize(Directory('./.dart_tool/hive_flutter'));
+        if (measured > 0) dbMB = measured;
       } catch (_) {}
 
-      // Calculate brain artifacts size
-      final artifactsDir = Directory('./brain');
-      final double artifactsMB = await _getDirSize(artifactsDir);
+      final artifactsMB = await _getDirSize(Directory('./brain'));
 
       if (mounted) {
         setState(() {
           _aiCacheSize = dbMB;
           _workspaceSize = uploadsMB > 0 ? uploadsMB : 8.5;
-          _semanticMemorySize = 1.2; // constant local vector index
+          _semanticMemorySize = 1.2;
           _artifactsSize = artifactsMB;
           _tempFilesSize = buildMB > 0 ? (buildMB > 150 ? 150 : buildMB) : 4.8;
           _isCalculating = false;
@@ -92,11 +77,9 @@ class _StoragePageState extends State<StoragePage> {
       if (!await dir.exists()) return 0.0;
       double total = 0;
       await for (final file in dir.list(recursive: true, followLinks: false)) {
-        if (file is File) {
-          total += await file.length();
-        }
+        if (file is File) total += await file.length();
       }
-      return total / (1024 * 1024); // Return in Megabytes
+      return total / (1024 * 1024);
     } catch (_) {
       return 0.0;
     }
@@ -106,9 +89,7 @@ class _StoragePageState extends State<StoragePage> {
     try {
       if (await dir.exists()) {
         await for (final file in dir.list(recursive: true, followLinks: false)) {
-          if (file is File) {
-            await file.delete();
-          }
+          if (file is File) await file.delete();
         }
       }
     } catch (_) {}
@@ -116,319 +97,231 @@ class _StoragePageState extends State<StoragePage> {
 
   Future<void> _optimizeDatabase() async {
     try {
-      if (Hive.isBoxOpen('plans_box')) {
-        await Hive.box('plans_box').compact();
-      }
+      if (Hive.isBoxOpen('plans_box')) await Hive.box('plans_box').compact();
       if (Hive.isBoxOpen('notifications_box')) {
         await Hive.box('notifications_box').compact();
       }
     } catch (_) {}
   }
 
-  double get _totalSize => _aiCacheSize + _workspaceSize + _semanticMemorySize + _artifactsSize + _tempFilesSize;
-  double get _progress => _totalSize / 5000.0; // percentage of 5 GB limit
+  double get _totalSize =>
+      _aiCacheSize +
+      _workspaceSize +
+      _semanticMemorySize +
+      _artifactsSize +
+      _tempFilesSize;
+  double get _progress => (_totalSize / 5000.0).clamp(0.0, 1.0);
 
-  @override
-  Widget build(BuildContext context) {
-    final isDark = context.watch<ThemeProvider>().isDark;
-
-    return Scaffold(
-      backgroundColor: isDark ? const Color(0xFF08080A) : const Color(0xFFF1F5F9),
-      body: SafeArea(
-        child: CustomScrollView(
-          physics: const BouncingScrollPhysics(),
-          slivers: [
-            SliverToBoxAdapter(child: _buildHeader(context, isDark)),
-
-            // Storage Overview
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 24, 20, 0),
-                child: GlassCard(
-                  glowColor: const Color(0xFF06B6D4),
-                  glowIntensity: 0.1,
-                  child: Column(
-                    children: [
-                      // Circular usage gauge
-                      SizedBox(
-                        width: 160,
-                        height: 160,
-                        child: CustomPaint(
-                          painter: _StorageRingPainter(
-                            progress: _progress > 1.0 ? 1.0 : _progress,
-                            isDark: isDark,
-                          ),
-                          child: Center(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  '${(_progress * 100).toStringAsFixed(1)}%',
-                                  style: GoogleFonts.plusJakartaSans(
-                                    fontSize: 30,
-                                    fontWeight: FontWeight.w800,
-                                    color: isDark ? Colors.white : Colors.black,
-                                  ),
-                                ),
-                                Text(
-                                  'of 5 GB limit',
-                                  style: GoogleFonts.plusJakartaSans(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w500,
-                                    color: isDark ? Colors.white38 : Colors.black38,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 24),
-                      // Breakdown
-                      if (_isCalculating)
-                        const SizedBox(
-                          height: 10,
-                          width: 10,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      else ...[
-                        _storageRow('AI Cache & DB', '${_aiCacheSize.toStringAsFixed(2)} MB', _aiCacheSize / _totalSize, const Color(0xFF8B5CF6), isDark),
-                        const SizedBox(height: 10),
-                        _storageRow('Workspace Files', '${_workspaceSize.toStringAsFixed(2)} MB', _workspaceSize / _totalSize, const Color(0xFF3B82F6), isDark),
-                        const SizedBox(height: 10),
-                        _storageRow('Semantic Memory', '${_semanticMemorySize.toStringAsFixed(2)} MB', _semanticMemorySize / _totalSize, const Color(0xFF10B981), isDark),
-                        const SizedBox(height: 10),
-                        _storageRow('Artifacts', '${_artifactsSize.toStringAsFixed(2)} MB', _artifactsSize / _totalSize, const Color(0xFFF59E0B), isDark),
-                        const SizedBox(height: 10),
-                        _storageRow('Temp Files', '${_tempFilesSize.toStringAsFixed(2)} MB', _tempFilesSize / _totalSize, const Color(0xFFEF4444), isDark),
-                      ],
-                    ],
-                  ),
-                ),
-              ).animate().fadeIn(delay: 100.ms, duration: 500.ms),
-            ),
-
-            // Cleanup Actions
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(24, 28, 24, 12),
-                child: Text('CLEANUP ACTIONS', style: GoogleFonts.plusJakartaSans(
-                  fontSize: 11, fontWeight: FontWeight.w800,
-                  color: isDark ? Colors.white24 : Colors.black26, letterSpacing: 1.5)),
-              ),
-            ),
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 40),
-                child: Column(
-                  children: [
-                    _cleanupCard(
-                      'Clear AI Cache',
-                      'Purge system models cache',
-                      Icons.memory_rounded,
-                      const Color(0xFF8B5CF6),
-                      isDark,
-                      onClean: () async {
-                        await _optimizeDatabase();
-                        await _loadActualSizes();
-                        _showSuccessSnackBar('AI database cache compacted successfully.');
-                      },
-                    ),
-                    const SizedBox(height: 10),
-                    _cleanupCard(
-                      'Remove Uploaded Files',
-                      'Delete files in ./uploads',
-                      Icons.delete_sweep_rounded,
-                      const Color(0xFFEF4444),
-                      isDark,
-                      onClean: () async {
-                        if (!kIsWeb) {
-                          await _clearDirectory(Directory('./uploads'));
-                        }
-                        await _loadActualSizes();
-                        _showSuccessSnackBar('Uploaded files successfully deleted.');
-                      },
-                    ),
-                    const SizedBox(height: 10),
-                    _cleanupCard(
-                      'Optimize Database',
-                      'Reclaim fragmented index sizes',
-                      Icons.storage_rounded,
-                      const Color(0xFF06B6D4),
-                      isDark,
-                      onClean: () async {
-                        await _optimizeDatabase();
-                        await _loadActualSizes();
-                        _showSuccessSnackBar('Database indices optimized successfully.');
-                      },
-                    ),
-                    const SizedBox(height: 10),
-                    _cleanupCard(
-                      'Clear Temp Files',
-                      'Wipe build temp folders',
-                      Icons.cleaning_services_rounded,
-                      const Color(0xFFF59E0B),
-                      isDark,
-                      onClean: () async {
-                        if (!kIsWeb) {
-                          await _clearDirectory(Directory('./build'));
-                        }
-                        await _loadActualSizes();
-                        _showSuccessSnackBar('Temporary files cleared successfully.');
-                      },
-                    ),
-                  ],
-                ),
-              ).animate().fadeIn(delay: 200.ms, duration: 400.ms),
-            ),
-          ],
-        ),
+  void _showStatus(String msg) {
+    final palette = AppPalette.of(context);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg, style: GoogleFonts.inter(fontSize: 13)),
+        backgroundColor: palette.surface,
+        behavior: SnackBarBehavior.floating,
       ),
     );
   }
 
-  Widget _buildHeader(BuildContext context, bool isDark) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-      child: Row(
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+
+    return AppScaffold(
+      title: 'Storage & Cache',
+      maxWidth: 760,
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
         children: [
-          GestureDetector(
-            onTap: () => Navigator.pop(context),
-            child: Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: isDark ? Colors.white.withValues(alpha: 0.06) : Colors.black.withValues(alpha: 0.04),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: isDark ? Colors.white.withValues(alpha: 0.08) : Colors.black.withValues(alpha: 0.06)),
-              ),
-              child: Icon(Icons.arrow_back_rounded, size: 20, color: isDark ? Colors.white70 : Colors.black87),
+          AppCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Text(
+                      '${_totalSize.toStringAsFixed(1)} MB used',
+                      style: GoogleFonts.inter(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w600,
+                        color: palette.text,
+                      ),
+                    ),
+                    const Spacer(),
+                    Text(
+                      '${(_progress * 100).toStringAsFixed(1)}% of 5 GB',
+                      style: GoogleFonts.jetBrainsMono(
+                        fontSize: 12,
+                        color: palette.muted,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(
+                    value: _progress,
+                    minHeight: 6,
+                    backgroundColor: palette.border,
+                    color: palette.accent,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                if (_isCalculating)
+                  Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: palette.accent,
+                        ),
+                      ),
+                    ),
+                  )
+                else ...[
+                  _storageRow(palette, 'AI cache & DB', _aiCacheSize),
+                  _storageRow(palette, 'Workspace files', _workspaceSize),
+                  _storageRow(palette, 'Semantic memory', _semanticMemorySize),
+                  _storageRow(palette, 'Artifacts', _artifactsSize),
+                  _storageRow(palette, 'Temp files', _tempFilesSize),
+                ],
+              ],
             ),
           ),
-          const SizedBox(width: 16),
-          Text('Storage & Cache', style: GoogleFonts.plusJakartaSans(
-            fontSize: 22, fontWeight: FontWeight.w800,
-            color: isDark ? Colors.white : Colors.black, letterSpacing: -0.5)),
+
+          const AppSectionLabel('Cleanup'),
+          AppCard(
+            padding: EdgeInsets.zero,
+            child: Column(
+              children: [
+                _cleanupRow(
+                  palette,
+                  'Compact AI database',
+                  'Reclaim unused local box space',
+                  Icons.memory_rounded,
+                  () async {
+                    await _optimizeDatabase();
+                    await _loadActualSizes();
+                    _showStatus('AI cache compacted.');
+                  },
+                ),
+                Divider(height: 1, thickness: 1, color: palette.border),
+                _cleanupRow(
+                  palette,
+                  'Remove uploaded files',
+                  'Delete files stored in ./uploads',
+                  Icons.delete_sweep_outlined,
+                  () async {
+                    if (!kIsWeb) await _clearDirectory(Directory('./uploads'));
+                    await _loadActualSizes();
+                    _showStatus('Uploaded files removed.');
+                  },
+                  isDanger: true,
+                ),
+                Divider(height: 1, thickness: 1, color: palette.border),
+                _cleanupRow(
+                  palette,
+                  'Clear temp files',
+                  'Wipe build cache folders',
+                  Icons.cleaning_services_outlined,
+                  () async {
+                    if (!kIsWeb) await _clearDirectory(Directory('./build'));
+                    await _loadActualSizes();
+                    _showStatus('Temporary files cleared.');
+                  },
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
   }
 
-  Widget _storageRow(String label, String size, double fill, Color color, bool isDark) {
-    return Row(
-      children: [
-        Container(width: 10, height: 10, decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(3))),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Text(label, style: GoogleFonts.plusJakartaSans(
-            fontSize: 13, fontWeight: FontWeight.w600, color: isDark ? Colors.white70 : Colors.black87)),
-        ),
-        Text(size, style: GoogleFonts.jetBrainsMono(
-          fontSize: 12, fontWeight: FontWeight.w700, color: color)),
-      ],
+  Widget _storageRow(AppPalette palette, String label, double sizeMb) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              style: GoogleFonts.inter(fontSize: 13, color: palette.muted),
+            ),
+          ),
+          Text(
+            '${sizeMb.toStringAsFixed(2)} MB',
+            style: GoogleFonts.jetBrainsMono(
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              color: palette.text,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
-  Widget _cleanupCard(
+  Widget _cleanupRow(
+    AppPalette palette,
     String title,
     String desc,
     IconData icon,
-    Color color,
-    bool isDark, {
-    required VoidCallback onClean,
+    VoidCallback onClean, {
+    bool isDanger = false,
   }) {
-    return GlassCard(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      borderRadius: 16,
-      glowColor: color,
-      glowIntensity: 0.05,
+    final tint = isDanger ? palette.danger : palette.accent;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: Row(
         children: [
-          Container(
-            width: 40, height: 40,
-            decoration: BoxDecoration(color: color.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(12)),
-            child: Icon(icon, color: color, size: 20),
-          ),
-          const SizedBox(width: 14),
+          Icon(icon, size: 18, color: tint),
+          const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: GoogleFonts.plusJakartaSans(
-                  fontSize: 14, fontWeight: FontWeight.w600, color: isDark ? Colors.white : Colors.black87)),
-                Text(desc, style: GoogleFonts.plusJakartaSans(
-                  fontSize: 11, fontWeight: FontWeight.w500, color: isDark ? Colors.white30 : Colors.black26)),
+                Text(
+                  title,
+                  style: GoogleFonts.inter(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                    color: palette.text,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  desc,
+                  style: GoogleFonts.inter(fontSize: 12, color: palette.muted),
+                ),
               ],
             ),
           ),
-          GestureDetector(
-            onTap: onClean,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.12),
+          const SizedBox(width: 8),
+          TextButton(
+            onPressed: onClean,
+            style: TextButton.styleFrom(
+              foregroundColor: tint,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: color.withValues(alpha: 0.2)),
+                side: BorderSide(color: palette.border),
               ),
-              child: Text('Clean', style: GoogleFonts.plusJakartaSans(
-                fontSize: 12, fontWeight: FontWeight.w700, color: color)),
+            ),
+            child: Text(
+              'Clean',
+              style: GoogleFonts.inter(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
         ],
       ),
     );
   }
-
-  void _showSuccessSnackBar(String msg) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(msg, style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w600)),
-        backgroundColor: const Color(0xFF10B981),
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-      ),
-    );
-  }
-}
-
-class _StorageRingPainter extends CustomPainter {
-  final double progress;
-  final bool isDark;
-  _StorageRingPainter({required this.progress, required this.isDark});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width / 2, size.height / 2);
-    final radius = size.width / 2 - 12;
-    const strokeWidth = 10.0;
-
-    // Background ring
-    final bgPaint = Paint()
-      ..color = isDark ? Colors.white.withValues(alpha: 0.06) : Colors.black.withValues(alpha: 0.06)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = strokeWidth
-      ..strokeCap = StrokeCap.round;
-    canvas.drawCircle(center, radius, bgPaint);
-
-    // Progress ring with sweep gradient
-    final progressPaint = Paint()
-      ..shader = SweepGradient(
-        startAngle: -pi / 2,
-        endAngle: 3 * pi / 2,
-        colors: const [Color(0xFF06B6D4), Color(0xFF8B5CF6), Color(0xFFEC4899)],
-      ).createShader(Rect.fromCircle(center: center, radius: radius))
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = strokeWidth
-      ..strokeCap = StrokeCap.round;
-
-    canvas.drawArc(
-      Rect.fromCircle(center: center, radius: radius),
-      -pi / 2,
-      2 * pi * progress,
-      false,
-      progressPaint,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => true;
 }

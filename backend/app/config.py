@@ -1,8 +1,12 @@
 from functools import lru_cache
 import os
+from pathlib import Path
 from typing import Optional
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+_BACKEND_ENV = str(Path(__file__).resolve().parent.parent / ".env")
 
 
 DEFAULT_JWT_SECRET = "genie-dev-secret-key-change-in-production"
@@ -38,8 +42,27 @@ class Settings(BaseSettings):
     # Runtime environment
     ENVIRONMENT: str = "development"
 
+    # Local/Offline AI & Observability (100% Free & Offline)
+    LOCAL_LLM_ENABLED: bool = True
+    LOCAL_LLM_BASE_URL: str = "http://127.0.0.1:8080/v1"
+    LOCAL_LLM_MODEL: str = ""
+    LOCAL_LLM_API_KEY: str = "local-no-key"
+    LOCAL_LLM_HEALTH_TIMEOUT_MS: int = 500
+    LOCAL_LLM_TTFT_TIMEOUT_S: float = 3.0
+    LOCAL_LLM_MAX_TOKENS: int = 512
+    LOCAL_LLM_CONTEXT_LIMIT: int = 2048
+    LOCAL_ROUTER_TOKEN_THRESHOLD: int = 1500
+    OLLAMA_BASE_URL: str = "http://localhost:11434"
+    OLLAMA_MODEL: str = "qwen2.5-coder:7b"
+    PHOENIX_ENABLED: bool = False
+    PHOENIX_COLLECTOR_ENDPOINT: str = "http://localhost:6006/v1/traces"
+
+    # Optional ngrok Tunneling
+    NGROK_AUTH_TOKEN: str = ""
+    NGROK_DOMAIN: str = ""
+
     # AI Config
-    GEMINI_MODEL: str = "gemma-4-31b-it"
+    GEMINI_MODEL: str = "gemini-2.5-flash"
     ALLOWED_ORIGINS: str = "http://localhost,http://localhost:8000,http://127.0.0.1:8000"
 
     # Risky operational capabilities are opt-in and must stay disabled in production.
@@ -65,7 +88,7 @@ class Settings(BaseSettings):
 
     # Pydantic Config: Allow extra fields in .env without crashing
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(_BACKEND_ENV, ".env"),
         extra="ignore", 
         env_file_encoding="utf-8"
     )
@@ -106,6 +129,9 @@ class Settings(BaseSettings):
 
         if self.ALLOW_NATIVE_CODE_EXECUTION:
             raise RuntimeError("ALLOW_NATIVE_CODE_EXECUTION must stay disabled in production.")
+
+        if not os.environ.get("GENIE_AES_KEY"):
+            raise RuntimeError("GENIE_AES_KEY must be set in production to avoid data loss on restart.")
 
 
 @lru_cache()

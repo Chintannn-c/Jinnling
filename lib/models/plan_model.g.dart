@@ -68,13 +68,14 @@ class PlanModelAdapter extends TypeAdapter<PlanModel> {
       steps: (fields[2] as List).cast<PlanStep>(),
       createdAt: fields[3] as DateTime,
       isApproved: fields[4] as bool,
+      chatId: fields[5] as String?,
     );
   }
 
   @override
   void write(BinaryWriter writer, PlanModel obj) {
     writer
-      ..writeByte(5)
+      ..writeByte(6)
       ..writeByte(0)
       ..write(obj.id)
       ..writeByte(1)
@@ -84,7 +85,9 @@ class PlanModelAdapter extends TypeAdapter<PlanModel> {
       ..writeByte(3)
       ..write(obj.createdAt)
       ..writeByte(4)
-      ..write(obj.isApproved);
+      ..write(obj.isApproved)
+      ..writeByte(5)
+      ..write(obj.chatId);
   }
 
   @override

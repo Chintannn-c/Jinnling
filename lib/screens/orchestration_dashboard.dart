@@ -1,14 +1,10 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import '../providers/orchestration_provider.dart';
+import '../theme/app_palette.dart';
+import '../widgets/design/app_primitives.dart';
 
-/// Code Genie 2.0 — Cinematic Orchestration Cockpit
-///
-/// A JARVIS-style engineering dashboard showing live orchestration
-/// telemetry, agent activity, security SOC, and audit trails.
 class OrchestrationDashboard extends StatefulWidget {
   const OrchestrationDashboard({super.key});
 
@@ -21,260 +17,194 @@ class _OrchestrationDashboardState extends State<OrchestrationDashboard> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<OrchestrationProvider>().startPolling();
+      if (mounted) {
+        context.read<OrchestrationProvider>().startPolling();
+      }
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    final double screenWidth = MediaQuery.of(context).size.width;
-    final bool isSmallScreen = screenWidth < 900;
+    final palette = AppPalette.of(context);
 
     return Consumer<OrchestrationProvider>(
       builder: (context, orch, _) {
-        return Scaffold(
-          backgroundColor: const Color(0xFF060810),
-          body: CustomScrollView(
-            slivers: [
-              // ── Cinematic App Bar ──
-              SliverAppBar(
-                expandedHeight: 90,
-                pinned: true,
-                backgroundColor: const Color(0xFF060810),
-                flexibleSpace: FlexibleSpaceBar(
-                  title: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 10,
-                        height: 10,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: const Color(0xFF22C55E),
-                          boxShadow: [
-                            BoxShadow(
-                              color: const Color(0xFF22C55E).withValues(alpha: 0.6),
-                              blurRadius: 8,
+        return AppScaffold(
+          title: 'Orchestration',
+          maxWidth: 920,
+          actions: [
+            AppPill(
+              label: orch.lastRefreshedFormatted,
+              icon: Icons.schedule_rounded,
+            ),
+            const SizedBox(width: 6),
+            PopupMenuButton<int>(
+              tooltip: 'Poll interval (${orch.refreshIntervalSeconds}s)',
+              color: palette.surface,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(color: palette.border),
+              ),
+              onSelected: orch.setRefreshInterval,
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 3, child: Text('Every 3s')),
+                PopupMenuItem(value: 5, child: Text('Every 5s')),
+                PopupMenuItem(value: 10, child: Text('Every 10s')),
+                PopupMenuItem(value: 30, child: Text('Every 30s')),
+              ],
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                child: Text(
+                  '${orch.refreshIntervalSeconds}s',
+                  style: GoogleFonts.jetBrainsMono(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: palette.muted,
+                  ),
+                ),
+              ),
+            ),
+            IconButton(
+              tooltip: 'Refresh now',
+              onPressed: orch.refresh,
+              icon: Icon(Icons.refresh_rounded, color: palette.text, size: 20),
+            ),
+          ],
+          body: LayoutBuilder(
+            builder: (context, constraints) {
+              final compact = constraints.maxWidth < 600;
+              return RefreshIndicator(
+                color: palette.accent,
+                onRefresh: orch.refresh,
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+                  children: [
+                    if (orch.error != null) ...[
+                      AppCard(
+                        borderColor: palette.danger.withValues(alpha: 0.4),
+                        child: Row(
+                          children: [
+                            Icon(Icons.error_outline_rounded,
+                                size: 18, color: palette.danger),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                orch.error!,
+                                style: GoogleFonts.inter(
+                                  fontSize: 13,
+                                  color: palette.text,
+                                ),
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: orch.refresh,
+                              child: Text(
+                                'Retry',
+                                style: GoogleFonts.inter(
+                                  fontWeight: FontWeight.w600,
+                                  color: palette.accent,
+                                ),
+                              ),
                             ),
                           ],
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Text(
-                        'ORCHESTRATION COCKPIT',
-                        style: GoogleFonts.jetBrainsMono(
-                          fontSize: isSmallScreen ? 11 : 14,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 2,
-                          color: const Color(0xFFE2E8F0),
-                        ),
-                      ),
+                      const SizedBox(height: 16),
                     ],
-                  ),
-                ),
-                actions: [
-                  if (!isSmallScreen)
-                    Center(
-                      child: Text(
-                        'SYNCED: ${orch.lastRefreshedFormatted}  |  POLL: ${orch.refreshIntervalSeconds}s',
-                        style: GoogleFonts.jetBrainsMono(
-                          color: const Color(0xFF64748B),
-                          fontSize: 10,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  const SizedBox(width: 8),
-                  PopupMenuButton<int>(
-                    icon: const Icon(Icons.timer, color: Color(0xFF06B6D4)),
-                    tooltip: 'Adjust Refresh Interval',
-                    onSelected: (seconds) => orch.setRefreshInterval(seconds),
-                    itemBuilder: (context) => [
-                      PopupMenuItem(
-                        value: 2,
-                        child: Text(
-                          '2s (Real-time)',
-                          style: GoogleFonts.inter(fontSize: 12),
-                        ),
-                      ),
-                      PopupMenuItem(
-                        value: 5,
-                        child: Text(
-                          '5s (Normal)',
-                          style: GoogleFonts.inter(fontSize: 12),
-                        ),
-                      ),
-                      PopupMenuItem(
-                        value: 10,
-                        child: Text(
-                          '10s (Relaxed)',
-                          style: GoogleFonts.inter(fontSize: 12),
-                        ),
-                      ),
-                      PopupMenuItem(
-                        value: 30,
-                        child: Text(
-                          '30s (Slow)',
-                          style: GoogleFonts.inter(fontSize: 12),
-                        ),
-                      ),
+                    _buildStatGrid(palette, orch, compact),
+                    if (orch.approvals.isNotEmpty) ...[
+                      const AppSectionLabel('Pending approvals'),
+                      _buildApprovals(palette, orch),
                     ],
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.refresh, color: Color(0xFF6366F1)),
-                    onPressed: () => orch.refresh(),
-                  ),
-                ],
-              ),
-
-              // ── Main Dashboard Grid ──
-              SliverPadding(
-                padding: const EdgeInsets.all(16),
-                sliver: SliverList(
-                  delegate: SliverChildListDelegate([
-                    // Row 1: Top Stats
-                    _buildStatRow(orch, isSmallScreen),
-                    const SizedBox(height: 16),
-
-                    // Row 2: Security SOC + Agent Activity
-                    _buildSecurityAndAgents(orch, isSmallScreen),
-                    const SizedBox(height: 16),
-
-                    // Row 3: Audit Trail
-                    _buildAuditTrail(orch),
-                    const SizedBox(height: 16),
-
-                    // Row 4: Pending Approvals
-                    if (orch.approvals.isNotEmpty) _buildApprovalGates(orch),
-                    const SizedBox(height: 16),
-
-                    // Row 5: Active Workflows
-                    _buildWorkflows(orch),
-                    const SizedBox(height: 16),
-
-                    // Row 6: Active Models & Rate Limits
-                    _buildModelLimits(orch, isSmallScreen),
-                    const SizedBox(height: 80),
-                  ]),
+                    const AppSectionLabel('Security gate'),
+                    _buildSecurityCard(palette, orch),
+                    const AppSectionLabel('Active workflows'),
+                    _buildWorkflows(palette, orch),
+                    const AppSectionLabel('Model quotas'),
+                    _buildModelLimits(palette, orch),
+                    const AppSectionLabel('Recent audit events'),
+                    _buildAuditTrail(palette, orch),
+                  ],
                 ),
-              ),
-            ],
+              );
+            },
           ),
         );
       },
     );
   }
 
-  // ============================================================
-  // TOP STATS ROW
-  // ============================================================
-  Widget _buildStatRow(OrchestrationProvider orch, bool isSmallScreen) {
-    final cards = [
-      _glowStat(
-        'ORCHESTRATIONS',
-        '${orch.totalOrchestrations}',
-        Icons.hub,
-        const Color(0xFF6366F1),
-      ),
-      _glowStat(
-        'AGENT CALLS',
-        '${orch.totalAgentCalls}',
-        Icons.smart_toy,
-        const Color(0xFF06B6D4),
-      ),
-      _glowStat(
-        'SYNTHESES',
-        '${orch.synthesisCount}',
-        Icons.merge_type,
-        const Color(0xFFF59E0B),
-      ),
-      _glowStat(
-        'BLOCKED',
+  Widget _buildStatGrid(
+    AppPalette palette,
+    OrchestrationProvider orch,
+    bool compact,
+  ) {
+    final metrics = [
+      ('Orchestrations', '${orch.totalOrchestrations}', palette.accent),
+      ('Agent calls', '${orch.totalAgentCalls}', palette.text),
+      ('Syntheses', '${orch.synthesisCount}', palette.success),
+      (
+        'Blocked',
         '${orch.blocked}',
-        Icons.shield,
-        const Color(0xFFEF4444),
+        orch.blocked > 0 ? palette.danger : palette.muted
       ),
     ];
 
-    if (isSmallScreen) {
-      return Column(
+    if (compact) {
+      return GridView.count(
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        crossAxisCount: 2,
+        crossAxisSpacing: 10,
+        mainAxisSpacing: 10,
+        childAspectRatio: 1.75,
         children: [
-          Row(
-            children: [
-              Expanded(child: cards[0]),
-              const SizedBox(width: 12),
-              Expanded(child: cards[1]),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(child: cards[2]),
-              const SizedBox(width: 12),
-              Expanded(child: cards[3]),
-            ],
-          ),
+          for (final m in metrics) _metricCard(palette, m.$1, m.$2, m.$3),
         ],
-      ).animate().fadeIn(duration: 600.ms).slideY(begin: -0.1);
+      );
     }
 
     return Row(
-      children: cards.map((e) => Expanded(child: e)).toList(),
-    ).animate().fadeIn(duration: 600.ms).slideY(begin: -0.1);
+      children: [
+        for (int i = 0; i < metrics.length; i++) ...[
+          Expanded(
+            child: _metricCard(
+              palette,
+              metrics[i].$1,
+              metrics[i].$2,
+              metrics[i].$3,
+            ),
+          ),
+          if (i < metrics.length - 1) const SizedBox(width: 10),
+        ],
+      ],
+    );
   }
 
-  Widget _glowStat(String label, String value, IconData icon, Color color) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: const Color(0xFF0F1219),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: color.withValues(alpha: 0.2)),
-        boxShadow: [
-          BoxShadow(
-            color: color.withValues(alpha: 0.05),
-            blurRadius: 20,
-            spreadRadius: 2,
-          ),
-        ],
-      ),
+  Widget _metricCard(
+    AppPalette palette,
+    String label,
+    String value,
+    Color valueColor,
+  ) {
+    return AppCard(
+      padding: const EdgeInsets.all(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Row(
-            children: [
-              Icon(icon, color: color, size: 18),
-              const Spacer(),
-              Container(
-                width: 6,
-                height: 6,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: color,
-                  boxShadow: [
-                    BoxShadow(color: color.withValues(alpha: 0.5), blurRadius: 6),
-                  ],
-                ),
-              ),
-            ],
+          Text(
+            label,
+            style: GoogleFonts.inter(fontSize: 12, color: palette.muted),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 6),
           Text(
             value,
             style: GoogleFonts.jetBrainsMono(
-              fontSize: 28,
-              fontWeight: FontWeight.w800,
-              color: Colors.white,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            label,
-            style: GoogleFonts.inter(
-              fontSize: 10,
+              fontSize: 22,
               fontWeight: FontWeight.w600,
-              letterSpacing: 1.5,
-              color: const Color(0xFF64748B),
+              color: valueColor,
             ),
           ),
         ],
@@ -282,641 +212,336 @@ class _OrchestrationDashboardState extends State<OrchestrationDashboard> {
     );
   }
 
-  // ============================================================
-  // SECURITY SOC + AGENT ROLES
-  // ============================================================
-  Widget _buildSecurityAndAgents(
-    OrchestrationProvider orch,
-    bool isSmallScreen,
-  ) {
-    final securityCard = _glassCard(
-      title: '🛡️ SECURITY OPERATIONS CENTER',
-      titleColor: const Color(0xFF22C55E),
+  Widget _buildSecurityCard(AppPalette palette, OrchestrationProvider orch) {
+    final ratio = orch.totalScanned > 0
+        ? (orch.clean / orch.totalScanned).clamp(0.0, 1.0)
+        : 1.0;
+
+    return AppCard(
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _socRow(
-            'Total Scanned',
-            '${orch.totalScanned}',
-            const Color(0xFF6366F1),
+          Row(
+            children: [
+              Text(
+                'Scanned events',
+                style: GoogleFonts.inter(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                  color: palette.text,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                '${orch.totalScanned}',
+                style: GoogleFonts.jetBrainsMono(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: palette.text,
+                ),
+              ),
+            ],
           ),
-          _socRow('Clean', '${orch.clean}', const Color(0xFF22C55E)),
-          _socRow('Flagged', '${orch.flagged}', const Color(0xFFF59E0B)),
-          _socRow('Blocked', '${orch.blocked}', const Color(0xFFEF4444)),
           const SizedBox(height: 12),
-          // Threat level bar
           ClipRRect(
             borderRadius: BorderRadius.circular(4),
             child: LinearProgressIndicator(
-              value: orch.totalScanned > 0
-                  ? (orch.clean / orch.totalScanned).clamp(0.0, 1.0)
-                  : 1.0,
+              value: ratio,
               minHeight: 6,
-              backgroundColor: const Color(0xFFEF4444).withValues(alpha: 0.3),
-              valueColor: const AlwaysStoppedAnimation(Color(0xFF22C55E)),
+              backgroundColor: palette.border,
+              color: palette.success,
             ),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              AppPill(label: 'Clean ${orch.clean}', color: palette.success),
+              AppPill(label: 'Flagged ${orch.flagged}', color: palette.warning),
+              AppPill(label: 'Blocked ${orch.blocked}', color: palette.danger),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildApprovals(AppPalette palette, OrchestrationProvider orch) {
+    return Column(
+      children: [
+        for (final raw in orch.approvals)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: _approvalCard(palette, orch, raw as Map<String, dynamic>),
+          ),
+      ],
+    );
+  }
+
+  Widget _approvalCard(
+    AppPalette palette,
+    OrchestrationProvider orch,
+    Map<String, dynamic> a,
+  ) {
+    final action = a['action']?.toString() ?? 'Action';
+    final agent = a['agent']?.toString() ?? 'agent';
+    final risk = (a['risk_level']?.toString() ?? 'medium').toLowerCase();
+    final riskColor = risk == 'high'
+        ? palette.danger
+        : risk == 'medium'
+            ? palette.warning
+            : palette.muted;
+
+    return AppCard(
+      borderColor: riskColor.withValues(alpha: 0.4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  action,
+                  style: GoogleFonts.inter(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: palette.text,
+                  ),
+                ),
+              ),
+              AppPill(label: risk.toUpperCase(), color: riskColor),
+            ],
           ),
           const SizedBox(height: 4),
           Text(
-            orch.totalScanned > 0
-                ? '${((orch.clean / orch.totalScanned) * 100).toStringAsFixed(1)}% CLEAN'
-                : 'NO DATA',
-            style: GoogleFonts.jetBrainsMono(
-              fontSize: 10,
-              color: const Color(0xFF22C55E),
-              letterSpacing: 1,
-            ),
+            'Requested by $agent',
+            style: GoogleFonts.inter(fontSize: 12, color: palette.muted),
           ),
-        ],
-      ),
-    );
-
-    final agentsCard = _glassCard(
-      title: '🧬 EXPERT CIVILIZATION',
-      titleColor: const Color(0xFF06B6D4),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          _agentChip('🗺️', 'Planner', const Color(0xFF6366F1)),
-          _agentChip('🏗️', 'Architect', const Color(0xFF8B5CF6)),
-          _agentChip('💻', 'Coder', const Color(0xFF06B6D4)),
-          _agentChip('🔒', 'Auditor', const Color(0xFFEF4444)),
-          _agentChip('📋', 'Compliance', const Color(0xFFF59E0B)),
-          _agentChip('🕵️', 'Threat Intel', const Color(0xFFEC4899)),
-          _agentChip('🐛', 'Debugger', const Color(0xFFF97316)),
-          _agentChip('⚡', 'Optimizer', const Color(0xFF22D3EE)),
-          _agentChip('🚀', 'DevOps', const Color(0xFF14B8A6)),
-          _agentChip('👀', 'Reviewer', const Color(0xFFA78BFA)),
-          _agentChip('🧬', 'Synthesizer', const Color(0xFFE2E8F0)),
-        ],
-      ),
-    );
-
-    if (isSmallScreen) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [securityCard, const SizedBox(height: 16), agentsCard],
-      ).animate().fadeIn(duration: 800.ms, delay: 200.ms);
-    }
-
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(flex: 3, child: securityCard),
-        const SizedBox(width: 12),
-        Expanded(flex: 4, child: agentsCard),
-      ],
-    ).animate().fadeIn(duration: 800.ms, delay: 200.ms);
-  }
-
-  Widget _socRow(String label, String value, Color color) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        children: [
-          Container(
-            width: 8,
-            height: 8,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: color,
-              boxShadow: [
-                BoxShadow(color: color.withValues(alpha: 0.4), blurRadius: 6),
-              ],
-            ),
-          ),
-          const SizedBox(width: 10),
-          Text(
-            label,
-            style: GoogleFonts.inter(
-              fontSize: 12,
-              color: const Color(0xFF94A3B8),
-            ),
-          ),
-          const Spacer(),
-          Text(
-            value,
-            style: GoogleFonts.jetBrainsMono(
-              fontSize: 14,
-              fontWeight: FontWeight.w700,
-              color: color,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _agentChip(String emoji, String name, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: color.withValues(alpha: 0.3)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(emoji, style: const TextStyle(fontSize: 14)),
-          const SizedBox(width: 4),
-          Text(
-            name,
-            style: GoogleFonts.inter(
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-              color: color,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ============================================================
-  // AUDIT TRAIL
-  // ============================================================
-  Widget _buildAuditTrail(OrchestrationProvider orch) {
-    final events = (orch.auditData['recent_events'] as List<dynamic>?) ?? [];
-
-    return _glassCard(
-      title: '📝 AUDIT TRAIL',
-      titleColor: const Color(0xFFF59E0B),
-      child: events.isEmpty
-          ? Center(
-              child: Padding(
-                padding: const EdgeInsets.all(20),
+          const SizedBox(height: 12),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              TextButton(
+                onPressed: () =>
+                    orch.resolveApproval(a['request_id'].toString(), false),
                 child: Text(
-                  'No audit events yet',
+                  'Deny',
                   style: GoogleFonts.inter(
-                    color: const Color(0xFF475569),
-                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: palette.danger,
                   ),
                 ),
               ),
-            )
-          : Column(
-              children: events.reversed.take(8).map<Widget>((e) {
-                final type = e['event_type'] ?? '';
-                final agent = e['agent_name'] ?? '';
-                final action = e['action'] ?? '';
-                final color = _eventColor(type);
-
-                return Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 3),
-                  child: Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: color.withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Text(
-                          type,
-                          style: GoogleFonts.jetBrainsMono(
-                            fontSize: 9,
-                            fontWeight: FontWeight.w700,
-                            color: color,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          '$agent → $action',
-                          style: GoogleFonts.inter(
-                            fontSize: 11,
-                            color: const Color(0xFF94A3B8),
-                          ),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      Text(
-                        (e['hash'] ?? '').toString().substring(0, 8),
-                        style: GoogleFonts.jetBrainsMono(
-                          fontSize: 9,
-                          color: const Color(0xFF475569),
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              }).toList(),
-            ),
-    ).animate().fadeIn(duration: 800.ms, delay: 400.ms);
-  }
-
-  Color _eventColor(String type) {
-    switch (type) {
-      case 'THINK':
-        return const Color(0xFF6366F1);
-      case 'PLAN':
-        return const Color(0xFF06B6D4);
-      case 'ACT':
-        return const Color(0xFF22C55E);
-      case 'OBSERVE':
-        return const Color(0xFF8B5CF6);
-      case 'COMPLETE':
-        return const Color(0xFF14B8A6);
-      case 'ERROR':
-        return const Color(0xFFEF4444);
-      case 'SECURITY':
-        return const Color(0xFFF59E0B);
-      case 'QUARANTINE':
-        return const Color(0xFFEC4899);
-      case 'SYNTHESIS':
-        return const Color(0xFFE2E8F0);
-      default:
-        return const Color(0xFF64748B);
-    }
-  }
-
-  // ============================================================
-  // APPROVAL GATES
-  // ============================================================
-  Widget _buildApprovalGates(OrchestrationProvider orch) {
-    return _glassCard(
-      title: '🔒 PENDING APPROVALS',
-      titleColor: const Color(0xFFEF4444),
-      child: Column(
-        children: orch.approvals.map<Widget>((a) {
-          final action = a['action'] ?? '';
-          final agent = a['agent'] ?? '';
-          final risk = a['risk_level'] ?? 'medium';
-          final riskColor = risk == 'critical'
-              ? const Color(0xFFEF4444)
-              : risk == 'high'
-              ? const Color(0xFFF59E0B)
-              : const Color(0xFF06B6D4);
-
-          return Container(
-            margin: const EdgeInsets.only(bottom: 8),
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: riskColor.withValues(alpha: 0.06),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: riskColor.withValues(alpha: 0.3)),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.warning_amber, color: riskColor, size: 20),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '$agent → $action',
-                        style: GoogleFonts.inter(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: Colors.white,
-                        ),
-                      ),
-                      Text(
-                        'Risk: ${risk.toUpperCase()}',
-                        style: GoogleFonts.jetBrainsMono(
-                          fontSize: 10,
-                          color: riskColor,
-                        ),
-                      ),
-                    ],
+              const SizedBox(width: 8),
+              ElevatedButton(
+                onPressed: () =>
+                    orch.resolveApproval(a['request_id'].toString(), true),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppPalette.ctaBg,
+                  foregroundColor: AppPalette.ctaFg,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
                   ),
                 ),
-                IconButton(
-                  icon: const Icon(
-                    Icons.check_circle,
-                    color: Color(0xFF22C55E),
-                    size: 28,
-                  ),
-                  onPressed: () => orch.resolveApproval(a['request_id'], true),
+                child: Text(
+                  'Approve',
+                  style: GoogleFonts.inter(fontWeight: FontWeight.w600),
                 ),
-                IconButton(
-                  icon: const Icon(
-                    Icons.cancel,
-                    color: Color(0xFFEF4444),
-                    size: 28,
-                  ),
-                  onPressed: () => orch.resolveApproval(a['request_id'], false),
-                ),
-              ],
-            ),
-          );
-        }).toList(),
+              ),
+            ],
+          ),
+        ],
       ),
-    ).animate().fadeIn(duration: 600.ms).shakeX(hz: 2, amount: 2);
+    );
   }
 
-  // ============================================================
-  // ACTIVE WORKFLOWS
-  // ============================================================
-  Widget _buildWorkflows(OrchestrationProvider orch) {
+  Widget _buildWorkflows(AppPalette palette, OrchestrationProvider orch) {
     final wfStats = orch.stats['workflows'] as Map<String, dynamic>? ?? {};
     final active = wfStats['active_workflows'] as List<dynamic>? ?? [];
 
-    return _glassCard(
-      title: '⚙️ WORKFLOW ENGINE',
-      titleColor: const Color(0xFF8B5CF6),
-      child: active.isEmpty
-          ? Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                children: [
-                  const Icon(
-                    Icons.check_circle_outline,
-                    color: Color(0xFF22C55E),
-                    size: 18,
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    'No active workflows — system idle',
-                    style: GoogleFonts.inter(
-                      fontSize: 12,
-                      color: const Color(0xFF64748B),
-                    ),
-                  ),
-                  const Spacer(),
-                  Text(
-                    'Created: ${wfStats['total_created'] ?? 0} | '
-                    'Done: ${wfStats['completed'] ?? 0} | '
-                    'Failed: ${wfStats['failed'] ?? 0}',
-                    style: GoogleFonts.jetBrainsMono(
-                      fontSize: 10,
-                      color: const Color(0xFF475569),
-                    ),
-                  ),
-                ],
-              ),
-            )
-          : Column(
-              children: active.map<Widget>((w) {
-                final state = w['state'] ?? '';
-                return ListTile(
-                  dense: true,
-                  leading: _stateIcon(state),
-                  title: Text(
-                    w['goal'] ?? '',
-                    style: GoogleFonts.inter(fontSize: 12, color: Colors.white),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  subtitle: Text(
-                    state.toUpperCase(),
-                    style: GoogleFonts.jetBrainsMono(
-                      fontSize: 10,
-                      color: const Color(0xFF64748B),
-                    ),
-                  ),
-                );
-              }).toList(),
-            ),
-    ).animate().fadeIn(duration: 800.ms, delay: 600.ms);
-  }
-
-  Widget _stateIcon(String state) {
-    switch (state) {
-      case 'executing':
-        return const Icon(
-          Icons.play_circle,
-          color: Color(0xFF22C55E),
-          size: 20,
-        );
-      case 'waiting_approval':
-        return const Icon(
-          Icons.pause_circle,
-          color: Color(0xFFF59E0B),
-          size: 20,
-        );
-      case 'failed':
-        return const Icon(Icons.error, color: Color(0xFFEF4444), size: 20);
-      case 'completed':
-        return const Icon(
-          Icons.check_circle,
-          color: Color(0xFF06B6D4),
-          size: 20,
-        );
-      default:
-        return const Icon(
-          Icons.hourglass_empty,
-          color: Color(0xFF64748B),
-          size: 20,
-        );
-    }
-  }
-
-  // ============================================================
-  // GLASS CARD
-  // ============================================================
-  Widget _glassCard({
-    required String title,
-    required Color titleColor,
-    required Widget child,
-  }) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(16),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-        child: Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: const Color(0xFF0F1219).withValues(alpha: 0.7),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: titleColor.withValues(alpha: 0.15)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: GoogleFonts.jetBrainsMono(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 1.5,
-                  color: titleColor,
-                ),
-              ),
-              const SizedBox(height: 12),
-              child,
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  // ============================================================
-  // MODEL RATE LIMITS CARD
-  // ============================================================
-  Widget _buildModelLimits(OrchestrationProvider orch, bool isSmallScreen) {
-    final List<dynamic> rawModels = orch.modelLimits.isNotEmpty
-        ? orch.modelLimits
-        : [
-            {
-              'name': 'Google Gemini 2.0 Flash',
-              'limit': '15 RPM | 1M TPM',
-              'status': 'Optimal',
-              'color': '0xFF22C55E',
-              'tier': 'Default pool / custom key rotation fallback',
-            },
-            {
-              'name': 'Llama 3.3 70B (Groq)',
-              'limit': '30 RPM | 14,400 RPD',
-              'status': 'Optimal',
-              'color': '0xFF22C55E',
-              'tier': 'High-speed local key failover fallback',
-            },
-            {
-              'name': 'Qwen 2.5 Coder 32B (OpenRouter)',
-              'limit': '20 RPM | Free Pool',
-              'status': 'Optimal',
-              'color': '0xFF22C55E',
-              'tier': 'Alternative general backup tier',
-            },
-            {
-              'name': 'Mistral Large (Mistral)',
-              'limit': '5 RPM | Trial Tier',
-              'status': 'Optimal',
-              'color': '0xFF22C55E',
-              'tier': 'Cognitive reasoning specialist',
-            },
-            {
-              'name': 'GitHub Copilot Models',
-              'limit': 'Unlimited (API key)',
-              'status': 'Optimal',
-              'color': '0xFF22C55E',
-              'tier': 'Custom user credential fallback tier',
-            },
-          ];
-
-    return _glassCard(
-      title: '🤖 ACTIVE MODEL ORCHESTRATION & API RATE LIMITS',
-      titleColor: const Color(0xFF06B6D4),
+    return AppCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            'Code Genie dynamically routes expert prompt sub-tasks across available model keys with automatic failovers when rate limits (429 errors) occur.',
-            style: GoogleFonts.inter(
-              color: const Color(0xFF94A3B8),
-              fontSize: 11,
-              height: 1.5,
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              AppPill(label: 'Created ${wfStats['total_created'] ?? 0}'),
+              AppPill(
+                label: 'Done ${wfStats['completed'] ?? 0}',
+                color: palette.success,
+              ),
+              AppPill(
+                label: 'Failed ${wfStats['failed'] ?? 0}',
+                color: palette.danger,
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (active.isEmpty)
+            Text(
+              'No active workflows — system idle',
+              style: GoogleFonts.inter(fontSize: 13, color: palette.muted),
+            )
+          else
+            Column(
+              children: [
+                for (int i = 0; i < active.length; i++) ...[
+                  if (i > 0)
+                    Divider(height: 16, thickness: 1, color: palette.border),
+                  _workflowRow(palette, active[i] as Map<String, dynamic>),
+                ],
+              ],
             ),
-          ),
-          const SizedBox(height: 16),
-          ListView.separated(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: rawModels.length,
-            separatorBuilder: (context, index) =>
-                const Divider(color: Color(0xFF1E293B), height: 16),
-            itemBuilder: (context, index) {
-              final m = rawModels[index] as Map<String, dynamic>;
-              final String colorHex = m['color'] as String? ?? '0xFF22C55E';
-              final int colorVal = int.tryParse(colorHex) ?? 0xFF22C55E;
-              final Color statusColor = Color(colorVal);
-
-              return isSmallScreen
-                  ? Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Text(
-                              m['name'] as String,
-                              style: GoogleFonts.jetBrainsMono(
-                                color: Colors.white,
-                                fontWeight: FontWeight.w600,
-                                fontSize: 12,
-                              ),
-                            ),
-                            const Spacer(),
-                            _statusBadge(m['status'] as String, statusColor),
-                          ],
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          'Limit: ${m['limit']}',
-                          style: GoogleFonts.inter(
-                            color: const Color(0xFF6366F1),
-                            fontSize: 10,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          m['tier'] as String,
-                          style: GoogleFonts.inter(
-                            color: const Color(0xFF64748B),
-                            fontSize: 10,
-                          ),
-                        ),
-                      ],
-                    )
-                  : Row(
-                      children: [
-                        Expanded(
-                          flex: 3,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                m['name'] as String,
-                                style: GoogleFonts.jetBrainsMono(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: 13,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                m['tier'] as String,
-                                style: GoogleFonts.inter(
-                                  color: const Color(0xFF64748B),
-                                  fontSize: 11,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Expanded(
-                          flex: 2,
-                          child: Text(
-                            m['limit'] as String,
-                            style: GoogleFonts.jetBrainsMono(
-                              color: const Color(0xFF6366F1),
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        _statusBadge(m['status'] as String, statusColor),
-                      ],
-                    );
-            },
-          ),
         ],
       ),
     );
   }
 
-  Widget _statusBadge(String status, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withValues(alpha: 0.3)),
-      ),
-      child: Text(
-        status,
-        style: GoogleFonts.inter(
-          color: color,
-          fontSize: 10,
-          fontWeight: FontWeight.bold,
+  Widget _workflowRow(AppPalette palette, Map<String, dynamic> w) {
+    final state = (w['state'] ?? 'running').toString();
+    final goal = (w['goal'] ?? '').toString();
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            goal.isEmpty ? 'Untitled workflow' : goal,
+            style: GoogleFonts.inter(fontSize: 13, color: palette.text),
+          ),
         ),
+        const SizedBox(width: 8),
+        AppPill(label: state, color: palette.accent),
+      ],
+    );
+  }
+
+  Widget _buildModelLimits(AppPalette palette, OrchestrationProvider orch) {
+    if (orch.modelLimits.isEmpty) {
+      return AppCard(
+        child: Text(
+          'No rate-limit telemetry reported yet.',
+          style: GoogleFonts.inter(fontSize: 13, color: palette.muted),
+        ),
+      );
+    }
+
+    return AppCard(
+      padding: EdgeInsets.zero,
+      child: Column(
+        children: [
+          for (int i = 0; i < orch.modelLimits.length; i++) ...[
+            if (i > 0)
+              Divider(height: 1, thickness: 1, color: palette.border),
+            _modelRow(palette, orch.modelLimits[i] as Map<String, dynamic>),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _modelRow(AppPalette palette, Map<String, dynamic> m) {
+    final status = (m['status'] ?? 'OK').toString();
+    final statusColor = status.toLowerCase().contains('limit') ||
+            status.toLowerCase().contains('down')
+        ? palette.danger
+        : palette.success;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  (m['name'] ?? 'Model').toString(),
+                  style: GoogleFonts.inter(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                    color: palette.text,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${m['tier'] ?? 'Standard'} · Limit ${m['limit'] ?? '—'}',
+                  style: GoogleFonts.inter(fontSize: 12, color: palette.muted),
+                ),
+              ],
+            ),
+          ),
+          AppPill(label: status, color: statusColor),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAuditTrail(AppPalette palette, OrchestrationProvider orch) {
+    final events =
+        (orch.auditData['recent_events'] as List<dynamic>?) ?? const [];
+    if (events.isEmpty) {
+      return AppCard(
+        child: Text(
+          'No recent audit events recorded.',
+          style: GoogleFonts.inter(fontSize: 13, color: palette.muted),
+        ),
+      );
+    }
+
+    return AppCard(
+      padding: EdgeInsets.zero,
+      child: Column(
+        children: [
+          for (int i = 0; i < events.length; i++) ...[
+            if (i > 0)
+              Divider(height: 1, thickness: 1, color: palette.border),
+            _auditRow(palette, events[i] as Map<String, dynamic>),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _auditRow(AppPalette palette, Map<String, dynamic> e) {
+    final hash = (e['hash'] ?? '').toString();
+    final shortHash = hash.length >= 8 ? hash.substring(0, 8) : hash;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${e['event_type'] ?? 'event'} · ${e['agent_name'] ?? 'system'}',
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: palette.text,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  (e['action'] ?? '').toString(),
+                  style: GoogleFonts.inter(fontSize: 12, color: palette.muted),
+                ),
+              ],
+            ),
+          ),
+          if (shortHash.isNotEmpty)
+            Text(
+              shortHash,
+              style: GoogleFonts.jetBrainsMono(
+                fontSize: 11,
+                color: palette.muted,
+              ),
+            ),
+        ],
       ),
     );
   }

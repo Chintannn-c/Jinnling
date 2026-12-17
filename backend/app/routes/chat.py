@@ -39,7 +39,7 @@ async def stop_generation(request: Request, body_req: StopGenerationRequest, cur
 async def workspace_search(request: Request, body_req: SearchRequest, current_user_id: str = Depends(get_current_user_id)):
     """Semantic workspace search using ChromaDB vector index."""
     from app.services.indexer_service import indexer
-    results = await indexer.search_context(body_req.query, limit=body_req.limit or 10)
+    results = await indexer.search_context(body_req.query, limit=body_req.limit or 10, user_id=current_user_id)
     return {"results": results, "query": body_req.query}
 
 async def _build_file_context(file_ids: list[str] | None, current_user_id: str, prompt_text: str = "") -> str:
@@ -154,7 +154,7 @@ async def generate_code(request: GenerateRequest, current_user_id: str = Depends
         prompt_text = build_prompt(prompt=request.prompt + file_context, language=request.language, difficulty=request.difficulty, type="generate")
         prompt_text, temperature, max_tokens = await _apply_user_settings(prompt_text, current_user_id, chat_id)
         contents = [{"role": "user", "parts": [{"text": prompt_text}]}]
-        content = await gemini_service.generate(contents, temperature=temperature, max_output_tokens=max_tokens)
+        content = await gemini_service.generate(contents, temperature=temperature, max_output_tokens=max_tokens, deep_mode=request.deep_mode)
 
         # SECURITY FIX: Pass current_user_id for ownership verification
         message_id = await chat_service.save_message(
@@ -209,7 +209,7 @@ async def debug_code(request: DebugRequest, current_user_id: str = Depends(get_c
         prompt_text = build_prompt(prompt="Fix this code" + file_context, language=request.language, difficulty=request.difficulty, type="debug", code=request.code, error=request.error)
         prompt_text, temperature, max_tokens = await _apply_user_settings(prompt_text, current_user_id, chat_id)
         contents = [{"role": "user", "parts": [{"text": prompt_text}]}]
-        content = await gemini_service.generate(contents, temperature=temperature, max_output_tokens=max_tokens)
+        content = await gemini_service.generate(contents, temperature=temperature, max_output_tokens=max_tokens, deep_mode=request.deep_mode)
 
         # SECURITY FIX: Pass current_user_id
         message_id = await chat_service.save_message(
@@ -256,7 +256,7 @@ async def explain_code(request: ExplainRequest, current_user_id: str = Depends(g
         prompt_text = build_prompt(prompt="Explain this code" + file_context, language=request.language, difficulty=request.difficulty, type="explain", code=request.code)
         prompt_text, temperature, max_tokens = await _apply_user_settings(prompt_text, current_user_id, chat_id)
         contents = [{"role": "user", "parts": [{"text": prompt_text}]}]
-        content = await gemini_service.generate(contents, temperature=temperature, max_output_tokens=max_tokens)
+        content = await gemini_service.generate(contents, temperature=temperature, max_output_tokens=max_tokens, deep_mode=request.deep_mode)
 
         # SECURITY FIX: Pass current_user_id
         message_id = await chat_service.save_message(
@@ -302,7 +302,8 @@ async def orchestrate_response(request: StreamRequest, current_user_id: str = De
         result = await orchestrator_service.orchestrator.get_parallel_response(
             prompt=request.prompt + file_context,
             history=history,
-            user_level="intermediate" 
+            user_id=current_user_id,
+            user_level="intermediate",
         )
 
         # SECURITY FIX: Pass current_user_id
@@ -392,6 +393,11 @@ async def stream_response(request: StreamRequest, current_user_id: str = Depends
                 max_tokens=request.max_tokens,
                 custom_api_keys=request.custom_api_keys,
                 file_id=fid,
+                deep_mode=request.deep_mode,
+                plan_mode=request.plan_mode,
+                force_cloud=request.force_cloud,
+                force_local=request.force_local,
+                file_ids=request.file_ids,
             ),
             headers={"X-Accel-Buffering": "no"}
         )

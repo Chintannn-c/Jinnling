@@ -1,0 +1,7 @@
+# Free, local/offline dev, test, tracing, and RAG evaluation dependencies
+pytest>=8.0.0
+pytest-asyncio>=0.24.0
+arize-phoenix>=7.0.0
+deepeval>=2.0.0
+flake8>=7.0.0
+bandit>=1.7.9

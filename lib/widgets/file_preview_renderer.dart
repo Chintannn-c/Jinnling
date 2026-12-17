@@ -1,20 +1,20 @@
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
-import 'package:provider/provider.dart';
-import 'package:shimmer/shimmer.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_highlight/flutter_highlight.dart';
 import 'package:flutter_highlight/themes/atom-one-dark.dart';
 import 'package:flutter_highlight/themes/atom-one-light.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:http/http.dart' as http;
+import 'package:provider/provider.dart';
 import '../config/api_config.dart';
 import '../models/app_file.dart';
-import '../providers/chat_provider.dart';
 import '../providers/auth_provider.dart';
+import '../providers/chat_provider.dart';
 import '../services/api_service.dart';
+import '../theme/app_palette.dart';
+import 'design/app_primitives.dart';
 
-/// Cinematic preview engine for ingested files within chat bubbles.
+/// Inline file preview renderer within chat turns using `AppPalette`.
 class FilePreviewRenderer extends StatefulWidget {
   final String fileId;
   final bool isDark;
@@ -52,7 +52,6 @@ class _FilePreviewRendererState extends State<FilePreviewRenderer> {
   Future<AppFile> _fetchMetadata() async {
     try {
       final cp = Provider.of<ChatProvider>(context, listen: false);
-      // Fast path: check if this file is currently in the active staged files list
       final staged = cp.selectedFiles.where((f) => f.fileId == widget.fileId);
       if (staged.isNotEmpty) {
         return staged.first;
@@ -62,8 +61,6 @@ class _FilePreviewRendererState extends State<FilePreviewRenderer> {
       final auth = Provider.of<AuthProvider>(context, listen: false);
       api.setToken(auth.user?.token);
       final meta = await api.getFileMetadata(widget.fileId);
-      
-      // If file metadata fetched successfully and it is ready/safe, load contents
       if (meta.status == FileUploadStatus.ready) {
         _triggerContentLoad(meta);
       }
@@ -96,94 +93,77 @@ class _FilePreviewRendererState extends State<FilePreviewRenderer> {
     final response = await http.get(Uri.parse(url), headers: headers);
     if (response.statusCode == 200) {
       return response.bodyBytes;
-    } else {
-      throw Exception('Image fetch failed: Code ${response.statusCode}');
     }
+    throw Exception('Image fetch failed: ${response.statusCode}');
   }
 
   void _handleCrash(dynamic error, StackTrace stack) {
+    if (!mounted) return;
     setState(() {
       _hasError = true;
-      _diagnosticLogs = 'Error: $error\n\nStack:\n$stack';
+      _diagnosticLogs = 'Error: $error\n\n$stack';
     });
   }
 
   bool _isImage(String language) {
-    final imgTypes = {'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'image'};
+    const imgTypes = {'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'image'};
     return imgTypes.contains(language.toLowerCase());
   }
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
     if (_hasError) {
-      return _buildRecoveryUI();
+      return _buildRecoveryUI(palette);
     }
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
-        decoration: BoxDecoration(
-          color: widget.isDark
-              ? const Color(0xFF0F172A).withValues(alpha: 0.4)
-              : const Color(0xFFF8FAFC),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: widget.isDark
-                ? Colors.white.withValues(alpha: 0.08)
-                : Colors.black.withValues(alpha: 0.06),
-          ),
-        ),
-        child: FutureBuilder<AppFile>(
-          future: _metadataFuture,
-          builder: (context, snapshot) {
-            if (snapshot.hasError) {
-              return _buildErrorCard(snapshot.error.toString());
-            }
-            if (!snapshot.hasData) {
-              return _buildIngestionLoader("Preparing pipeline configurations...");
-            }
+    return AppCard(
+      radius: 16,
+      padding: EdgeInsets.zero,
+      child: FutureBuilder<AppFile>(
+        future: _metadataFuture,
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return _buildErrorCard(palette, snapshot.error.toString());
+          }
+          if (!snapshot.hasData) {
+            return _buildLoader(palette, 'Loading preview...');
+          }
 
-            final file = snapshot.data!;
-            if (file.status != FileUploadStatus.ready) {
-              return _buildProgressLifecycle(file);
-            }
+          final file = snapshot.data!;
+          if (file.status != FileUploadStatus.ready) {
+            return _buildProgressLifecycle(palette, file);
+          }
 
-            // File is safe & ready - Route to isolated viewer
-            return _buildViewer(file);
-          },
-        ),
+          return _buildViewer(palette, file);
+        },
       ),
     );
   }
 
-  // LIFE-CYCLE LIFESPAN PROGRESS LOADER
-  Widget _buildProgressLifecycle(AppFile file) {
-    String label = 'Uploading file context...';
-    String subLabel = 'Streaming bytes into cloud sandbox';
-    double percent = file.progress;
-
-    if (file.status == FileUploadStatus.validating) {
-      label = 'Validating structural headers...';
-      subLabel = 'Confirming integrity and MIME headers';
-    } else if (file.status == FileUploadStatus.scanning) {
-      label = 'Threat intelligence scanning...';
-      subLabel = 'Analyzing heuristics with Security Gateway';
-    } else if (file.status == FileUploadStatus.parsing) {
-      label = 'Extracting document hierarchy...';
-      subLabel = 'Tokenizing metadata structures for vectors';
-    } else if (file.status == FileUploadStatus.quarantined) {
-      return _buildQuarantinedThreatCard(file);
-    } else if (file.status == FileUploadStatus.failed) {
-      return _buildErrorCard(file.errorMessage ?? 'Context ingestion aborted.');
+  Widget _buildProgressLifecycle(AppPalette palette, AppFile file) {
+    if (file.status == FileUploadStatus.quarantined) {
+      return _buildQuarantinedCard(palette, file);
+    }
+    if (file.status == FileUploadStatus.failed) {
+      return _buildErrorCard(palette, file.errorMessage ?? 'Upload failed.');
     }
 
-    return _buildIngestionLoader(label, subLabel: subLabel, progress: percent);
+    final label = switch (file.status) {
+      FileUploadStatus.validating || FileUploadStatus.scanning => 'Checking file...',
+      FileUploadStatus.parsing => 'Analyzing file...',
+      _ => 'Uploading file...',
+    };
+    return _buildLoader(palette, label, progress: file.progress);
   }
 
-  Widget _buildIngestionLoader(String label, {String? subLabel, double progress = 0.3}) {
-    final themeColor = const Color(0xFF6366F1);
+  Widget _buildLoader(
+    AppPalette palette,
+    String label, {
+    double progress = 0.3,
+  }) {
     return Padding(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(16),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -191,161 +171,85 @@ class _FilePreviewRendererState extends State<FilePreviewRenderer> {
           Row(
             children: [
               SizedBox(
-                width: 18,
-                height: 18,
+                width: 16,
+                height: 16,
                 child: CircularProgressIndicator(
                   strokeWidth: 2,
-                  valueColor: AlwaysStoppedAnimation(themeColor),
+                  color: palette.accent,
                 ),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 10),
               Expanded(
                 child: Text(
                   label,
-                  style: GoogleFonts.plusJakartaSans(
+                  style: GoogleFonts.inter(
                     fontSize: 13,
-                    fontWeight: FontWeight.w800,
-                    color: widget.isDark ? Colors.white : Colors.black87,
+                    fontWeight: FontWeight.w500,
+                    color: palette.text,
                   ),
                 ),
               ),
             ],
           ),
-          if (subLabel != null) ...[
-            const SizedBox(height: 6),
-            Text(
-              subLabel,
-              style: GoogleFonts.inter(
-                fontSize: 10.5,
-                color: widget.isDark ? Colors.white38 : Colors.black45,
-              ),
+          const SizedBox(height: 10),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: progress.clamp(0.05, 1.0),
+              minHeight: 3,
+              backgroundColor: palette.border,
+              valueColor: AlwaysStoppedAnimation(palette.accent),
             ),
-          ],
-          const SizedBox(height: 12),
-          Stack(
-            children: [
-              Container(
-                height: 6,
-                width: double.infinity,
-                decoration: BoxDecoration(
-                  color: widget.isDark ? Colors.white10 : Colors.black.withValues(alpha: 0.05),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-              FractionallySizedBox(
-                widthFactor: progress.clamp(0.05, 1.0),
-                child: Container(
-                  height: 6,
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      colors: [themeColor.withValues(alpha: 0.4), themeColor],
-                    ),
-                    borderRadius: BorderRadius.circular(10),
-                    boxShadow: [
-                      BoxShadow(
-                        color: themeColor.withValues(alpha: 0.4),
-                        blurRadius: 6,
-                      ),
-                    ],
-                  ),
-                ),
-              ).animate(onPlay: (c) => c.repeat()).shimmer(duration: 1800.ms),
-            ],
           ),
         ],
       ),
     );
   }
 
-  // SECURITY GATEWAY WARNING OVERLAY
-  Widget _buildQuarantinedThreatCard(AppFile file) {
-    return Container(
-      padding: const EdgeInsets.all(18),
-      color: const Color(0xFF450A0A).withValues(alpha: 0.4),
+  Widget _buildQuarantinedCard(AppPalette palette, AppFile file) {
+    return Padding(
+      padding: const EdgeInsets.all(16),
       child: Column(
         mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              const Icon(Icons.gpp_bad_rounded, color: Color(0xFFEF4444), size: 24),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  'SECURITY GATEWAY BLOCK',
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: 1.5,
-                    color: const Color(0xFFEF4444),
-                  ),
+              Icon(Icons.shield_outlined, color: palette.danger, size: 18),
+              const SizedBox(width: 8),
+              Text(
+                'Blocked by security scan',
+                style: GoogleFonts.inter(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: palette.danger,
                 ),
               ),
             ],
           ),
           const SizedBox(height: 8),
           Text(
-            'The file "${file.fileName}" was quarantined due to payload threats or prohibited structures.',
-            style: GoogleFonts.inter(
-              fontSize: 13,
-              color: Colors.white70,
-              height: 1.4,
-            ),
-          ),
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: Colors.black26,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: Colors.white10),
-            ),
-            child: Text(
-              file.errorMessage ?? 'Signature hazard detected.',
-              style: GoogleFonts.jetBrainsMono(
-                fontSize: 11,
-                color: const Color(0xFFF87171),
-              ),
-            ),
+            file.errorMessage ?? 'Prohibited payload detected.',
+            style: GoogleFonts.inter(fontSize: 12.5, color: palette.muted),
           ),
         ],
       ),
     );
   }
 
-  // ERROR CARD
-  Widget _buildErrorCard(String errorMsg) {
+  Widget _buildErrorCard(AppPalette palette, String errorMsg) {
     return Padding(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(14),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          const Icon(Icons.warning_amber_rounded, color: Color(0xFFEF4444), size: 22),
-          const SizedBox(width: 12),
+          Icon(Icons.warning_amber_rounded, color: palette.danger, size: 18),
+          const SizedBox(width: 10),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  'Context Loading Error',
-                  style: GoogleFonts.plusJakartaSans(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 13,
-                    color: widget.isDark ? Colors.white : Colors.black87,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  errorMsg.replaceAll('Exception: ', ''),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.inter(
-                    fontSize: 11,
-                    color: widget.isDark ? Colors.white38 : Colors.black45,
-                  ),
-                ),
-              ],
+            child: Text(
+              errorMsg.replaceAll('Exception: ', ''),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.inter(fontSize: 12.5, color: palette.muted),
             ),
           ),
         ],
@@ -353,329 +257,302 @@ class _FilePreviewRendererState extends State<FilePreviewRenderer> {
     );
   }
 
-  // ERROR BOUNDARY FALLBACK CARD
-  Widget _buildRecoveryUI() {
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: widget.isDark ? const Color(0xFF1E1E24) : Colors.grey.shade100,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFEF4444).withValues(alpha: 0.3)),
-      ),
+  Widget _buildRecoveryUI(AppPalette palette) {
+    return AppCard(
+      radius: 16,
+      padding: const EdgeInsets.all(16),
+      borderColor: palette.danger.withValues(alpha: 0.4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
           Row(
             children: [
-              const Icon(Icons.broken_image_rounded, color: Color(0xFFEF4444), size: 24),
-              const SizedBox(width: 12),
+              Icon(Icons.broken_image_outlined, color: palette.danger, size: 20),
+              const SizedBox(width: 10),
               Text(
-                'Preview Rendering Crashed',
-                style: GoogleFonts.plusJakartaSans(
-                  fontWeight: FontWeight.w900,
-                  fontSize: 14,
-                  color: widget.isDark ? Colors.white : Colors.black87,
+                'Preview unavailable',
+                style: GoogleFonts.inter(
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13.5,
+                  color: palette.text,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           Text(
-            'The preview component crashed due to structural layout failures. Your file was attached successfully to the AI context pipeline.',
-            style: GoogleFonts.inter(fontSize: 12, color: widget.isDark ? Colors.white60 : Colors.black54),
+            'Unable to display preview, though the file remains attached.',
+            style: GoogleFonts.inter(fontSize: 12.5, color: palette.muted),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
           Row(
             children: [
-              ElevatedButton.icon(
+              OutlinedButton.icon(
                 onPressed: _loadAll,
-                icon: const Icon(Icons.refresh_rounded, size: 14),
-                label: const Text('Retry Preview'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF6366F1),
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                  textStyle: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.bold),
+                icon: const Icon(Icons.refresh_rounded, size: 15),
+                label: const Text('Retry'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: palette.accent,
+                  side: BorderSide(color: palette.border),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
                 ),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 8),
               TextButton(
                 onPressed: () {
                   showDialog(
                     context: context,
-                    builder: (ctx) => AlertDialog(
-                      backgroundColor: const Color(0xFF1A1A1E),
-                      title: const Text('Renderer Logs', style: TextStyle(color: Colors.white)),
-                      content: SingleChildScrollView(
-                        child: Text(
-                          _diagnosticLogs,
-                          style: GoogleFonts.jetBrainsMono(fontSize: 10, color: Colors.white70),
-                        ),
+                    builder: (ctx) => AppModalCard(
+                      maxWidth: 440,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Preview diagnostics',
+                            style: GoogleFonts.inter(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: palette.text,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxHeight: 240),
+                            child: SingleChildScrollView(
+                              child: Text(
+                                _diagnosticLogs,
+                                style: GoogleFonts.jetBrainsMono(
+                                  fontSize: 11,
+                                  color: palette.muted,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: TextButton(
+                              onPressed: () => Navigator.pop(ctx),
+                              child: Text(
+                                'Close',
+                                style: GoogleFonts.inter(color: palette.accent),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                      actions: [
-                        TextButton(
-                          onPressed: () => Navigator.pop(ctx),
-                          child: const Text('Close'),
-                        )
-                      ],
                     ),
                   );
                 },
-                child: Text('Diagnostics', style: GoogleFonts.inter(fontSize: 11, color: Colors.grey)),
+                child: Text(
+                  'Details',
+                  style: GoogleFonts.inter(fontSize: 12, color: palette.muted),
+                ),
               ),
             ],
-          )
+          ),
         ],
       ),
     );
   }
 
-  // CENTRAL ROUTING VIEW PREVIEWERS
-  Widget _buildViewer(AppFile file) {
+  Widget _buildViewer(AppPalette palette, AppFile file) {
     if (_isImage(file.language)) {
-      return _buildImageRenderer(file);
+      return _buildImageRenderer(palette, file);
     }
 
     return FutureBuilder<String>(
       future: _contentFuture,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
-          return _buildErrorCard('Failed to load text contents.');
+          return _buildErrorCard(palette, 'Failed to load contents.');
         }
         if (!snapshot.hasData) {
-          return _buildIngestionLoader(
-            "Extracting document structure...",
-            subLabel: "Reading text buffers from cloud host",
-            progress: 0.85,
-          );
+          return _buildLoader(palette, 'Loading content...', progress: 0.8);
         }
 
         final content = snapshot.data!;
-        
-        // spreadsheet csv check
-        if (file.language.toLowerCase() == 'csv') {
-          return _buildSpreadsheetRenderer(file, content);
+        final lower = file.language.toLowerCase();
+        if (lower == 'csv') return _buildSpreadsheetRenderer(palette, file, content);
+        if (lower == 'zip' || file.fileName.endsWith('.zip')) {
+          return _buildRepoTreeRenderer(palette, file, content);
         }
-        
-        // zip folder structure check
-        if (file.language.toLowerCase() == 'zip' || file.fileName.endsWith('.zip')) {
-          return _buildRepoTreeRenderer(file, content);
+        if (lower == 'pdf' || file.fileName.endsWith('.pdf')) {
+          return _PaginatedTextShell(file: file, pages: _splitPages(content));
         }
-
-        // pdf mock check
-        if (file.language.toLowerCase() == 'pdf' || file.fileName.endsWith('.pdf')) {
-          return _buildPDFMockRenderer(file, content);
-        }
-
-        // Default Code/Markdown text viewer
-        return _buildCodeViewerRenderer(file, content);
+        return _buildCodeViewerRenderer(palette, file, content);
       },
     );
   }
 
-  // 1. ISOLATED IMAGE RENDERER
-  Widget _buildImageRenderer(AppFile file) {
+  List<String> _splitPages(String content) {
+    if (content.contains('Page ')) {
+      final regex = RegExp(r'(?=\[Page\s+\d+\]|Page\s+\d+)');
+      final split = content.split(regex).where((p) => p.trim().isNotEmpty).toList();
+      if (split.isNotEmpty) return split;
+    }
+    const chunkSize = 1000;
+    final pages = <String>[];
+    for (int i = 0; i < content.length; i += chunkSize) {
+      final end = (i + chunkSize < content.length) ? i + chunkSize : content.length;
+      pages.add(content.substring(i, end));
+    }
+    return pages.isEmpty ? [''] : pages;
+  }
+
+  Widget _buildImageRenderer(AppPalette palette, AppFile file) {
     return FutureBuilder<List<int>>(
       future: _imageBytesFuture,
       builder: (context, snapshot) {
-        if (snapshot.hasError) return _buildErrorCard("Image decoding failed.");
+        if (snapshot.hasError) {
+          return _buildErrorCard(palette, 'Image decoding failed.');
+        }
         if (!snapshot.hasData) {
-          return Shimmer.fromColors(
-            baseColor: widget.isDark ? const Color(0xFF1E293B) : Colors.black.withValues(alpha: 0.05),
-            highlightColor: widget.isDark ? const Color(0xFF334155) : Colors.black.withValues(alpha: 0.02),
-            child: Container(height: 200, color: Colors.white12),
-          );
+          return _buildLoader(palette, 'Loading image...');
         }
 
-        return MouseRegion(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _buildCardHeader(file, Icons.image_rounded, const Color(0xFF10B981)),
-              ClipRRect(
-                borderRadius: const BorderRadius.vertical(bottom: Radius.circular(16)),
-                child:ConstrainedBox(
-  constraints: const BoxConstraints(
-    maxHeight: 300,
-  ),
-  child: Image.memory(
-    snapshot.data as Uint8List,
-    fit: BoxFit.contain,
-    alignment: Alignment.center,
-    errorBuilder: (context, e, s) => const SizedBox(
-      height: 100,
-      child: Center(
-        child: Icon(
-          Icons.broken_image_rounded,
-          color: Colors.redAccent,
-        ),
-      ),
-    ),
-  ),
-)
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildCardHeader(palette, file, Icons.image_outlined),
+            ClipRRect(
+              borderRadius: const BorderRadius.vertical(bottom: Radius.circular(16)),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 280),
+                child: Image.memory(
+                  snapshot.data as Uint8List,
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, _, _) => SizedBox(
+                    height: 96,
+                    child: Center(
+                      child: Icon(Icons.broken_image_outlined, color: palette.danger),
+                    ),
+                  ),
+                ),
               ),
-            ],
-          ),
+            ),
+          ],
         );
       },
     );
   }
 
-  // 2. ISOLATED SPREADSHEET RENDERER (CSV)
-  Widget _buildSpreadsheetRenderer(AppFile file, String content) {
-    try {
-      final lines = content.split('\n').where((l) => l.trim().isNotEmpty).toList();
-      if (lines.isEmpty) return _buildErrorCard("CSV contains no rows.");
+  Widget _buildSpreadsheetRenderer(
+    AppPalette palette,
+    AppFile file,
+    String content,
+  ) {
+    final lines = content.split('\n').where((l) => l.trim().isNotEmpty).toList();
+    if (lines.isEmpty) return _buildErrorCard(palette, 'CSV contains no rows.');
 
-      final headers = lines.first.split(',');
-      final rows = lines.skip(1).take(25).map((r) => r.split(',')).toList(); // Render first 25 rows
+    final headers = lines.first.split(',');
+    final rows = lines.skip(1).take(25).map((r) => r.split(',')).toList();
 
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _buildCardHeader(file, Icons.grid_on_rounded, const Color(0xFF10B981)),
-          Container(
-            height: 220,
-            color: widget.isDark ? const Color(0xFF0F172A).withValues(alpha: 0.8) : Colors.white,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildCardHeader(palette, file, Icons.grid_on_rounded),
+        Container(
+          height: 220,
+          color: palette.background,
+          child: SingleChildScrollView(
             child: SingleChildScrollView(
-              scrollDirection: Axis.vertical,
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: DataTable(
-                  columnSpacing: 20,
-                  headingRowHeight: 36,
-                  dataRowMinHeight: 30,
-                  dataRowMaxHeight: 34,
-                  headingRowColor: WidgetStateProperty.all(
-                    widget.isDark ? Colors.white.withValues(alpha: 0.04) : Colors.black.withValues(alpha: 0.03),
-                  ),
-                  columns: headers
-                      .map((h) => DataColumn(
-                            label: Text(
-                              h.trim(),
-                              style: GoogleFonts.plusJakartaSans(
-                                fontWeight: FontWeight.w800,
-                                fontSize: 11,
-                                color: widget.isDark ? Colors.white70 : Colors.black87,
+              scrollDirection: Axis.horizontal,
+              child: DataTable(
+                columnSpacing: 20,
+                headingRowHeight: 36,
+                dataRowMinHeight: 30,
+                dataRowMaxHeight: 34,
+                headingRowColor: WidgetStateProperty.all(palette.chipSurface),
+                columns: headers
+                    .map(
+                      (h) => DataColumn(
+                        label: Text(
+                          h.trim(),
+                          style: GoogleFonts.inter(
+                            fontWeight: FontWeight.w600,
+                            fontSize: 12,
+                            color: palette.text,
+                          ),
+                        ),
+                      ),
+                    )
+                    .toList(),
+                rows: rows
+                    .map(
+                      (r) => DataRow(
+                        cells: r
+                            .map(
+                              (c) => DataCell(
+                                Text(
+                                  c.trim(),
+                                  style: GoogleFonts.inter(
+                                    fontSize: 12,
+                                    color: palette.text,
+                                  ),
+                                ),
                               ),
-                            ),
-                          ))
-                      .toList(),
-                  rows: rows
-                      .map((r) => DataRow(
-                            cells: r
-                                .map((c) => DataCell(
-                                      Text(
-                                        c.trim(),
-                                        style: GoogleFonts.inter(
-                                          fontSize: 11.5,
-                                          color: widget.isDark ? Colors.white70 : Colors.black87,
-                                        ),
-                                      ),
-                                    ))
-                                .toList(),
-                          ))
-                      .toList(),
-                ),
+                            )
+                            .toList(),
+                      ),
+                    )
+                    .toList(),
               ),
             ),
           ),
-          _buildCardFooter('Displaying first ${rows.length} rows of datatable'),
-        ],
-      );
-    } catch (e, stack) {
-      _handleCrash(e, stack);
-      return const SizedBox.shrink();
-    }
+        ),
+        _buildCardFooter(palette, 'Showing ${rows.length} rows'),
+      ],
+    );
   }
 
-  // 3. ISOLATED PDF MOCK RENDERER
-  Widget _buildPDFMockRenderer(AppFile file, String content) {
-    try {
-      // Split text by page anchors if present, otherwise split into mock paragraphs
-      List<String> pages = [];
-      if (content.contains('Page ')) {
-        final regex = RegExp(r'(?=\[Page\s+\d+\]|Page\s+\d+)');
-        pages = content.split(regex).where((p) => p.trim().isNotEmpty).toList();
-      }
-      
-      if (pages.isEmpty) {
-        // Fallback: chunk by 1000 characters
-        int chunkSize = 1000;
-        for (int i = 0; i < content.length; i += chunkSize) {
-          int end = (i + chunkSize < content.length) ? i + chunkSize : content.length;
-          pages.add(content.substring(i, end));
-        }
-      }
+  Widget _buildRepoTreeRenderer(
+    AppPalette palette,
+    AppFile file,
+    String content,
+  ) {
+    final paths =
+        content.split('\n').map((p) => p.trim()).where((p) => p.isNotEmpty).toList();
+    if (paths.isEmpty) return _buildErrorCard(palette, 'Archive is empty.');
 
-      return _PaginatedTextShell(
-        file: file,
-        pages: pages,
-        isDark: widget.isDark,
-      );
-    } catch (e, stack) {
-      _handleCrash(e, stack);
-      return const SizedBox.shrink();
+    final nodes = <_TreeNode>[];
+    for (final path in paths) {
+      _insertPathNode(nodes, path.split('/'), 0);
     }
-  }
 
-  // 4. ISOLATED REPOSITORY TREE ZIP RENDERER
-  Widget _buildRepoTreeRenderer(AppFile file, String content) {
-    try {
-      // Parse paths inside a mock zip
-      final paths = content.split('\n').map((p) => p.trim()).where((p) => p.isNotEmpty).toList();
-      if (paths.isEmpty) return _buildErrorCard("Archive is empty.");
-
-      // Build folder trees
-      final nodes = <_TreeNode>[];
-      for (var path in paths) {
-        final parts = path.split('/');
-        _insertPathNode(nodes, parts, 0);
-      }
-
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _buildCardHeader(file, Icons.folder_zip_rounded, const Color(0xFFF59E0B)),
-          Container(
-            height: 250,
-            padding: const EdgeInsets.all(16),
-            color: widget.isDark ? const Color(0xFF0F172A).withValues(alpha: 0.8) : Colors.white,
-            child: ListView.builder(
-              itemCount: nodes.length,
-              itemBuilder: (context, idx) => _buildTreeNodeWidget(nodes[idx], 0),
-            ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildCardHeader(palette, file, Icons.folder_zip_outlined),
+        Container(
+          height: 220,
+          padding: const EdgeInsets.all(14),
+          color: palette.background,
+          child: ListView.builder(
+            itemCount: nodes.length,
+            itemBuilder: (_, idx) => _buildTreeNodeWidget(palette, nodes[idx], 0),
           ),
-          _buildCardFooter('Ingested repository workspace map'),
-        ],
-      );
-    } catch (e, stack) {
-      _handleCrash(e, stack);
-      return const SizedBox.shrink();
-    }
+        ),
+        _buildCardFooter(palette, 'Workspace archive'),
+      ],
+    );
   }
 
   void _insertPathNode(List<_TreeNode> siblingNodes, List<String> parts, int index) {
     if (index >= parts.length) return;
     final name = parts[index];
     final isDir = index < parts.length - 1;
-
-    var existing = siblingNodes.where((n) => n.name == name);
-    _TreeNode node;
-    if (existing.isNotEmpty) {
-      node = existing.first;
-    } else {
-      node = _TreeNode(name: name, isDir: isDir);
-      siblingNodes.add(node);
-    }
-
-    if (isDir) {
-      _insertPathNode(node.children, parts, index + 1);
-    }
+    final existing = siblingNodes.where((n) => n.name == name);
+    final node = existing.isNotEmpty ? existing.first : _TreeNode(name: name, isDir: isDir);
+    if (existing.isEmpty) siblingNodes.add(node);
+    if (isDir) _insertPathNode(node.children, parts, index + 1);
   }
 
-  Widget _buildTreeNodeWidget(_TreeNode node, int depth) {
+  Widget _buildTreeNodeWidget(AppPalette palette, _TreeNode node, int depth) {
     return Padding(
       padding: EdgeInsets.only(left: depth * 14.0, top: 2, bottom: 2),
       child: Column(
@@ -684,150 +561,117 @@ class _FilePreviewRendererState extends State<FilePreviewRenderer> {
           Row(
             children: [
               Icon(
-                node.isDir ? Icons.folder_rounded : Icons.description_outlined,
+                node.isDir ? Icons.folder_outlined : Icons.description_outlined,
                 size: 14,
-                color: node.isDir ? const Color(0xFFF59E0B) : const Color(0xFF6366F1),
+                color: node.isDir ? palette.accent : palette.muted,
               ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   node.name,
-                  style: GoogleFonts.jetBrainsMono(
-                    fontSize: 12,
-                    color: widget.isDark ? Colors.white.withValues(alpha: 0.8) : Colors.black87,
-                  ),
+                  style: GoogleFonts.jetBrainsMono(fontSize: 12, color: palette.text),
                 ),
               ),
             ],
           ),
           if (node.isDir && node.children.isNotEmpty)
-            ...node.children.map((c) => _buildTreeNodeWidget(c, depth + 1)),
+            ...node.children.map((c) => _buildTreeNodeWidget(palette, c, depth + 1)),
         ],
       ),
     );
   }
 
-  // 5. ISOLATED TEXT CODE VIEWER RENDERER
-  Widget _buildCodeViewerRenderer(AppFile file, String content) {
-    final cleanCode = content.length > 5000 
-        ? '${content.substring(0, 5000)}\n...[Preview truncated for length limits]...'
+  Widget _buildCodeViewerRenderer(
+    AppPalette palette,
+    AppFile file,
+    String content,
+  ) {
+    final cleanCode = content.length > 5000
+        ? '${content.substring(0, 5000)}\n...[Truncated]...'
         : content;
+
+    final theme = Map<String, TextStyle>.from(
+      palette.isDark ? atomOneDarkTheme : atomOneLightTheme,
+    );
+    if (theme['root'] != null) {
+      theme['root'] = theme['root']!.copyWith(backgroundColor: Colors.transparent);
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _buildCardHeader(file, Icons.integration_instructions_outlined, const Color(0xFF6366F1)),
+        _buildCardHeader(palette, file, Icons.code_rounded),
         Container(
-          constraints: const BoxConstraints(maxHeight: 250),
-          color: widget.isDark ? const Color(0xFF0F172A).withValues(alpha: 0.8) : Colors.white,
+          constraints: const BoxConstraints(maxHeight: 240),
+          color: palette.background,
           child: SingleChildScrollView(
             child: HighlightView(
               cleanCode,
               language: file.language,
-              theme: widget.isDark ? atomOneDarkTheme : atomOneLightTheme,
+              theme: theme,
               padding: const EdgeInsets.all(14),
-              textStyle: GoogleFonts.jetBrainsMono(fontSize: 11.5, height: 1.45),
+              textStyle: GoogleFonts.jetBrainsMono(fontSize: 12, height: 1.45),
             ),
           ),
         ),
-        _buildCardFooter('Document payload context loaded directly'),
+        _buildCardFooter(palette, 'Attached to context'),
       ],
     );
   }
 
-  // PREFAB REUSABLE UI ELEMENTS
-  Widget _buildCardHeader(AppFile file, IconData icon, Color color) {
+  Widget _buildCardHeader(AppPalette palette, AppFile file, IconData icon) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
-        color: widget.isDark
-            ? Colors.white.withValues(alpha: 0.03)
-            : Colors.black.withValues(alpha: 0.02),
-        border: Border(
-          bottom: BorderSide(
-            color: widget.isDark ? Colors.white10 : Colors.black.withValues(alpha: 0.05),
-          ),
-        ),
+        color: palette.chipSurface,
+        border: Border(bottom: BorderSide(color: palette.border)),
       ),
       child: Row(
         children: [
-          Container(
-            padding: const EdgeInsets.all(6),
-            decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Icon(icon, size: 14, color: color),
-          ),
+          Icon(icon, size: 16, color: palette.accent),
           const SizedBox(width: 10),
           Expanded(
             child: Text(
               file.fileName,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: GoogleFonts.plusJakartaSans(
-                fontWeight: FontWeight.w800,
-                fontSize: 12,
-                color: widget.isDark ? Colors.white : Colors.black87,
+              style: GoogleFonts.inter(
+                fontWeight: FontWeight.w600,
+                fontSize: 13,
+                color: palette.text,
               ),
             ),
           ),
           Text(
             file.sizeString,
-            style: GoogleFonts.inter(
-              fontSize: 10,
-              color: widget.isDark ? Colors.white30 : Colors.black38,
-            ),
+            style: GoogleFonts.inter(fontSize: 11, color: palette.muted),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildCardFooter(String text) {
+  Widget _buildCardFooter(AppPalette palette, String text) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       decoration: BoxDecoration(
-        color: widget.isDark ? Colors.black12 : Colors.grey.shade50,
-        border: Border(
-          top: BorderSide(
-            color: widget.isDark ? Colors.white.withValues(alpha: 0.05) : Colors.black.withValues(alpha: 0.05),
-          ),
-        ),
+        color: palette.chipSurface,
+        border: Border(top: BorderSide(color: palette.border)),
       ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Text(
             text,
-            style: GoogleFonts.inter(
-              fontSize: 9.5,
-              fontWeight: FontWeight.w600,
-              color: widget.isDark ? Colors.white30 : Colors.black38,
-            ),
+            style: GoogleFonts.inter(fontSize: 11, color: palette.muted),
           ),
-          Row(
-            children: [
-              const Icon(Icons.verified_user_rounded, size: 10, color: Color(0xFF10B981)),
-              const SizedBox(width: 4),
-              Text(
-                'INDEXED',
-                style: GoogleFonts.plusJakartaSans(
-                  fontSize: 8,
-                  fontWeight: FontWeight.w800,
-                  color: const Color(0xFF10B981),
-                  letterSpacing: 0.5,
-                ),
-              ),
-            ],
-          )
+          AppPill(label: 'Ready', color: palette.accent),
         ],
       ),
     );
   }
 }
 
-// ZIP TREE INNER NODE MODEL
 class _TreeNode {
   final String name;
   final bool isDir;
@@ -836,17 +680,11 @@ class _TreeNode {
   _TreeNode({required this.name, required this.isDir});
 }
 
-// STATEFUL PAGINATED TEXT READER (For PDF)
 class _PaginatedTextShell extends StatefulWidget {
   final AppFile file;
   final List<String> pages;
-  final bool isDark;
 
-  const _PaginatedTextShell({
-    required this.file,
-    required this.pages,
-    required this.isDark,
-  });
+  const _PaginatedTextShell({required this.file, required this.pages});
 
   @override
   State<_PaginatedTextShell> createState() => _PaginatedTextShellState();
@@ -857,114 +695,90 @@ class _PaginatedTextShellState extends State<_PaginatedTextShell> {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
     final pageText = widget.pages[_currentPage].trim();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Header
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           decoration: BoxDecoration(
-            color: widget.isDark
-                ? Colors.white.withValues(alpha: 0.03)
-                : Colors.black.withValues(alpha: 0.02),
-            border: Border(
-              bottom: BorderSide(
-                color: widget.isDark ? Colors.white10 : Colors.black.withValues(alpha: 0.05),
-              ),
-            ),
+            color: palette.chipSurface,
+            border: Border(bottom: BorderSide(color: palette.border)),
           ),
           child: Row(
             children: [
-              Container(
-                padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF38BDF8).withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: const Icon(Icons.picture_as_pdf_rounded, size: 14, color: Color(0xFF38BDF8)),
-              ),
-              const SizedBox(width: 10),
+              Icon(Icons.picture_as_pdf_outlined, size: 16, color: palette.accent),
+              const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   widget.file.fileName,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.plusJakartaSans(
-                    fontWeight: FontWeight.w800,
-                    fontSize: 12,
-                    color: widget.isDark ? Colors.white : Colors.black87,
+                  style: GoogleFonts.inter(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                    color: palette.text,
                   ),
                 ),
               ),
               Text(
-                'PAGE ${_currentPage + 1} OF ${widget.pages.length}',
-                style: GoogleFonts.plusJakartaSans(
-                  fontSize: 9.5,
-                  fontWeight: FontWeight.w800,
-                  color: const Color(0xFF38BDF8),
+                '${_currentPage + 1} / ${widget.pages.length}',
+                style: GoogleFonts.inter(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w500,
+                  color: palette.muted,
                 ),
               ),
             ],
           ),
         ),
-        // Content view
         Container(
           height: 200,
-          color: widget.isDark ? const Color(0xFF0F172A).withValues(alpha: 0.8) : Colors.white,
+          color: palette.background,
           padding: const EdgeInsets.all(16),
           child: SingleChildScrollView(
-            physics: const BouncingScrollPhysics(),
             child: SelectableText(
               pageText,
-              style: GoogleFonts.inter(
-                fontSize: 12.5,
-                height: 1.5,
-                color: widget.isDark ? Colors.white70 : Colors.black87,
+              style: GoogleFonts.sourceSerif4(
+                fontSize: 14,
+                height: 1.55,
+                color: palette.text,
               ),
             ),
           ),
         ),
-        // Pagination footer
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           decoration: BoxDecoration(
-            color: widget.isDark ? Colors.black12 : Colors.grey.shade50,
-            border: Border(
-              top: BorderSide(
-                color: widget.isDark ? Colors.white.withValues(alpha: 0.05) : Colors.black.withValues(alpha: 0.05),
-              ),
-            ),
+            color: palette.chipSurface,
+            border: Border(top: BorderSide(color: palette.border)),
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               IconButton(
-                onPressed: _currentPage > 0 
-                    ? () => setState(() => _currentPage--) 
+                onPressed: _currentPage > 0
+                    ? () => setState(() => _currentPage--)
                     : null,
-                icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 12),
+                icon: const Icon(Icons.chevron_left_rounded, size: 18),
+                color: palette.accent,
                 constraints: const BoxConstraints(),
-                padding: const EdgeInsets.all(6),
-                color: const Color(0xFF38BDF8),
+                padding: const EdgeInsets.all(4),
               ),
               Text(
-                'Document Context Pipeline Extracted',
-                style: GoogleFonts.inter(
-                  fontSize: 9.5,
-                  fontWeight: FontWeight.w600,
-                  color: widget.isDark ? Colors.white30 : Colors.black38,
-                ),
+                'Page ${_currentPage + 1}',
+                style: GoogleFonts.inter(fontSize: 11, color: palette.muted),
               ),
               IconButton(
-                onPressed: _currentPage < widget.pages.length - 1 
-                    ? () => setState(() => _currentPage++) 
+                onPressed: _currentPage < widget.pages.length - 1
+                    ? () => setState(() => _currentPage++)
                     : null,
-                icon: const Icon(Icons.arrow_forward_ios_rounded, size: 12),
+                icon: const Icon(Icons.chevron_right_rounded, size: 18),
+                color: palette.accent,
                 constraints: const BoxConstraints(),
-                padding: const EdgeInsets.all(6),
-                color: const Color(0xFF38BDF8),
+                padding: const EdgeInsets.all(4),
               ),
             ],
           ),

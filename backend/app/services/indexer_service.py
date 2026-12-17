@@ -81,7 +81,7 @@ class IndexerService:
                             chunk_id = f"{rel_path}_chunk_{i}"
                             self.collection.upsert(
                                 documents=[chunk],
-                                metadatas=[{"path": rel_path, "chunk": i}],
+                                metadatas=[{"scope": "workspace", "path": rel_path, "chunk": i}],
                                 ids=[chunk_id]
                             )
                         count += 1
@@ -140,7 +140,7 @@ class IndexerService:
                 chunk_id = f"user_{user_id}_file_{file_id}_chunk_{i}"
                 self.collection.upsert(
                     documents=[chunk],
-                    metadatas=[{"user_id": user_id, "file_id": file_id, "path": rel_path, "chunk": i}],
+                    metadatas=[{"scope": "user_file", "user_id": user_id, "file_id": file_id, "path": rel_path, "chunk": i}],
                     ids=[chunk_id]
                 )
                 await asyncio.sleep(0.01) # Yield to event loop
@@ -182,27 +182,34 @@ class IndexerService:
             logger.error(f"OCR Extraction Error: {e}")
         return text
 
-    async def search_context(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
-        """Searches for relevant code snippets."""
+    async def search_context(self, query: str, limit: int = 5, user_id: str | None = None) -> List[Dict[str, Any]]:
+        """Searches for relevant code snippets scoped to workspace and optionally the requesting user."""
         if not self.collection:
             return []
 
         try:
+            where_filter = (
+                {"$or": [{"scope": "workspace"}, {"user_id": user_id}]}
+                if user_id
+                else {"scope": "workspace"}
+            )
             results = self.collection.query(
                 query_texts=[query],
-                n_results=limit
+                n_results=limit,
+                where=where_filter,
             )
-            
+
+            docs = (results.get("documents") or [[]])[0]
+            metas = (results.get("metadatas") or [[]])[0]
             context = []
-            for i in range(len(results['documents'][0])):
-                # Check for path and generic ID metadata structure
-                metadata = results['metadatas'][0][i]
-                source_path = metadata.get('path', 'Unknown File')
-                if 'file_id' in metadata:
+            for i, doc in enumerate(docs):
+                metadata = metas[i] if i < len(metas) else {}
+                source_path = metadata.get("path", "Unknown File")
+                if "file_id" in metadata:
                     source_path = f"Uploaded File: {source_path}"
-                    
+
                 context.append({
-                    "content": results['documents'][0][i],
+                    "content": doc,
                     "path": source_path
                 })
             return context

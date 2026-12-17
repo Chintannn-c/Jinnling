@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
@@ -6,6 +7,14 @@ import '../models/chat.dart';
 import '../models/message.dart';
 import '../models/app_file.dart';
 import 'package:file_picker/file_picker.dart';
+import 'stream_service.dart';
+
+class AiUnavailableException implements Exception {
+  final String message;
+  AiUnavailableException([this.message = AiStreamService.fallbackMessage]);
+  @override
+  String toString() => message;
+}
 
 class SessionExpiredException implements Exception {
   final String message;
@@ -47,7 +56,22 @@ class InterceptingClient extends http.BaseClient {
 
 /// HTTP API service for non-streaming requests.
 class ApiService {
-  final http.Client _client = InterceptingClient();
+  final http.Client _client;
+  final http.Client Function()? _aiClientFactory;
+  final String? _baseUrlOverride;
+  final Duration _aiTimeout;
+  final bool _enabled;
+
+  ApiService({
+    http.Client? client,
+    String? baseUrl,
+    Duration aiTimeout = AiStreamService.defaultInitialTimeout,
+    bool enabled = true,
+  }) : _client = client ?? InterceptingClient(),
+       _aiClientFactory = client == null ? http.Client.new : null,
+       _baseUrlOverride = baseUrl,
+       _aiTimeout = aiTimeout,
+       _enabled = enabled;
 
   String? _token;
 
@@ -55,8 +79,10 @@ class ApiService {
     _token = token;
   }
 
+  String get _baseUrl => _baseUrlOverride ?? ApiConfig.baseUrl;
+
   Uri _uri(String path, [Map<String, String>? queryParams]) {
-    return Uri.parse('${ApiConfig.baseUrl}$path').replace(queryParameters: queryParams);
+    return Uri.parse('$_baseUrl$path').replace(queryParameters: queryParams);
   }
 
   Map<String, String> get _headers {
@@ -84,6 +110,58 @@ class ApiService {
     }
   }
 
+  Future<Map<String, dynamic>> _postAiJson(
+    String path,
+    Map<String, dynamic> body, {
+    String? provider,
+  }) async {
+    if (!AiStreamService.isEndpointConfigured(
+      _baseUrl,
+      provider: provider,
+      enabled: _enabled,
+    )) {
+      throw AiUnavailableException();
+    }
+
+    final perCallClient = _aiClientFactory?.call();
+    final activeClient = perCallClient ?? _client;
+    try {
+      final response = await activeClient
+          .post(
+            _uri(path),
+            headers: _headers,
+            body: jsonEncode(body),
+          )
+          .timeout(
+            _aiTimeout,
+            onTimeout: () {
+              perCallClient?.close();
+              throw AiUnavailableException();
+            },
+          );
+
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        throw SessionExpiredException('Session expired (${response.statusCode})');
+      }
+      if (response.statusCode != 200 || response.body.trim().isEmpty) {
+        throw AiUnavailableException();
+      }
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map<String, dynamic> || decoded.isEmpty) {
+        throw AiUnavailableException();
+      }
+      return decoded;
+    } on SessionExpiredException {
+      rethrow;
+    } on AiUnavailableException {
+      rethrow;
+    } catch (_) {
+      throw AiUnavailableException();
+    } finally {
+      perCallClient?.close();
+    }
+  }
+
   /// Generate code (non-streaming)
   Future<Map<String, dynamic>> generateCode({
     required String userId,
@@ -91,23 +169,18 @@ class ApiService {
     required String language,
     String? chatId,
     List<String>? fileIds,
-  }) async {
-    final response = await _client.post(
-      _uri(ApiConfig.generate),
-      headers: _headers,
-      body: jsonEncode({
-        'user_id': userId,
-        'chat_id': chatId,
-        'prompt': prompt,
-        'language': language,
-        if (fileIds != null && fileIds.isNotEmpty) 'file_ids': fileIds,
-      }),
-    );
-
-    if (response.statusCode != 200) {
-      throw Exception('Generate failed: ${response.body}');
-    }
-    return jsonDecode(response.body);
+    bool planMode = false,
+    bool deepMode = false,
+  }) {
+    return _postAiJson(ApiConfig.generate, {
+      'user_id': userId,
+      'chat_id': chatId,
+      'prompt': prompt,
+      'language': language,
+      'plan_mode': planMode,
+      'deep_mode': deepMode,
+      if (fileIds != null && fileIds.isNotEmpty) 'file_ids': fileIds,
+    });
   }
 
   /// Debug code (non-streaming)
@@ -117,23 +190,18 @@ class ApiService {
     required String error,
     required String language,
     String? chatId,
-  }) async {
-    final response = await _client.post(
-      _uri(ApiConfig.debug),
-      headers: _headers,
-      body: jsonEncode({
-        'user_id': userId,
-        'chat_id': chatId,
-        'code': code,
-        'error': error,
-        'language': language,
-      }),
-    );
-
-    if (response.statusCode != 200) {
-      throw Exception('Debug failed: ${response.body}');
-    }
-    return jsonDecode(response.body);
+    bool planMode = false,
+    bool deepMode = false,
+  }) {
+    return _postAiJson(ApiConfig.debug, {
+      'user_id': userId,
+      'chat_id': chatId,
+      'code': code,
+      'error': error,
+      'language': language,
+      'plan_mode': planMode,
+      'deep_mode': deepMode,
+    });
   }
 
   /// Explain code (non-streaming)
@@ -142,22 +210,17 @@ class ApiService {
     required String code,
     required String language,
     String? chatId,
-  }) async {
-    final response = await _client.post(
-      _uri(ApiConfig.explain),
-      headers: _headers,
-      body: jsonEncode({
-        'user_id': userId,
-        'chat_id': chatId,
-        'code': code,
-        'language': language,
-      }),
-    );
-
-    if (response.statusCode != 200) {
-      throw Exception('Explain failed: ${response.body}');
-    }
-    return jsonDecode(response.body);
+    bool planMode = false,
+    bool deepMode = false,
+  }) {
+    return _postAiJson(ApiConfig.explain, {
+      'user_id': userId,
+      'chat_id': chatId,
+      'code': code,
+      'language': language,
+      'plan_mode': planMode,
+      'deep_mode': deepMode,
+    });
   }
 
   /// Parallel AI Orchestration (Queries multiple models simultaneously)
@@ -169,25 +232,24 @@ class ApiService {
     String provider = 'gemini',
     String? modelName,
     List<String>? fileIds,
-  }) async {
-    final response = await _client.post(
-      _uri(ApiConfig.orchestrate),
-      headers: _headers,
-      body: jsonEncode({
+    bool planMode = false,
+    bool deepMode = true,
+  }) {
+    return _postAiJson(
+      ApiConfig.orchestrate,
+      {
         'user_id': userId,
         'chat_id': chatId,
         'prompt': prompt,
         'language': language ?? 'python',
         'provider': provider,
         'model_name': modelName,
+        'plan_mode': planMode,
+        'deep_mode': deepMode,
         if (fileIds != null && fileIds.isNotEmpty) 'file_ids': fileIds,
-      }),
+      },
+      provider: provider,
     );
-
-    if (response.statusCode != 200) {
-      throw Exception('Orchestration failed: ${response.body}');
-    }
-    return jsonDecode(response.body);
   }
 
   /// Get user's chat list (paginated)

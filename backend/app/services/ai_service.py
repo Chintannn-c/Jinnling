@@ -58,61 +58,22 @@ async def stream_generate(
             ):
                 yield chunk
         except Exception as groq_e:
-            logger.error(f"⚠️ Groq fallback failed: {groq_e}. Attempting OMNI-POOL failover...")
-            try:
-                # 3. Omni-Pool Fallback: Try all free models from orchestrator
-                from .orchestrator_service import orchestrator
-                from . import openrouter_service
-                
-                # Convert contents to common format
-                messages = []
-                for item in contents:
-                    messages.append({"role": item["role"], "content": "".join([p.get("text", "") for p in item.get("parts", [])])})
-                
-                success = False
-                pool_attempts = 0
-                max_pool_attempts = 2
-                
-                for model_id in orchestrator.free_pool:
-                    if pool_attempts >= max_pool_attempts:
-                        logger.warning(f"⏩ Pool fallback limit reached ({max_pool_attempts}). Moving to final safety net.")
-                        break
-                        
-                    try:
-                        logger.info(f"🔄 Attempting OMNI-FAILOVER with: {model_id}")
-                        async for chunk in openrouter_service.stream_generate(
-                            messages, 
-                            model=model_id,
-                            temperature=temperature,
-                            max_tokens=max_output_tokens,
-                            api_key=custom_api_keys.get("openrouter") if custom_api_keys else None
-                        ):
-                            yield chunk
-                        success = True
-                        break # Exit pool loop on success
-                    except Exception as pool_e:
-                        pool_attempts += 1
-                        logger.warning(f"⏩ Pool model {model_id} failed: {pool_e}. Trying next...")
-                        continue
-                
-                if not success:
-                    # 4. Final Safety Net: Hugging Face
-                    from . import huggingface_service
-                    async for chunk in huggingface_service.stream_generate(messages):
-                        yield chunk
-            except Exception as hf_e:
-                logger.error(f"❌ All AI failovers exhausted: {hf_e}")
-                yield f"\nCode Genie failed to respond. (System Error: {hf_e})"
+            logger.error(f"❌ All AI failovers exhausted: {groq_e}")
+            yield "AI can't generate answer, please try later"
 
 async def generate(
     contents: list[dict], 
     type: str = "generate",
     temperature: float = None,
-    max_output_tokens: int = None
+    max_output_tokens: int = None,
+    deep_mode: bool = False,
 ) -> str:
     """
-    Always-on Orchestration (Non-streaming).
+    Generate a complete response. Uses multi-agent orchestration only when deep_mode=True.
     """
+    if not deep_mode:
+        return await gemini_service.generate(contents)
+
     prompt_text = ""
     for item in contents:
         for part in item.get("parts", []):

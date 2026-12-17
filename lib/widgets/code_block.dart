@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_highlight/flutter_highlight.dart';
@@ -6,6 +7,7 @@ import 'package:flutter_highlight/themes/atom-one-light.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import '../providers/chat_provider.dart';
+import '../theme/app_palette.dart';
 import 'code_execution_panel.dart';
 import 'critic_card.dart';
 
@@ -28,29 +30,44 @@ class CodeBlock extends StatefulWidget {
 
 class _CodeBlockState extends State<CodeBlock> {
   bool _showCritique = false;
+  bool _copied = false;
+  Timer? _copiedTimer;
+
+  @override
+  void dispose() {
+    _copiedTimer?.cancel();
+    super.dispose();
+  }
+
+  void _handleCopy() {
+    Clipboard.setData(ClipboardData(text: widget.code));
+    _copiedTimer?.cancel();
+    setState(() => _copied = true);
+    _copiedTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
     final baseTheme = widget.isDark ? atomOneDarkTheme : atomOneLightTheme;
-    final bgColor = baseTheme['root']?.backgroundColor ?? 
-        (widget.isDark ? const Color(0xFF282C34) : Colors.white);
-    
-    // Create a modified theme with transparent background for the root
-    final theme = Map<String, TextStyle>.from(baseTheme);
-    theme['root'] = theme['root']!.copyWith(backgroundColor: Colors.transparent);
+    final bgColor = palette.codeSurface;
 
-    final langDisplay = widget.language.isNotEmpty ? widget.language.toUpperCase() : 'CODE';
+    final theme = Map<String, TextStyle>.from(baseTheme);
+    if (theme['root'] != null) {
+      theme['root'] = theme['root']!.copyWith(backgroundColor: Colors.transparent);
+    }
+
+    final langDisplay =
+        widget.language.isNotEmpty ? widget.language.toLowerCase() : 'code';
 
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 12),
       decoration: BoxDecoration(
-        color: widget.isDark ? const Color(0xFF0D0D0D) : const Color(0xFFF5F5F5),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(
-          color: widget.isDark
-              ? Colors.white.withValues(alpha: 0.08)
-              : Colors.black.withValues(alpha: 0.05),
-        ),
+        color: bgColor,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: palette.border),
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(
@@ -58,40 +75,20 @@ class _CodeBlockState extends State<CodeBlock> {
         children: [
           // Header bar with language label and copy button
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             decoration: BoxDecoration(
-              color: widget.isDark
-                  ? const Color(0xFF121214)
-                  : const Color(0xFFEFF1F3),
-              border: Border(
-                bottom: BorderSide(
-                  color: widget.isDark 
-                      ? Colors.white.withValues(alpha: 0.05) 
-                      : Colors.black.withValues(alpha: 0.05),
-                ),
-              ),
+              color: palette.codeHeaderBg,
+              border: Border(bottom: BorderSide(color: palette.border)),
             ),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                // Language badge
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: widget.isDark
-                        ? const Color(0xFF58A6FF).withValues(alpha: 0.2)
-                        : const Color(0xFF0969DA).withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Text(
-                    langDisplay,
-                    style: GoogleFonts.jetBrainsMono(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: widget.isDark
-                          ? const Color(0xFF58A6FF)
-                          : const Color(0xFF0969DA),
-                    ),
+                Text(
+                  langDisplay,
+                  style: GoogleFonts.jetBrainsMono(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: palette.muted,
                   ),
                 ),
                 Row(
@@ -106,23 +103,26 @@ class _CodeBlockState extends State<CodeBlock> {
                         if (_showCritique) {
                           final chatProvider = context.read<ChatProvider>();
                           if (chatProvider.getCritique(widget.code) == null) {
-                            chatProvider.critiqueCode(widget.code, widget.language);
+                            chatProvider.critiqueCode(
+                              widget.code,
+                              widget.language,
+                            );
                           }
                         }
                       },
-                      icon: const Icon(Icons.rate_review_rounded, size: 20),
+                      icon: const Icon(Icons.rate_review_outlined, size: 16),
                       tooltip: 'AI Critic Review',
                       constraints: const BoxConstraints(),
-                      padding: const EdgeInsets.all(4),
-                      color: _showCritique 
-                          ? const Color(0xFFF38BA8) 
-                          : (widget.isDark 
-                              ? Colors.white.withValues(alpha: 0.6) 
-                              : Colors.black.withValues(alpha: 0.5)),
+                      padding: const EdgeInsets.all(6),
+                      color: _showCritique ? palette.accent : palette.muted,
                     ),
-                    const SizedBox(width: 8),
                     // Run button (only for supported languages)
-                    if (['python', 'javascript', 'js', 'java'].contains(widget.language.toLowerCase()))
+                    if ([
+                      'python',
+                      'javascript',
+                      'js',
+                      'java',
+                    ].contains(widget.language.toLowerCase()))
                       IconButton(
                         onPressed: () {
                           showModalBottomSheet(
@@ -135,52 +135,40 @@ class _CodeBlockState extends State<CodeBlock> {
                             ),
                           );
                         },
-                        icon: const Icon(Icons.play_arrow_rounded, size: 20),
+                        icon: const Icon(Icons.play_arrow_rounded, size: 18),
                         tooltip: 'Run Code',
                         constraints: const BoxConstraints(),
-                        padding: const EdgeInsets.all(4),
-                        color: widget.isDark ? const Color(0xFF3FB950) : const Color(0xFF1F883D),
+                        padding: const EdgeInsets.all(6),
+                        color: palette.accent,
                       ),
-                    const SizedBox(width: 8),
-                    // Copy button
+                    const SizedBox(width: 4),
                     Material(
                       color: Colors.transparent,
                       child: InkWell(
                         borderRadius: BorderRadius.circular(6),
-                        onTap: () {
-                          Clipboard.setData(ClipboardData(text: widget.code));
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: const Text('Code copied to clipboard!'),
-                              behavior: SnackBarBehavior.floating,
-                              duration: const Duration(seconds: 2),
-                              margin: const EdgeInsets.all(16),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                            ),
-                          );
-                        },
+                        onTap: _handleCopy,
                         child: Padding(
-                          padding: const EdgeInsets.all(4),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(
-                                Icons.copy_rounded,
+                                _copied
+                                    ? Icons.check_rounded
+                                    : Icons.copy_rounded,
                                 size: 14,
-                                color: widget.isDark
-                                    ? Colors.white.withValues(alpha: 0.6)
-                                    : Colors.black.withValues(alpha: 0.5),
+                                color: _copied ? palette.accent : palette.muted,
                               ),
-                              const SizedBox(width: 4),
+                              const SizedBox(width: 5),
                               Text(
-                                'Copy',
-                                style: TextStyle(
+                                _copied ? 'Copied' : 'Copy',
+                                style: GoogleFonts.inter(
                                   fontSize: 12,
-                                  color: widget.isDark
-                                      ? Colors.white.withValues(alpha: 0.6)
-                                      : Colors.black.withValues(alpha: 0.5),
+                                  fontWeight: FontWeight.w500,
+                                  color: _copied ? palette.accent : palette.muted,
                                 ),
                               ),
                             ],

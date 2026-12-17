@@ -2,23 +2,40 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:google_fonts/google_fonts.dart';
 
-/// Theme provider for dark/light mode toggle and multiple style skins.
+import '../theme/app_palette.dart';
+
+/// Theme provider for dark/light/system mode toggle and multiple style skins.
 class ThemeProvider extends ChangeNotifier {
   static const String _themeKey = 'theme_mode';
   static const String _skinKey = 'appearance_setting_selected_theme';
 
-  static const primaryColor = Color(0xFF8B8BF5); // Muted indigo accent
-  static const accentColor = Color(0xFF8B8BF5);  // Same muted indigo
-  static const darkBg = Color(0xFF0D0D0D);      // Flat dark canvas
-  static const darkSurface = Color(0xFF141414); // Flat dark surface
-  static const darkText = Color(0xFFF5F5F5);    // Clean white text
+  static Color get primaryColor => AppPalette.light.accent;
+  static Color get accentColor => AppPalette.dark.accent;
+  static Color get darkBg => AppPalette.dark.background;
+  static Color get darkSurface => AppPalette.dark.surface;
+  static Color get darkText => AppPalette.dark.text;
 
-  ThemeMode _themeMode = ThemeMode.dark;
+  ThemeMode _themeMode = ThemeMode.system;
   int _selectedTheme = 0;
+  bool _hasExplicitTheme = false;
 
   ThemeMode get themeMode => _themeMode;
   int get selectedTheme => _selectedTheme;
-  bool get isDark => _themeMode == ThemeMode.dark;
+
+  bool get isDark {
+    if (_themeMode == ThemeMode.system) {
+      return WidgetsBinding.instance.platformDispatcher.platformBrightness ==
+          Brightness.dark;
+    }
+    return _themeMode == ThemeMode.dark;
+  }
+
+  bool isDarkFor(BuildContext context) {
+    if (_themeMode == ThemeMode.system) {
+      return MediaQuery.platformBrightnessOf(context) == Brightness.dark;
+    }
+    return _themeMode == ThemeMode.dark;
+  }
 
   ThemeData get currentTheme {
     switch (_selectedTheme) {
@@ -43,142 +60,101 @@ class ThemeProvider extends ChangeNotifier {
     useMaterial3: true,
     brightness: Brightness.dark,
     scaffoldBackgroundColor: darkBg,
-    colorScheme: const ColorScheme.dark(
-      primary: primaryColor,
+    colorScheme: ColorScheme.dark(
+      primary: accentColor,
+      onPrimary: AppPalette.dark.buttonFg,
       secondary: accentColor,
       surface: darkSurface,
       onSurface: darkText,
+      outline: AppPalette.dark.border,
     ),
     textTheme: GoogleFonts.interTextTheme(ThemeData.dark().textTheme),
-    appBarTheme: const AppBarTheme(
-      backgroundColor: darkBg,
+    appBarTheme: AppBarTheme(
+      backgroundColor: AppPalette.dark.background,
       elevation: 0,
       centerTitle: false,
     ),
     elevatedButtonTheme: ElevatedButtonThemeData(
       style: ElevatedButton.styleFrom(
-        backgroundColor: primaryColor,
-        foregroundColor: Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+        backgroundColor: AppPalette.dark.buttonBg,
+        foregroundColor: AppPalette.dark.buttonFg,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         elevation: 0,
       ),
     ),
+    extensions: const <ThemeExtension<dynamic>>[AppPalette.dark],
   );
 
-  ThemeData get midnightTheme => ThemeData(
-    useMaterial3: true,
-    brightness: Brightness.dark,
-    scaffoldBackgroundColor: const Color(0xFF0A0D1A),
-    colorScheme: const ColorScheme.dark(
-      primary: Color(0xFF5865F2),
-      secondary: Color(0xFF5865F2),
-      surface: Color(0xFF12162B),
-      onSurface: Color(0xFFF0F4FF),
-    ),
-    textTheme: GoogleFonts.interTextTheme(ThemeData.dark().textTheme),
-    appBarTheme: const AppBarTheme(
-      backgroundColor: Color(0xFF0A0D1A),
-      elevation: 0,
-      centerTitle: false,
-    ),
-    elevatedButtonTheme: ElevatedButtonThemeData(
-      style: ElevatedButton.styleFrom(
-        backgroundColor: const Color(0xFF5865F2),
-        foregroundColor: Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-        elevation: 0,
-      ),
-    ),
-  );
-
-  ThemeData get cyberpunkTheme => ThemeData(
-    useMaterial3: true,
-    brightness: Brightness.dark,
-    scaffoldBackgroundColor: const Color(0xFF0F0A15),
-    colorScheme: const ColorScheme.dark(
-      primary: Color(0xFFEC4899),
-      secondary: Color(0xFFEC4899),
-      surface: Color(0xFF171120),
-      onSurface: Color(0xFFFAD4FF),
-    ),
-    textTheme: GoogleFonts.interTextTheme(ThemeData.dark().textTheme),
-    appBarTheme: const AppBarTheme(
-      backgroundColor: Color(0xFF0F0A15),
-      elevation: 0,
-      centerTitle: false,
-    ),
-    elevatedButtonTheme: ElevatedButtonThemeData(
-      style: ElevatedButton.styleFrom(
-        backgroundColor: const Color(0xFFEC4899),
-        foregroundColor: Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-        elevation: 0,
-      ),
-    ),
-  );
-
-  ThemeData get glassAuroraTheme => ThemeData(
-    useMaterial3: true,
-    brightness: Brightness.dark,
-    scaffoldBackgroundColor: const Color(0xFF0C101B),
-    colorScheme: const ColorScheme.dark(
-      primary: Color(0xFF06B6D4),
-      secondary: Color(0xFF06B6D4),
-      surface: Color(0xFF141A29),
-      onSurface: Color(0xFFE2E8F0),
-    ),
-    textTheme: GoogleFonts.interTextTheme(ThemeData.dark().textTheme),
-    appBarTheme: const AppBarTheme(
-      backgroundColor: Color(0xFF0C101B),
-      elevation: 0,
-      centerTitle: false,
-    ),
-    elevatedButtonTheme: ElevatedButtonThemeData(
-      style: ElevatedButton.styleFrom(
-        backgroundColor: const Color(0xFF06B6D4),
-        foregroundColor: Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-        elevation: 0,
-      ),
-    ),
-  );
+  ThemeData get midnightTheme => darkTheme;
+  ThemeData get cyberpunkTheme => darkTheme;
+  ThemeData get glassAuroraTheme => darkTheme;
 
   ThemeData get lightTheme => ThemeData(
     useMaterial3: true,
     brightness: Brightness.light,
-    scaffoldBackgroundColor: const Color(0xFFFFFFFF),
-    colorScheme: const ColorScheme.light(
-      primary: Color(0xFF6366F1),
-      secondary: Color(0xFF6366F1),
-      surface: Colors.white,
-      onSurface: Color(0xFF0A0A0A),
+    scaffoldBackgroundColor: AppPalette.light.background,
+    colorScheme: ColorScheme.light(
+      primary: AppPalette.light.accent,
+      secondary: AppPalette.light.accent,
+      surface: AppPalette.light.surface,
+      onSurface: AppPalette.light.text,
     ),
     textTheme: GoogleFonts.interTextTheme(ThemeData.light().textTheme),
+    extensions: const <ThemeExtension<dynamic>>[AppPalette.light],
   );
 
   Future<void> _loadTheme() async {
     final prefs = await SharedPreferences.getInstance();
+    if (_hasExplicitTheme) return;
     _selectedTheme = prefs.getInt(_skinKey) ?? 0;
-    final isDark = prefs.getBool(_themeKey) ?? (_selectedTheme != 4);
-    _themeMode = isDark ? ThemeMode.dark : ThemeMode.light;
+    final stored = prefs.get(_themeKey);
+    if (stored is String) {
+      _themeMode = switch (stored) {
+        'dark' => ThemeMode.dark,
+        'light' => ThemeMode.light,
+        _ => ThemeMode.system,
+      };
+    } else if (stored is bool) {
+      _themeMode = stored ? ThemeMode.dark : ThemeMode.light;
+    } else {
+      _themeMode = ThemeMode.system;
+    }
     notifyListeners();
   }
 
   Future<void> setThemeIndex(int index) async {
+    _hasExplicitTheme = true;
     _selectedTheme = index;
     _themeMode = (index == 4) ? ThemeMode.light : ThemeMode.dark;
+    notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_skinKey, index);
-    await prefs.setBool(_themeKey, _themeMode == ThemeMode.dark);
-    notifyListeners();
+    await prefs.setString(
+      _themeKey,
+      _themeMode == ThemeMode.dark ? 'dark' : 'light',
+    );
   }
 
-  Future<void> toggleTheme() async {
-    _themeMode = isDark ? ThemeMode.light : ThemeMode.dark;
-    _selectedTheme = isDark ? 0 : 4;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_themeKey, isDark);
-    await prefs.setInt(_skinKey, _selectedTheme);
+  Future<void> setThemeMode(ThemeMode mode) async {
+    _hasExplicitTheme = true;
+    _themeMode = mode;
+    if (mode == ThemeMode.light) {
+      _selectedTheme = 4;
+    } else if (mode == ThemeMode.dark) {
+      _selectedTheme = 0;
+    }
     notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_themeKey, switch (mode) {
+      ThemeMode.dark => 'dark',
+      ThemeMode.light => 'light',
+      ThemeMode.system => 'system',
+    });
+  }
+
+  Future<void> toggleTheme([BuildContext? context]) async {
+    final currentlyDark = context != null ? isDarkFor(context) : isDark;
+    final nextMode = currentlyDark ? ThemeMode.light : ThemeMode.dark;
+    await setThemeMode(nextMode);
   }
 }

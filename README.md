@@ -1,78 +1,107 @@
-# 🧞‍♂️ Code Genie
-### *The Indestructible AI Coding Orchestrator*
+# Code Genie
+
+### Hybrid Multi-Agent AI Coding Assistant
 
 [![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=for-the-badge&logo=fastapi)](https://fastapi.tiangolo.com/)
 [![Flutter](https://img.shields.io/badge/Flutter-02569B?style=for-the-badge&logo=flutter)](https://flutter.dev/)
 [![MongoDB](https://img.shields.io/badge/MongoDB-47A248?style=for-the-badge&logo=mongodb)](https://www.mongodb.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](https://opensource.org/licenses/MIT)
 
-**Code Genie** is a production-grade AI orchestration engine designed for high-performance code engineering. By leveraging a **Triple-Layer Failover Architecture**, Code Genie guarantees 100% uptime by dynamically routing requests through a pool of 12+ free-tier AI models, ensuring elite-level reasoning with zero operational costs.
+**Code Genie** is a full-stack AI coding workspace pairing a calm, reading-first Flutter client with a FastAPI multi-agent backend, hybrid local/cloud agent routing, and automatic failover.
 
 ---
 
-## 💎 Core Architecture
+## Core Architecture
 
-### 🛡️ Omni-Failover Engine
-Code Genie never stops. If a primary model (like Gemini) throttles or fails, the orchestrator automatically pivots through:
-1. **Primary**: Gemini 2.0 Flash
-2. **Secondary**: Groq (Llama 3.3 70B)
-3. **Tertiary**: OpenRouter (GPT-OSS 120B)
-4. **Safety Net**: Hugging Face (Mistral 7B)
+### Hybrid Agent Router (Local-First + Cloud Escalation)
+Every incoming request is classified by a deterministic task router before execution:
+1. **Local Agent**: Handles lightweight Q&A, quick edits, formatting, and short explanations on a local inference runtime with a fast health probe and strict first-token timeout.
+2. **Cloud Agent Escalation**: Automatically escalates when `Plan` mode, `Deep` mode, attachments, multi-step coding/debugging tasks, or larger payloads are present—or seamlessly whenever the Local Agent is offline or slow.
+3. **Failover & Timeout Guard**: Enforces a strict 10-second response guard across cloud agents and gracefully returns a safe fallback message if no agent can respond in time.
 
-### 💎 Diamond UI/UX (Version 2.0 - Premium Hardened)
-A developer-centric interface built with Flutter, featuring:
-- **Aurora Dashboard**: High-fidelity landing page with pulsating neon branding and multi-tonal gradient titles.
-- **Crystal Glassmorphism**: High-contrast action cards with BackdropFilter blurs, subtle border glows, and cinematic staggered animations.
-- **Futuristic Top Navigation**: Reactive header with real-time model selectors, "PRO" status badges, and intelligent notification hubs.
-- **Integrated Action Hub**: Vertically-structured prompt area with high-fidelity control icons (Mic, Code, Files) and multi-model orchestration toggles.
-- **Cinematic Interactions**: Custom-animated "3-Dot" typing indicators and glassmorphism chat bubbles for an immersive AI experience.
+### Collaborative Multi-Agent Synthesis Engine
+When **Deep** mode is enabled, specialized agents collaborate in parallel and stream progress over Server-Sent Events (SSE):
+- **Architect Agent**, **Coding Agent**, **Reviewer Agent**, **Security Agent**, and **Optimizer Agent**
+- **Synthesis Engine**: Reconciles competing recommendations by correctness, security, maintainability, and performance into a single coherent answer.
+
+### Calm, Reading-First Flutter UI
+- **Unified Design System**: Soft lime-tinted Light mode and true-black Dark mode backed by shared theme tokens (`Inter` for UI controls, `Source Serif 4` for long-form answers).
+- **Decluttered Composer**: Inside-composer file attachment strip, `+` attach menu (file upload, screenshot-to-code, workspace scan), and per-chat `Plan` / `Deep` toggles.
+- **Rich Output & Chat Management**: Streamed Markdown, syntax-highlighted code blocks with copy and execution support, smart auto-scroll, and long-press chat deletion.
 
 ---
 
-## 🛠️ Technical Stack
+## Technical Stack
 
 | Layer | Technologies |
 | :--- | :--- |
 | **Frontend** | Flutter, Provider, Google Fonts, Flutter Animate |
-| **Backend** | Python 3.12, FastAPI, Motor (Async MongoDB) |
-| **Networking** | Ngrok Secure Tunneling, WebSockets, SSE |
-| **AI Providers** | Google Gemini, Groq, OpenRouter, Hugging Face |
-| **Security** | Native Bcrypt, Anti-Billing Filters, JWT Auth |
+| **Backend** | Python 3.12, FastAPI, Motor (Async MongoDB), Uvicorn |
+| **Agent Routing** | Hybrid Agent Router, Local Agent Runtime, Multi-Agent Failover |
+| **Database & Memory** | MongoDB, Vector Indexing, Optional Redis Cache |
+| **Networking** | Server-Sent Events (SSE), WebSockets, Ngrok Secure Tunneling |
+| **Security & Evals** | Bcrypt Password Hashing, JWT Auth, Rate Limiting, Security Gateway, Offline Agent Evals |
 
 ---
 
-## 🚀 Quick Start
+## Quick Start
 
 ### 1. Prerequisites
-- Flutter SDK (Latest)
+- Flutter SDK (Stable)
 - Python 3.12+
-- MongoDB (Running locally)
+- MongoDB (local instance or Docker)
+- Optional: Docker & Docker Compose, Ngrok CLI
 
-### 2. Backend Setup
+### 2. Environment Setup
+Copy `.env.example` to `backend/.env` and configure your database URL, auth secret, local agent endpoint, and agent credentials:
+```bash
+cp .env.example backend/.env
+```
+
+### 3. Run with Docker Compose
+```bash
+docker compose up --build
+```
+The backend will listen on `http://localhost:8000` and connect automatically to the bundled MongoDB container.
+
+### 4. Run Locally (Without Docker)
+**Backend:**
 ```bash
 cd backend
 pip install -r requirements.txt
 python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-### 3. Tunnel Activation
+**Optional Ngrok Tunnel (for mobile/remote testing):**
 ```bash
-# In a separate terminal
-python backend/start_tunnel.py
+ngrok http 8000
 ```
 
-### 4. Frontend Launch
+**Frontend (Flutter):**
 ```bash
-flutter run
+flutter pub get
+flutter run --dart-define=BASE_URL=http://localhost:8000
+```
+*(For physical Android devices via ngrok, pass your forwarding URL in `--dart-define=BASE_URL=...`.)*
+
+---
+
+## Verification
+
+**Backend tests:**
+```bash
+cd backend
+python -m pytest tests/ -q
+```
+
+**Flutter analysis & tests:**
+```bash
+flutter analyze --no-pub
+flutter test --no-pub
 ```
 
 ---
 
-## 🔐 Security & Safety
-- **Anti-Billing Lock**: The system is hard-coded to reject any non-free model IDs, preventing accidental charges.
-- **Secure Tunneling**: Automated Ngrok orchestration with interstitial bypass headers.
-- **Data Isolation**: High-performance data pathing to prevent file-watcher loops.
-
----
-
-*Developed with passion by the Code Genie AI Team.*
+## Security
+- Never commit `backend/.env`, local `.db`/`.sqlite` files, or secret credentials.
+- Prompt injection scanning, request rate limiting, and token-aware agent budgets protect every route.

@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 /// API configuration for connecting to the FastAPI backend.
 class ApiConfig {
   // Toggle this to true ONLY for local dev debugging
@@ -9,9 +11,16 @@ class ApiConfig {
   static String get baseUrl {
     const envUrl = String.fromEnvironment('BASE_URL');
     if (envUrl.isNotEmpty) return envUrl;
-    
-    // Default to production Railway URL if not provided via environment
-    return useNgrok ? localUrl : 'https://code-genie.up.railway.app';
+    if (useNgrok) return localUrl;
+
+    // In debug mode, route to the local FastAPI backend so `flutter run` works out of the box
+    if (kDebugMode) {
+      return kIsWeb || defaultTargetPlatform != TargetPlatform.android
+          ? 'http://localhost:8000'
+          : 'http://10.0.2.2:8000';
+    }
+
+    return railwayUrl;
   }
 
   static String get wsBaseUrl {
@@ -42,7 +51,7 @@ class ApiConfig {
   static const String login = '/api/auth/login';
   static const String register = '/api/auth/register';
   static const String googleLogin = '/api/auth/google';
-  static const String forgotPassword = '/api/auth/forgot-password';
+  static const String logout = '/api/auth/logout';
 
   // WebSocket Endpoints
   static String wsNotifications(String userId) => '/ws/$userId';

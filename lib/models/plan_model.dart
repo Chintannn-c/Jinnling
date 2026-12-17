@@ -104,12 +104,16 @@ class PlanModel extends HiveObject {
   @HiveField(4)
   bool isApproved;
 
+  @HiveField(5)
+  final String? chatId;
+
   PlanModel({
     required this.id,
     required this.goal,
     required this.steps,
     required this.createdAt,
     this.isApproved = false,
+    this.chatId,
   });
 
   factory PlanModel.fromJson(Map<String, dynamic> json) {
@@ -119,6 +123,7 @@ class PlanModel extends HiveObject {
       steps: (json['steps'] as List?)?.map((s) => PlanStep.fromJson(s as Map<String, dynamic>)).toList() ?? [],
       createdAt: json['created_at'] != null ? DateTime.parse(json['created_at']) : DateTime.now(),
       isApproved: json['is_approved'] ?? false,
+      chatId: json['chat_id'] as String?,
     );
   }
 
@@ -129,6 +134,7 @@ class PlanModel extends HiveObject {
       'steps': steps.map((s) => s.toJson()).toList(),
       'created_at': createdAt.toIso8601String(),
       'is_approved': isApproved,
+      'chat_id': chatId,
     };
   }
 }

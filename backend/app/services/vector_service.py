@@ -1,5 +1,7 @@
 import logging
+import os
 from typing import List, Dict, Any
+from urllib.parse import urlparse
 from app.config import get_settings
 
 try:
@@ -11,9 +13,10 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+
 class VectorService:
-    """Semantic Memory & RAG Engine (ChromaDB)."""
-    
+    """Semantic Memory & RAG Engine (ChromaDB, local PersistentClient by default)."""
+
     def __init__(self):
         settings = get_settings()
         self.client = None
@@ -22,48 +25,75 @@ class VectorService:
             logger.warning("ChromaDB is not installed. Semantic memory is disabled.")
             return
 
-        self.client = chromadb.HttpClient(
-            host=getattr(settings, "CHROMA_HOST", "localhost"),
-            port=getattr(settings, "CHROMA_PORT", 8000),
-            settings=Settings(allow_reset=True, anonymized_telemetry=False)
-        )
-        self.collection = self.client.get_or_create_collection("code_genie_memory")
+        try:
+            if settings.CHROMADB_URL:
+                parsed = urlparse(settings.CHROMADB_URL)
+                self.client = chromadb.HttpClient(
+                    host=parsed.hostname or "localhost",
+                    port=parsed.port or 8001,
+                    settings=Settings(allow_reset=True, anonymized_telemetry=False),
+                )
+            else:
+                db_path = os.path.join(settings.ARTIFACTS_PATH, "chroma_db")
+                os.makedirs(db_path, exist_ok=True)
+                self.client = chromadb.PersistentClient(
+                    path=db_path,
+                    settings=Settings(allow_reset=True, anonymized_telemetry=False),
+                )
+            self.collection = self.client.get_or_create_collection("code_genie_memory")
+        except Exception as e:
+            logger.warning(f"ChromaDB vector memory initialization failed (disabled): {e}")
+            self.client = None
+            self.collection = None
 
     async def index_message(self, chat_id: str, message: Dict[str, Any]):
         """Index a chat message for semantic retrieval."""
         if self.collection is None:
             return
         content = message.get("content", "")
-        if not content: return
-        
-        self.collection.add(
-            documents=[content],
-            metadatas=[{"chat_id": chat_id, "role": message.get("role")}],
-            ids=[f"msg_{chat_id}_{message.get('id', 'temp')}"]
-        )
+        if not content:
+            return
 
-    async def query_context(self, query: str, n_results: int = 5) -> List[str]:
-        """Retrieve relevant context for a given prompt."""
+        try:
+            self.collection.upsert(
+                documents=[content],
+                metadatas=[{"chat_id": chat_id, "role": message.get("role", "unknown")}],
+                ids=[f"msg_{chat_id}_{message.get('id', 'temp')}"],
+            )
+        except Exception as e:
+            logger.warning(f"Vector index_message failed: {e}")
+
+    async def query_context(self, query: str, n_results: int = 5, chat_id: str | None = None) -> List[str]:
+        """Retrieve relevant context for a given prompt, optionally scoped to a chat_id."""
         if self.collection is None:
             return []
-        results = self.collection.query(
-            query_texts=[query],
-            n_results=n_results
-        )
-        return results['documents'][0] if results['documents'] else []
+        try:
+            kwargs: Dict[str, Any] = {"query_texts": [query], "n_results": n_results}
+            if chat_id:
+                kwargs["where"] = {"chat_id": chat_id}
+            results = self.collection.query(**kwargs)
+            docs = results.get("documents") or []
+            return docs[0] if docs else []
+        except Exception as e:
+            logger.warning(f"Vector query_context failed: {e}")
+            return []
 
     async def index_codebase(self, project_id: str, files: List[Dict[str, str]]):
         """Perform semantic indexing of an entire project codebase."""
-        if self.collection is None:
+        if self.collection is None or not files:
             return
-        documents = [f["content"] for f in files]
-        metadatas = [{"project_id": project_id, "path": f["path"]} for f in files]
-        ids = [f"{project_id}_{f['path']}" for f in files]
-        
-        self.collection.add(
-            documents=documents,
-            metadatas=metadatas,
-            ids=ids
-        )
+        try:
+            documents = [f["content"] for f in files]
+            metadatas = [{"project_id": project_id, "path": f["path"]} for f in files]
+            ids = [f"{project_id}_{f['path']}" for f in files]
+
+            self.collection.upsert(
+                documents=documents,
+                metadatas=metadatas,
+                ids=ids,
+            )
+        except Exception as e:
+            logger.warning(f"Vector index_codebase failed: {e}")
+
 
 vector_service = VectorService()

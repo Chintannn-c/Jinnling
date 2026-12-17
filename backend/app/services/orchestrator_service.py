@@ -38,6 +38,7 @@ from .audit_logger import audit_logger
 from .agent_tools_service import agent_tools
 from .indexer_service import indexer
 from .redis_service import redis_service
+from .tracing_service import trace_span
 from ..prompts.templates import SYSTEM_INSTRUCTION
 
 logger = logging.getLogger(__name__)
@@ -51,26 +52,6 @@ class AIOrchestrator:
     """
 
     def __init__(self):
-        # Legacy free_pool preserved for backward compatibility
-        self.free_pool = [
-            "google/gemini-2.0-flash-exp:free",
-            "google/gemini-flash-1.5:free",
-            "google/gemini-pro-1.5:free",
-            "meta-llama/llama-3.3-70b-instruct:free",
-            "qwen/qwen-2.5-coder-32b-instruct:free",
-            "openai/gpt-oss-120b:free",
-            "deepseek/deepseek-chat:free",
-            "microsoft/phi-3-medium-128k-instruct:free",
-            "qwen/qwen-2.5-coder-7b-instruct:free",
-            "nousresearch/hermes-3-llama-3.1-405b:free",
-            "mistralai/mistral-large-latest:free",
-            "mistralai/mistral-7b-instruct:free",
-            "gryphe/mythomax-l2-13b:free",
-            "undi95/toppy-m-7b:free",
-            "openchat/openchat-7b:free",
-            "microsoft/phi-4-instruct:free",
-        ]
-
         # Orchestration metrics
         self._total_orchestrations = 0
         self._total_agent_calls = 0
@@ -103,7 +84,8 @@ class AIOrchestrator:
         # ── Step 0: Semantic Cache Check ──
         from app.services.socket_manager import manager as socket_manager
         await socket_manager.broadcast_to_user(user_id, {"type": "orchestration_state", "message": "Analyzing prompt intent..."})
-        cached_res = await redis_service.get(f"cache:{prompt}")
+        cache_key = f"cache:{user_id}:{prompt}"
+        cached_res = await redis_service.get(cache_key)
         if cached_res:
             await audit_logger.log("OBSERVE", "orchestrator", "cache_hit", 
                                    {"prompt_preview": prompt[:30]}, user_id=user_id, workflow_id=workflow_id)
@@ -140,7 +122,7 @@ class AIOrchestrator:
 
         # ── Step 3: RAG Context Retrieval ──
         await socket_manager.broadcast_to_user(user_id, {"type": "orchestration_state", "message": "Searching vector memory for context..."})
-        context_snippets = await indexer.search_context(clean_prompt)
+        context_snippets = await indexer.search_context(clean_prompt, user_id=user_id)
         context_str = "\n".join(
             [f"--- FILE: {c['path']} ---\n{c['content']}" for c in context_snippets]
         ) if context_snippets else ""
@@ -164,7 +146,7 @@ class AIOrchestrator:
         try:
             results = await asyncio.wait_for(
                 asyncio.gather(*agent_tasks, return_exceptions=True),
-                timeout=25.0,
+                timeout=7.0,
             )
             for result in results:
                 if isinstance(result, dict) and "error" not in result:
@@ -192,9 +174,6 @@ class AIOrchestrator:
             strategy = "emergency_gemini_fallback"
             agents_contributed = ["gemini-direct"]
 
-        # ── Step 6: Adapt to user level ──
-        final_answer = self._adapt_to_level(final_answer, user_level)
-
         total_latency = round(time.time() - start_time, 2)
 
         await audit_logger.log("COMPLETE", "orchestrator", "workflow_finished",
@@ -214,13 +193,87 @@ class AIOrchestrator:
         }
 
         # Store in cache (expire in 6 hours)
-        await redis_service.set(f"cache:{prompt}", final_response, expire_seconds=21600)
+        await redis_service.set(cache_key, final_response, expire_seconds=21600)
 
         return final_response
 
     # Backward compatibility alias
-    async def get_parallel_response(self, prompt: str, history=None, user_level="intermediate"):
-        return await self.get_collaborative_response(prompt, history, user_level=user_level)
+    async def get_parallel_response(
+        self,
+        prompt: str,
+        history=None,
+        user_id: str = "anonymous",
+        user_level: str = "intermediate",
+    ):
+        return await self.get_collaborative_response(
+            prompt, history, user_id=user_id, user_level=user_level
+        )
+
+    async def stream_collaborative_response(
+        self,
+        prompt: str,
+        history: List[Dict] = None,
+        user_id: str = "anonymous",
+        meta_out: Optional[Dict[str, Any]] = None,
+    ):
+        """Stream-oriented collaborative pipeline keeping Deep-mode TTFT under 10s."""
+        history = history or []
+        workflow_id = f"wf_{int(time.time())}_{self._total_orchestrations}"
+        self._total_orchestrations += 1
+
+        security_result = await security_gateway.scan_prompt(prompt, user_id)
+        if security_result["verdict"] == "BLOCKED":
+            yield "⚠️ Your request was blocked by the Security Gateway due to potentially unsafe content."
+            return
+
+        clean_prompt = security_result["cleaned_prompt"]
+        analysis = await task_analyzer.analyze(clean_prompt)
+        selected_agents = analysis["selected_agents"]
+        context_snippets = await indexer.search_context(clean_prompt, user_id=user_id)
+        context_str = "\n".join(
+            [f"--- FILE: {c['path']} ---\n{c['content']}" for c in context_snippets]
+        ) if context_snippets else ""
+
+        agent_tasks = []
+        for agent_role_name in selected_agents:
+            if agent_role_name == AgentRole.SYNTHESIZER.value:
+                continue
+            try:
+                agent_tasks.append(
+                    self._execute_agent(AgentRole(agent_role_name), clean_prompt, history, context_str, workflow_id)
+                )
+            except ValueError:
+                continue
+
+        agent_outputs = []
+        try:
+            results = await asyncio.wait_for(
+                asyncio.gather(*agent_tasks, return_exceptions=True),
+                timeout=6.0,
+            )
+            for result in results:
+                if isinstance(result, dict) and "error" not in result:
+                    agent_outputs.append(result)
+        except asyncio.TimeoutError:
+            logger.warning("Parallel agent stream step timed out after 6s; streaming fallback.")
+
+        if agent_outputs:
+            if meta_out is not None:
+                meta_out["agents"] = [o.get("agent_name", "agent") for o in agent_outputs]
+            async for chunk in synthesis_engine.stream_synthesize(
+                clean_prompt, agent_outputs, workflow_id, meta_out=meta_out
+            ):
+                yield chunk
+        else:
+            contents = [
+                {
+                    "role": "model" if msg.get("role") in ("ai", "assistant") else "user",
+                    "parts": [{"text": msg.get("content", "")}],
+                }
+                for msg in history
+            ] + [{"role": "user", "parts": [{"text": clean_prompt}]}]
+            async for chunk in gemini_mod.stream_generate(contents, meta_out=meta_out):
+                yield chunk
 
     # ============================================================
     # AGENT EXECUTION
@@ -247,54 +300,67 @@ class AIOrchestrator:
         model_name = config["preferred_model_name"]
         system_prompt = config["system_prompt"]
 
-        self._total_agent_calls += 1
-        start = time.time()
+        with trace_span(
+            f"orchestrator.agent.{agent_name}",
+            {
+                "openinference.span.kind": "AGENT",
+                "llm.provider": model_provider,
+                "llm.model_name": model_name,
+                "code_genie.workflow_id": workflow_id,
+            },
+        ) as agent_span:
+            self._total_agent_calls += 1
+            start = time.time()
 
-        await audit_logger.log("ACT", agent_name, f"executing_with_{model_provider}",
-                               {"model": model_name}, workflow_id=workflow_id)
+            await audit_logger.log("ACT", agent_name, f"executing_with_{model_provider}",
+                                   {"model": model_name}, workflow_id=workflow_id)
 
-        # Build the agent's enhanced prompt
-        enhanced_prompt = f"{system_prompt}\n\n"
-        if context:
-            enhanced_prompt += f"WORKSPACE CONTEXT:\n{context}\n\n"
-        enhanced_prompt += f"USER REQUEST:\n{prompt}"
+            # Build the agent's enhanced prompt
+            enhanced_prompt = f"{system_prompt}\n\n"
+            if context:
+                enhanced_prompt += f"WORKSPACE CONTEXT:\n{context}\n\n"
+            enhanced_prompt += f"USER REQUEST:\n{prompt}"
 
-        try:
-            content = await asyncio.wait_for(
-                self._call_provider(model_provider, enhanced_prompt, history, model_name),
-                timeout=15.0,
-            )
+            try:
+                content = await asyncio.wait_for(
+                    self._call_provider(model_provider, enhanced_prompt, history, model_name),
+                    timeout=15.0,
+                )
 
-            latency = round(time.time() - start, 2)
+                latency = round(time.time() - start, 2)
+                agent_span.set_attribute("llm.latency_s", latency)
+                agent_span.set_attribute("llm.output_chars", len(content))
 
-            await audit_logger.log("OBSERVE", agent_name, "execution_success",
-                                   {"latency": latency, "content_length": len(content)},
-                                   workflow_id=workflow_id)
+                await audit_logger.log("OBSERVE", agent_name, "execution_success",
+                                       {"latency": latency, "content_length": len(content)},
+                                       workflow_id=workflow_id)
 
-            return {
-                "agent_name": agent_name,
-                "role": role.value,
-                "content": content,
-                "model": model_name,
-                "latency": latency,
-            }
+                return {
+                    "agent_name": agent_name,
+                    "role": role.value,
+                    "content": content,
+                    "model": model_name,
+                    "latency": latency,
+                }
 
-        except asyncio.TimeoutError:
-            logger.warning(f"🕒 Agent {agent_name} timed out (15s)")
-            await audit_logger.log("ERROR", agent_name, "timeout",
-                                   workflow_id=workflow_id)
-            return {"agent_name": agent_name, "error": "Timeout"}
+            except asyncio.TimeoutError:
+                agent_span.set_attribute("error.type", "timeout")
+                logger.warning(f"🕒 Agent {agent_name} timed out (15s)")
+                await audit_logger.log("ERROR", agent_name, "timeout",
+                                       workflow_id=workflow_id)
+                return {"agent_name": agent_name, "error": "Timeout"}
 
-        except Exception as e:
-            logger.error(f"❌ Agent {agent_name} failed: {e}")
-            await audit_logger.log("ERROR", agent_name, f"failed: {e}",
-                                   workflow_id=workflow_id)
-            return {"agent_name": agent_name, "error": str(e)}
+            except Exception as e:
+                agent_span.record_exception(e)
+                logger.error(f"❌ Agent {agent_name} failed: {e}")
+                await audit_logger.log("ERROR", agent_name, f"failed: {e}",
+                                       workflow_id=workflow_id)
+                return {"agent_name": agent_name, "error": str(e)}
 
     async def _call_provider(
         self, provider: str, prompt: str, history: List[Dict], model_name: str
     ) -> str:
-        """Routes to the correct LLM provider."""
+        """Routes to the correct LLM provider and raises on provider error strings."""
         if provider == "gemini":
             contents = []
             for msg in history:
@@ -303,26 +369,30 @@ class AIOrchestrator:
                     role = "model"
                 contents.append({"role": role, "parts": [{"text": msg["content"]}]})
             contents.append({"role": "user", "parts": [{"text": prompt}]})
-            return await gemini_mod.generate(contents, model=model_name)
+            result = await gemini_mod.generate(contents, model=model_name)
 
         elif provider == "groq":
             messages = history + [{"role": "user", "content": prompt}]
-            return await groq_mod.generate(messages, model=model_name)
+            result = await groq_mod.generate(messages, model=model_name)
 
         elif provider == "openrouter":
             messages = history + [{"role": "user", "content": prompt}]
-            return await openrouter_mod.generate(messages, model=model_name)
+            result = await openrouter_mod.generate(messages, model=model_name)
 
         elif provider == "github":
             messages = history + [{"role": "user", "content": prompt}]
-            return await github_mod.generate(messages, model=model_name)
+            result = await github_mod.generate(messages, model=model_name)
 
         elif provider == "mistral":
             messages = history + [{"role": "user", "content": prompt}]
-            return await mistral_mod.generate(messages, model=model_name)
+            result = await mistral_mod.generate(messages, model=model_name)
 
         else:
             raise ValueError(f"Unknown provider: {provider}")
+
+        if not result or not result.strip() or result.lstrip().startswith(("[Error:", "Error:")):
+            raise RuntimeError(result or f"Empty response from {provider}")
+        return result
 
     async def _emergency_fallback(self, prompt: str, history: List[Dict]) -> str:
         """Last-resort direct call to Gemini."""
@@ -331,9 +401,12 @@ class AIOrchestrator:
             for msg in history:
                 contents.append({"role": msg["role"], "parts": [{"text": msg["content"]}]})
             contents.append({"role": "user", "parts": [{"text": prompt}]})
-            return await gemini_mod.generate(contents)
+            answer = await gemini_mod.generate(contents)
+            if answer and answer.strip():
+                return answer
         except Exception as e:
-            return f"Code Genie failed to respond. (Error: {e})"
+            logger.error(f"Orchestrator emergency fallback failed: {e}")
+        return "AI can't generate answer, please try later"
 
     # ============================================================
     # PLAN GENERATION (Preserved from v1)
@@ -536,48 +609,20 @@ class AIOrchestrator:
             "plan_id": plan_id,
         })
 
-    # ============================================================
-    # CONSENSUS (Enhanced from v1)
-    # ============================================================
-
-    async def ensemble_consensus(self, prompt: str, min_agree: int = 2) -> Optional[dict]:
-        """Consensus mechanism using top free models."""
-        models = self.free_pool[:3]
-        tasks = [self._call_provider("openrouter", prompt, [], mid) for mid in models]
-
-        try:
-            responses = await asyncio.wait_for(
-                asyncio.gather(*tasks, return_exceptions=True), timeout=15.0
-            )
-        except asyncio.TimeoutError:
-            return None
-
-        results = []
-        for i, resp in enumerate(responses):
-            if isinstance(resp, str) and resp:
-                results.append({"model": models[i], "content": resp})
-
-        if not results:
-            return None
-
-        results.sort(key=lambda x: len(x["content"]), reverse=True)
-        best = results[0]
-        best["consensus"] = len(results) >= min_agree
-        best["ensemble_models"] = [r["model"] for r in results]
-        best["model_used"] = f"Ensemble ({len(results)} models)"
-        return best
-
-    # ============================================================
-    # UTILITIES
-    # ============================================================
-
-    def _adapt_to_level(self, text: str, level: str) -> str:
-        if level == "beginner":
-            return f"**[Beginner-Friendly Explanation]**\n\n{text}"
-        return text
-
     def get_orchestration_stats(self) -> Dict[str, Any]:
-        """Returns live orchestration metrics for the dashboard."""
+        """Returns live orchestration metrics and real configured provider status."""
+        from ..config import get_settings
+        s = get_settings()
+
+        def _entry(name: str, configured: bool, limit: str, tier: str) -> Dict[str, Any]:
+            return {
+                "name": name,
+                "limit": limit,
+                "status": "Active" if configured else "Unconfigured",
+                "color": "0xFF22C55E" if configured else "0xFF9A9A9A",
+                "tier": tier,
+            }
+
         return {
             "total_orchestrations": self._total_orchestrations,
             "total_agent_calls": self._total_agent_calls,
@@ -585,42 +630,31 @@ class AIOrchestrator:
             "audit_stats": audit_logger.get_stats(),
             "synthesis_count": synthesis_engine.synthesis_count,
             "model_limits": [
-                {
-                    "name": "Google Gemini 2.0 Flash",
-                    "limit": "15 RPM | 1M TPM",
-                    "status": "Optimal",
-                    "color": "0xFF22C55E",
-                    "tier": "Default pool / custom key rotation fallback"
-                },
-                {
-                    "name": "Llama 3.3 70B (Groq)",
-                    "limit": "30 RPM | 14,400 RPD",
-                    "status": "Optimal",
-                    "color": "0xFF22C55E",
-                    "tier": "High-speed local key failover fallback"
-                },
-                {
-                    "name": "Qwen 2.5 Coder 32B (OpenRouter)",
-                    "limit": "20 RPM | Free Pool",
-                    "status": "Optimal",
-                    "color": "0xFF22C55E",
-                    "tier": "Alternative general backup tier"
-                },
-                {
-                    "name": "Mistral Large (Mistral)",
-                    "limit": "5 RPM | Trial Tier",
-                    "status": "Optimal",
-                    "color": "0xFF22C55E",
-                    "tier": "Cognitive reasoning specialist"
-                },
-                {
-                    "name": "GitHub Copilot Models",
-                    "limit": "Unlimited (API key)",
-                    "status": "Optimal",
-                    "color": "0xFF22C55E",
-                    "tier": "Custom user credential fallback tier"
-                }
-            ]
+                _entry(
+                    f"Google Gemini ({s.GEMINI_MODEL})",
+                    bool(s.gemini_keys),
+                    f"{len(s.gemini_keys)} key(s) configured",
+                    "Primary & synthesis engine",
+                ),
+                _entry(
+                    "Groq (qwen/qwen3.8-27b)",
+                    bool(s.GROQ_API_KEY),
+                    "Fast OpenAI-compat SSE",
+                    "Parallel specialist & failover",
+                ),
+                _entry(
+                    "Mistral AI",
+                    bool(s.MISTRAL_API_KEY),
+                    "Key set" if s.MISTRAL_API_KEY else "No key",
+                    "Optional specialist",
+                ),
+                _entry(
+                    "OpenRouter",
+                    bool(s.OPENROUTER_API_KEY),
+                    "Key set" if s.OPENROUTER_API_KEY else "No key",
+                    "Optional backup",
+                ),
+            ],
         }
 
 

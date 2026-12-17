@@ -274,6 +274,18 @@ class NotificationProvider extends ChangeNotifier {
     super.dispose();
   }
 
+  Future<void> clearSessionData() async {
+    _userId = null;
+    _token = null;
+    _rawSub?.cancel();
+    _rawSub = null;
+    _notifications.clear();
+    if (Hive.isBoxOpen(NotificationService.boxName)) {
+      await Hive.box<NotificationModel>(NotificationService.boxName).clear();
+    }
+    notifyListeners();
+  }
+
   Future<void> _loadFromHive() async {
     try {
       final box = Hive.box<NotificationModel>(NotificationService.boxName);

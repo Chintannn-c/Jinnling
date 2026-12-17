@@ -6,6 +6,8 @@ import 'package:http/http.dart' as http;
 import '../models/plan_model.dart';
 import '../services/notification_service.dart';
 import '../config/api_config.dart';
+import '../services/api_service.dart';
+import '../services/stream_service.dart';
 
 class PlanningProvider extends ChangeNotifier {
   static const String boxName = 'plans_box';
@@ -20,9 +22,10 @@ class PlanningProvider extends ChangeNotifier {
   List<PlanModel> get history => _history;
   bool get isLoading => _isLoading;
   bool get hasActivePlan => _currentPlan != null;
+  late final Future<void> ready;
 
   PlanningProvider() {
-    _init();
+    ready = _init();
   }
 
   Future<void> _init() async {
@@ -54,16 +57,15 @@ class PlanningProvider extends ChangeNotifier {
       }
     });
 
-    // Recovery of active state on startup or refresh
+    // Only recover a genuinely in-progress approved plan; never resurrect
+    // completed, dismissed, or stale plans across app restarts.
     if (_history.isNotEmpty) {
       final latest = _history.first;
-      final hasUnfinished = latest.steps.any((s) => s.status == PlanStepStatus.pending || s.status == PlanStepStatus.running);
-      if (latest.isApproved && hasUnfinished) {
+      final hasRunning =
+          latest.steps.any((s) => s.status == PlanStepStatus.running);
+      if (latest.isApproved && hasRunning) {
         _currentPlan = latest;
-        // Start polling fallback in case WebSockets dropped
         _startPollingFallback(_currentPlan!.id, null);
-      } else {
-        _currentPlan = latest;
       }
     }
 
@@ -87,6 +89,17 @@ class PlanningProvider extends ChangeNotifier {
     }
   }
 
+  Future<void> clearSessionData() async {
+    _currentPlan = null;
+    _history = [];
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    if (Hive.isBoxOpen(boxName)) {
+      await Hive.box<PlanModel>(boxName).clear();
+    }
+    notifyListeners();
+  }
+
   Future<void> _loadHistory() async {
     try {
       final box = Hive.box<PlanModel>(boxName);
@@ -103,36 +116,46 @@ class PlanningProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> generatePlan(String prompt, String userId, String? token, {String? chatId}) async {
+  Future<void> generatePlan(
+    String prompt,
+    String userId,
+    String? token, {
+    String? chatId,
+  }) async {
+    if (!AiStreamService.isEndpointConfigured(ApiConfig.baseUrl)) {
+      throw AiUnavailableException();
+    }
     _isLoading = true;
     notifyListeners();
 
     try {
       final url = Uri.parse('${ApiConfig.baseUrl}/api/plan');
-      final response = await http.post(
-        url,
-        headers: {
-          'Content-Type': 'application/json',
-          if (token != null) 'Authorization': 'Bearer $token',
-        },
-        body: jsonEncode({
-          'user_id': userId,
-          'prompt': prompt,
-          'chat_id': ?chatId,
-        }),
-      );
+      final response = await http
+          .post(
+            url,
+            headers: {
+              'Content-Type': 'application/json',
+              if (token != null) 'Authorization': 'Bearer $token',
+            },
+            body: jsonEncode({
+              'user_id': userId,
+              'prompt': prompt,
+              'chat_id': ?chatId,
+            }),
+          )
+          .timeout(AiStreamService.defaultInitialTimeout);
 
       if (response.statusCode == 200) {
-        final planData = jsonDecode(response.body);
-        final plan = PlanModel.fromJson(planData);
+        final rawData = jsonDecode(response.body) as Map<String, dynamic>;
+        rawData['chat_id'] ??= chatId;
+        final plan = PlanModel.fromJson(rawData);
         setCurrentPlan(plan);
-        // Instantly execute the mission/plan autonomously
         await approvePlan(userId, token);
       } else {
-        debugPrint('❌ Plan Generation Failed: ${response.statusCode} - ${response.body}');
+        throw AiUnavailableException();
       }
-    } catch (e) {
-      debugPrint('❌ Error generating plan: $e');
+    } catch (_) {
+      throw AiUnavailableException();
     } finally {
       _isLoading = false;
       notifyListeners();
@@ -264,7 +287,6 @@ class PlanningProvider extends ChangeNotifier {
 
   void reorderSteps(int oldIndex, int newIndex) {
     if (_currentPlan != null) {
-      if (newIndex > oldIndex) newIndex -= 1;
       final step = _currentPlan!.steps.removeAt(oldIndex);
       _currentPlan!.steps.insert(newIndex, step);
       
@@ -315,8 +337,17 @@ class PlanningProvider extends ChangeNotifier {
     }
   }
 
-  void clearActivePlan() {
+  Future<void> clearActivePlan() async {
+    final removedId = _currentPlan?.id;
+    _pollTimer?.cancel();
+    _pollTimer = null;
     _currentPlan = null;
+    if (removedId != null) {
+      _history.removeWhere((p) => p.id == removedId);
+      if (Hive.isBoxOpen(boxName)) {
+        await Hive.box<PlanModel>(boxName).delete(removedId);
+      }
+    }
     notifyListeners();
   }
 

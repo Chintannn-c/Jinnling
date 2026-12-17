@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../config/api_config.dart';
 import '../services/auth_service.dart';
 
 enum AuthStatus { uninitialized, authenticated, unauthenticated, authenticating }
@@ -27,6 +28,15 @@ class AuthProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  String formatError(Object e) {
+    final msg = e.toString();
+    if (msg.startsWith('Exception: ')) return msg.substring('Exception: '.length);
+    if (msg.contains('Failed to fetch') || msg.contains('SocketException') || msg.contains('TimeoutException')) {
+      return 'Unable to reach server (${ApiConfig.baseUrl}). Check your connection or backend URL.';
+    }
+    return msg;
+  }
+
   Future<bool> login(String email, String password) async {
     _status = AuthStatus.authenticating;
     _error = null;
@@ -38,7 +48,7 @@ class AuthProvider extends ChangeNotifier {
       notifyListeners();
       return true;
     } catch (e) {
-      _error = e.toString().replaceFirst('Exception: ', '');
+      _error = formatError(e);
       _status = AuthStatus.unauthenticated;
       notifyListeners();
       return false;
@@ -56,7 +66,7 @@ class AuthProvider extends ChangeNotifier {
       notifyListeners();
       return true;
     } catch (e) {
-      _error = e.toString().replaceFirst('Exception: ', '');
+      _error = formatError(e);
       _status = AuthStatus.unauthenticated;
       notifyListeners();
       return false;
@@ -74,24 +84,16 @@ class AuthProvider extends ChangeNotifier {
       notifyListeners();
       return true;
     } catch (e) {
-      _error = e.toString().replaceFirst('Exception: ', '');
+      _error = formatError(e);
       _status = AuthStatus.unauthenticated;
       notifyListeners();
       return false;
     }
   }
 
-  Future<bool> forgotPassword(String email) async {
-    _error = null;
+  void setValidationError(String message) {
+    _error = message;
     notifyListeners();
-    try {
-      await _authService.forgotPassword(email);
-      return true;
-    } catch (e) {
-      _error = e.toString().replaceFirst('Exception: ', '');
-      notifyListeners();
-      return false;
-    }
   }
 
   String? _sessionExpiredMessage;
@@ -110,6 +112,7 @@ class AuthProvider extends ChangeNotifier {
   Future<void> signOut() async {
     await _authService.signOut();
     _user = null;
+    _error = null;
     _status = AuthStatus.unauthenticated;
     notifyListeners();
   }

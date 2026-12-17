@@ -1,155 +1,176 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' show VoidCallback;
 import 'package:http/http.dart' as http;
 import '../config/api_config.dart';
 import '../models/stream_chunk.dart';
 
-/// SSE streaming service for real-time AI responses.
-class StreamService {
-  http.Client? _client;
-  String? _token;
+/// Abstract streaming interface so real SSE backends and mock/offline streams
+/// can be swapped without changing UI or provider logic.
+abstract class AiStreamService {
+  static const String fallbackMessage =
+      "AI can't generate answer, please try later";
+  static const Duration defaultInitialTimeout = Duration(seconds: 10);
 
-  void setToken(String? token) {
-    _token = token;
+  /// Validates whether an AI endpoint base URL and provider are configured.
+  static bool isEndpointConfigured(
+    String baseUrl, {
+    String? provider,
+    bool enabled = true,
+  }) {
+    if (!enabled) return false;
+    final trimmed = baseUrl.trim();
+    if (trimmed.isEmpty) return false;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) return false;
+    if (provider != null && provider.trim().isEmpty) return false;
+    return true;
   }
 
-  /// Common logic for handling SSE streams from any endpoint
-  Stream<StreamChunk> _postStream(String path, Map<String, dynamic> body) async* {
-    // Close existing client if any
-    cancel();
-    _client = http.Client();
-
-    try {
-      final request = http.Request('POST', Uri.parse('${ApiConfig.baseUrl}$path'));
-      final headers = {
-        'Content-Type': 'application/json',
-        'Accept': 'text/event-stream',
-        'Cache-Control': 'no-cache',
-        'Bypass-Tunnel-Reminder': 'true',
-        'ngrok-skip-browser-warning': 'true',
-      };
-      
-      if (_token != null) {
-        headers['Authorization'] = 'Bearer $_token';
-      }
-      
-      request.headers.addAll(headers);
-      request.body = jsonEncode(body);
-
-      final response = await _client!.send(request);
-
-      if (response.statusCode == 429) {
-        final retryAfterStr = response.headers['retry-after'] ?? response.headers['Retry-After'] ?? '60';
-        yield StreamChunk.error('RATE_LIMIT_EXCEEDED:$retryAfterStr');
-        return;
-      }
-
-      if (response.statusCode != 200) {
-        yield StreamChunk.error('Server error: ${response.statusCode}');
-        return;
-      }
-
-      String buffer = '';
-      // Use utf8.decoder.bind to handle multi-byte characters (emojis) correctly across chunks
-      final stream = response.stream.transform(utf8.decoder);
-
-      await for (final chunkStr in stream) {
-        buffer += chunkStr;
-
-        // Split buffer by lines and process
-        final lines = buffer.split(RegExp(r'\r?\n'));
-        
-        // Keep the last partial line in the buffer
-        buffer = lines.removeLast();
-
-        for (final line in lines) {
-          final trimmedLine = line.trim();
-          if (trimmedLine.startsWith('data:')) {
-            final data = trimmedLine.substring(5).trim();
-            if (data.isNotEmpty) {
-              if (data == '[DONE]') {
-                return;
-              }
-              final chunk = StreamChunk.fromSSEData(data);
-              if (chunk.error != null) {
-                yield StreamChunk.error(chunk.error!);
-                return;
-              }
-              yield chunk;
-              if (chunk.done) return;
-            }
-          }
-        }
-      }
-    } catch (e) {
-      // Don't yield error if it was manually cancelled
-      if (_client != null) {
-        yield StreamChunk.error('Connection error: $e');
-      }
-    } finally {
-      // Optional: keep client open for the duration of the stream then close
-      // but here we close on manual cancel or completion
+  /// Wraps any [source] AI stream with:
+  /// - Immediate [fallbackMessage] emission when [isConfigured] is false.
+  /// - Strict [initialTimeout] (default 10s) for Time-to-First-Token (TTFT).
+  /// - Optional [idleTimeout] after the first chunk arrives.
+  /// - Active cancellation via `sub.cancel()` and [onAbort] on expiry.
+  /// - [fallbackMessage] emission when a stream errors or completes empty.
+  static Stream<StreamChunk> guardStream(
+    Stream<StreamChunk> source, {
+    VoidCallback? onAbort,
+    Duration initialTimeout = defaultInitialTimeout,
+    Duration? idleTimeout,
+    bool isConfigured = true,
+  }) {
+    if (!isConfigured) {
+      return Stream<StreamChunk>.value(StreamChunk.error(fallbackMessage));
     }
-  }
 
-  Stream<StreamChunk> _getStream(String url) async* {
-    cancel();
-    _client = http.Client();
+    late final StreamController<StreamChunk> controller;
+    StreamSubscription<StreamChunk>? sub;
+    Timer? ttftTimer;
+    Timer? idleTimer;
+    var receivedContent = false;
+    var finished = false;
 
-    try {
-      final request = http.Request('GET', Uri.parse(url));
-      final headers = {
-        'Accept': 'text/event-stream',
-        'Cache-Control': 'no-cache',
-      };
-      
-      if (_token != null) {
-        headers['Authorization'] = 'Bearer $_token';
-      }
-      
-      request.headers.addAll(headers);
-      final response = await _client!.send(request);
-
-      if (response.statusCode == 429) {
-        final retryAfterStr = response.headers['retry-after'] ?? response.headers['Retry-After'] ?? '60';
-        yield StreamChunk.error('RATE_LIMIT_EXCEEDED:$retryAfterStr');
-        return;
-      }
-
-      if (response.statusCode != 200) {
-        yield StreamChunk.error('Server error: ${response.statusCode}');
-        return;
-      }
-
-      String buffer = '';
-      final stream = response.stream.transform(utf8.decoder);
-
-      await for (final chunkStr in stream) {
-        buffer += chunkStr;
-        final lines = buffer.split(RegExp(r'\r?\n'));
-        buffer = lines.removeLast();
-
-        for (final line in lines) {
-          final trimmedLine = line.trim();
-          if (trimmedLine.startsWith('data:')) {
-            final data = trimmedLine.substring(5).trim();
-            if (data.isNotEmpty) {
-              if (data == '[DONE]') return;
-              final chunk = StreamChunk.fromSSEData(data);
-              if (chunk.error != null) {
-                yield StreamChunk.error(chunk.error!);
-                return;
-              }
-              yield chunk;
-              if (chunk.done) return;
-            }
-          }
-        }
-      }
-    } catch (e) {
-      if (_client != null) yield StreamChunk.error('Connection error: $e');
+    void cancelTimers() {
+      ttftTimer?.cancel();
+      ttftTimer = null;
+      idleTimer?.cancel();
+      idleTimer = null;
     }
+
+    void closeCleanly() {
+      if (!controller.isClosed) {
+        controller.close();
+      }
+    }
+
+    void abortWithFallback() {
+      if (finished) return;
+      finished = true;
+      cancelTimers();
+      final activeSub = sub;
+      sub = null;
+      if (activeSub != null) {
+        unawaited(activeSub.cancel());
+      }
+      onAbort?.call();
+      if (!controller.isClosed) {
+        controller.add(StreamChunk.error(fallbackMessage));
+      }
+      closeCleanly();
+    }
+
+    void armIdleTimer() {
+      if (idleTimeout == null) return;
+      idleTimer?.cancel();
+      idleTimer = Timer(idleTimeout, abortWithFallback);
+    }
+
+    controller = StreamController<StreamChunk>(
+      onListen: () {
+        ttftTimer = Timer(initialTimeout, abortWithFallback);
+
+        sub = source.listen(
+          (chunk) {
+            if (finished) return;
+
+            if (chunk.error != null) {
+              finished = true;
+              cancelTimers();
+              controller.add(chunk);
+              closeCleanly();
+              return;
+            }
+
+            if (chunk.text.isNotEmpty) {
+              if (!receivedContent) {
+                receivedContent = true;
+                ttftTimer?.cancel();
+                ttftTimer = null;
+              }
+              armIdleTimer();
+              controller.add(chunk);
+              return;
+            }
+
+            if (chunk.done) {
+              finished = true;
+              cancelTimers();
+              if (!receivedContent) {
+                controller.add(StreamChunk.error(fallbackMessage));
+              } else {
+                controller.add(chunk);
+              }
+              closeCleanly();
+              return;
+            }
+
+            // Status-only event; reset optional idle watch if content started.
+            if (receivedContent) {
+              armIdleTimer();
+            }
+            controller.add(chunk);
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            if (finished) return;
+            finished = true;
+            cancelTimers();
+            onAbort?.call();
+            if (!controller.isClosed) {
+              controller.addError(error, stackTrace);
+            }
+            closeCleanly();
+          },
+          onDone: () {
+            if (finished) return;
+            finished = true;
+            cancelTimers();
+            if (!receivedContent && !controller.isClosed) {
+              controller.add(StreamChunk.error(fallbackMessage));
+            }
+            closeCleanly();
+          },
+        );
+      },
+      onCancel: () {
+        finished = true;
+        cancelTimers();
+        final activeSub = sub;
+        sub = null;
+        if (activeSub != null) {
+          unawaited(activeSub.cancel());
+        }
+        onAbort?.call();
+      },
+    );
+
+    return controller.stream;
   }
+
+  /// Whether this stream service has a valid configuration ready to dispatch requests.
+  bool get isConfigured => true;
+
+  void setToken(String? token);
 
   Stream<StreamChunk> streamResponse({
     required String userId,
@@ -166,30 +187,240 @@ class StreamService {
     double? temperature,
     int? maxTokens,
     Map<String, String>? customApiKeys,
-  }) {
-    return _postStream(ApiConfig.stream, {
-      'user_id': userId,
-      'chat_id': chatId,
-      'prompt': prompt,
-      'code': code,
-      'error': error,
-      'language': language,
-      'type': type,
-      'difficulty': difficulty,
-      'provider': provider,
-      'model_name': ?modelName,
-      if (fileIds != null && fileIds.isNotEmpty) 'file_ids': fileIds,
-      'temperature': ?temperature,
-      'max_tokens': ?maxTokens,
-      if (customApiKeys != null && customApiKeys.isNotEmpty) 'custom_api_keys': customApiKeys,
-    });
+    bool planMode = false,
+    bool deepMode = false,
+  });
+
+  Stream<StreamChunk> resumeStream({required String chatId});
+
+  Stream<StreamChunk> streamFileAnalysis({
+    required String userId,
+    required String fileId,
+    String type = 'summary',
+    String? chatId,
+    String difficulty = 'beginner',
+  });
+
+  Stream<StreamChunk> streamFileDebug({
+    required String userId,
+    required String fileId,
+    required String error,
+    String? chatId,
+    String difficulty = 'beginner',
+  });
+
+  void cancel();
+
+  void dispose();
+}
+
+/// SSE streaming service for real-time AI responses.
+class StreamService implements AiStreamService {
+  final String? _baseUrlOverride;
+  final http.Client Function() _clientFactory;
+  final Duration _initialTimeout;
+  final Duration? _idleTimeout;
+  final bool _enabled;
+
+  http.Client? _client;
+  String? _token;
+
+  StreamService({
+    String? baseUrl,
+    http.Client Function()? clientFactory,
+    Duration initialTimeout = AiStreamService.defaultInitialTimeout,
+    Duration? idleTimeout = const Duration(seconds: 30),
+    bool enabled = true,
+  }) : _baseUrlOverride = baseUrl,
+       _clientFactory = clientFactory ?? http.Client.new,
+       _initialTimeout = initialTimeout,
+       _idleTimeout = idleTimeout,
+       _enabled = enabled;
+
+  String get _baseUrl => _baseUrlOverride ?? ApiConfig.baseUrl;
+
+  @override
+  bool get isConfigured =>
+      AiStreamService.isEndpointConfigured(_baseUrl, enabled: _enabled);
+
+  @override
+  void setToken(String? token) {
+    _token = token;
   }
 
+  Stream<StreamChunk> _openStream({
+    required String path,
+    Map<String, dynamic>? body,
+    String? provider,
+  }) {
+    final configured = AiStreamService.isEndpointConfigured(
+      _baseUrl,
+      provider: provider,
+      enabled: _enabled,
+    );
+    if (!configured) {
+      return Stream<StreamChunk>.value(
+        StreamChunk.error(AiStreamService.fallbackMessage),
+      );
+    }
+
+    return AiStreamService.guardStream(
+      _rawSseStream(path: path, body: body),
+      onAbort: cancel,
+      initialTimeout: _initialTimeout,
+      idleTimeout: _idleTimeout,
+    );
+  }
+
+  Stream<StreamChunk> _rawSseStream({
+    required String path,
+    Map<String, dynamic>? body,
+  }) async* {
+    cancel();
+    final client = _clientFactory();
+    _client = client;
+
+    try {
+      final uri = path.startsWith('http://') || path.startsWith('https://')
+          ? Uri.parse(path)
+          : Uri.parse('$_baseUrl$path');
+      final method = body != null ? 'POST' : 'GET';
+      final request = http.Request(method, uri);
+      final headers = <String, String>{
+        'Accept': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        if (body != null) ...{
+          'Content-Type': 'application/json',
+          'Bypass-Tunnel-Reminder': 'true',
+          'ngrok-skip-browser-warning': 'true',
+        },
+        if (_token != null) 'Authorization': 'Bearer $_token',
+      };
+      request.headers.addAll(headers);
+      if (body != null) {
+        request.body = jsonEncode(body);
+      }
+
+      final response = await client.send(request);
+
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        yield StreamChunk.error('Server error: ${response.statusCode}');
+        return;
+      }
+
+      if (response.statusCode != 200) {
+        yield StreamChunk.error(AiStreamService.fallbackMessage);
+        return;
+      }
+
+      var buffer = '';
+      var hasEmittedToken = false;
+      final stream = response.stream.transform(utf8.decoder);
+
+      await for (final chunkStr in stream) {
+        buffer += chunkStr;
+        final lines = buffer.split(RegExp(r'\r?\n'));
+        buffer = lines.removeLast();
+
+        for (final line in lines) {
+          final trimmedLine = line.trim();
+          if (!trimmedLine.startsWith('data:')) continue;
+          final data = trimmedLine.substring(5).trim();
+          if (data.isEmpty) continue;
+          if (data == '[DONE]') {
+            if (!hasEmittedToken) {
+              yield StreamChunk.error(AiStreamService.fallbackMessage);
+            }
+            return;
+          }
+
+          final chunk = StreamChunk.fromSSEData(data);
+          if (chunk.error != null) {
+            final err = chunk.error!;
+            if (err.contains('401') || err.contains('403')) {
+              yield StreamChunk.error(err);
+            } else {
+              yield StreamChunk.error(AiStreamService.fallbackMessage);
+            }
+            return;
+          }
+          if (chunk.text.isNotEmpty) {
+            hasEmittedToken = true;
+          }
+          yield chunk;
+          if (chunk.done) return;
+        }
+      }
+
+      if (!hasEmittedToken && _client != null) {
+        yield StreamChunk.error(AiStreamService.fallbackMessage);
+      }
+    } catch (_) {
+      // Only emit fallback if not already torn down via cancel().
+      if (_client == client) {
+        yield StreamChunk.error(AiStreamService.fallbackMessage);
+      }
+    } finally {
+      if (_client == client) {
+        _client = null;
+      }
+      client.close();
+    }
+  }
+
+  @override
+  Stream<StreamChunk> streamResponse({
+    required String userId,
+    required String type,
+    required String language,
+    String prompt = '',
+    String code = '',
+    String error = '',
+    String? chatId,
+    String difficulty = 'beginner',
+    String provider = 'gemini',
+    String? modelName,
+    List<String>? fileIds,
+    double? temperature,
+    int? maxTokens,
+    Map<String, String>? customApiKeys,
+    bool planMode = false,
+    bool deepMode = false,
+  }) {
+    return _openStream(
+      path: ApiConfig.stream,
+      provider: provider,
+      body: {
+        'user_id': userId,
+        'chat_id': chatId,
+        'prompt': prompt,
+        'code': code,
+        'error': error,
+        'language': language,
+        'type': type,
+        'difficulty': difficulty,
+        'provider': provider,
+        'plan_mode': planMode,
+        'deep_mode': deepMode,
+        'model_name': ?modelName,
+        if (fileIds != null && fileIds.isNotEmpty) 'file_ids': fileIds,
+        'temperature': ?temperature,
+        'max_tokens': ?maxTokens,
+        if (customApiKeys != null && customApiKeys.isNotEmpty)
+          'custom_api_keys': customApiKeys,
+      },
+    );
+  }
+
+  @override
   Stream<StreamChunk> resumeStream({required String chatId}) {
-    return _getStream('${ApiConfig.baseUrl}/api/chat/resume-stream?chat_id=$chatId');
+    return _openStream(
+      path: '/api/chat/resume-stream?chat_id=$chatId',
+    );
   }
 
   /// Stream file analysis
+  @override
   Stream<StreamChunk> streamFileAnalysis({
     required String userId,
     required String fileId,
@@ -197,16 +428,20 @@ class StreamService {
     String? chatId,
     String difficulty = 'beginner',
   }) {
-    return _postStream(ApiConfig.streamAnalyzeFile, {
-      'user_id': userId,
-      'file_id': fileId,
-      'analysis_type': type,
-      'chat_id': chatId,
-      'difficulty': difficulty,
-    });
+    return _openStream(
+      path: ApiConfig.streamAnalyzeFile,
+      body: {
+        'user_id': userId,
+        'file_id': fileId,
+        'analysis_type': type,
+        'chat_id': chatId,
+        'difficulty': difficulty,
+      },
+    );
   }
 
   /// Stream file debugging
+  @override
   Stream<StreamChunk> streamFileDebug({
     required String userId,
     required String fileId,
@@ -214,21 +449,27 @@ class StreamService {
     String? chatId,
     String difficulty = 'beginner',
   }) {
-    return _postStream(ApiConfig.streamDebugFile, {
-      'user_id': userId,
-      'file_id': fileId,
-      'error': error,
-      'chat_id': chatId,
-      'difficulty': difficulty,
-    });
+    return _openStream(
+      path: ApiConfig.streamDebugFile,
+      body: {
+        'user_id': userId,
+        'file_id': fileId,
+        'error': error,
+        'chat_id': chatId,
+        'difficulty': difficulty,
+      },
+    );
   }
 
-  /// Cancel the current stream
+  /// Cancel the current stream and abort any active HTTP client.
+  @override
   void cancel() {
-    _client?.close();
+    final active = _client;
     _client = null;
+    active?.close();
   }
 
+  @override
   void dispose() {
     cancel();
   }

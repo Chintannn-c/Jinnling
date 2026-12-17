@@ -95,22 +95,38 @@ async def upload_files(
                         )
                     await out_file.write(content)
             
-            # Security: ZIP Validation
+            # Security: ZIP Validation (entry count + real streamed uncompressed byte limit)
             if ext == '.zip':
                 import zipfile
+                MAX_UNCOMPRESSED_ZIP_BYTES = 100 * 1024 * 1024  # 100MB
                 try:
                     with zipfile.ZipFile(path, 'r') as zip_ref:
-                        if len(zip_ref.namelist()) > 100:
-                            if os.path.exists(path):
-                                os.remove(path)
+                        infos = zip_ref.infolist()
+                        if len(infos) > 100:
                             raise HTTPException(
                                 status_code=400,
                                 detail="Security: ZIP contains too many files (Limit: 100 files)."
                             )
+                        total_uncompressed = 0
+                        for info in infos:
+                            if info.is_dir():
+                                continue
+                            with zip_ref.open(info, 'r') as zf_entry:
+                                while chunk := zf_entry.read(65536):
+                                    total_uncompressed += len(chunk)
+                                    if total_uncompressed > MAX_UNCOMPRESSED_ZIP_BYTES:
+                                        raise HTTPException(
+                                            status_code=400,
+                                            detail="Security: ZIP uncompressed size exceeds 100MB limit."
+                                        )
                 except zipfile.BadZipFile:
                     if os.path.exists(path):
                         os.remove(path)
                     raise HTTPException(status_code=400, detail="Invalid ZIP archive.")
+                except HTTPException:
+                    if os.path.exists(path):
+                        os.remove(path)
+                    raise
             
             # Detect language
             lang = file_service.get_language_from_ext(filename)
@@ -199,7 +215,7 @@ async def analyze_file(
         
         # Use selected provider
         if request.provider == "groq":
-            ai_response = await groq_service.generate([{"role": "user", "content": prompt_text}], model=request.model_name or "llama3-8b-8192")
+            ai_response = await groq_service.generate([{"role": "user", "content": prompt_text}], model=request.model_name or "qwen/qwen3.8-27b")
         elif request.provider == "openrouter":
             ai_response = await openrouter_service.generate([{"role": "user", "content": prompt_text}], model=request.model_name or "meta-llama/llama-3.3-70b-instruct:free")
         else:
@@ -268,7 +284,7 @@ async def debug_file(
         contents = [{"role": "user", "parts": [{"text": prompt_text}]}]
         
         if request.provider == "groq":
-            ai_response = await groq_service.generate([{"role": "user", "content": prompt_text}], model=request.model_name or "llama3-8b-8192")
+            ai_response = await groq_service.generate([{"role": "user", "content": prompt_text}], model=request.model_name or "qwen/qwen3.8-27b")
         elif request.provider == "openrouter":
             ai_response = await openrouter_service.generate([{"role": "user", "content": prompt_text}], model=request.model_name or "meta-llama/llama-3.3-70b-instruct:free")
         else:

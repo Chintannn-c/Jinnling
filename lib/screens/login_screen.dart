@@ -1,39 +1,393 @@
+import 'dart:convert';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import '../providers/auth_provider.dart';
+import '../theme/app_palette.dart';
+
+enum _SubmitVisual { idle, loading, loginSuccess, signupSuccess }
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key});
+  const LoginScreen({super.key, this.onHoldNavigation});
+
+  /// Optional UI-only hook used by [MyApp] to let success animations finish
+  /// before swapping to [ChatScreen].
+  final ValueChanged<bool>? onHoldNavigation;
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
 }
 
-class _LoginScreenState extends State<LoginScreen> {
+class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin {
+  final _nameCtrl = TextEditingController();
   final _emailCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
-  final _nameCtrl = TextEditingController();
+  final _confirmPassCtrl = TextEditingController();
+
+  final _nameFocus = FocusNode();
+  final _emailFocus = FocusNode();
+  final _passFocus = FocusNode();
+  final _confirmPassFocus = FocusNode();
+
+  final _loginButtonKey = GlobalKey();
+  final _signupButtonKey = GlobalKey();
+
+  late final AnimationController _entranceCtrl;
+  late final AnimationController _shakeCtrl;
+  late final AnimationController _successCtrl;
+
   bool _isLogin = true;
+  bool _obscurePass = true;
+  bool _obscureConfirm = true;
+  bool _entranceStarted = false;
+  bool _isPrimaryPressed = false;
+  _SubmitVisual _visual = _SubmitVisual.idle;
+
+  String? _nameError;
+  String? _emailError;
+  String? _passError;
+  String? _confirmError;
+  Offset _rippleOrigin = Offset.zero;
+
+  bool get _isBusy => _visual != _SubmitVisual.idle;
+  bool get _isEmailValid {
+    final e = _emailCtrl.text.trim();
+    return e.isNotEmpty && e.contains('@') && e.contains('.');
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _entranceCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 560),
+    );
+    _shakeCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 300),
+    );
+    _successCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 600),
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_entranceStarted) {
+      _entranceStarted = true;
+      final reduceMotion = MediaQuery.disableAnimationsOf(context);
+      if (reduceMotion) {
+        _entranceCtrl.duration = const Duration(milliseconds: 180);
+      }
+      _entranceCtrl.forward();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.onHoldNavigation?.call(false);
+    _entranceCtrl.dispose();
+    _shakeCtrl.dispose();
+    _successCtrl.dispose();
+    _nameCtrl.dispose();
+    _emailCtrl.dispose();
+    _passCtrl.dispose();
+    _confirmPassCtrl.dispose();
+    _nameFocus.dispose();
+    _emailFocus.dispose();
+    _passFocus.dispose();
+    _confirmPassFocus.dispose();
+    super.dispose();
+  }
+
+  void _toggleMode() {
+    if (_isBusy) return;
+    setState(() {
+      _isLogin = !_isLogin;
+      _nameError = null;
+      _emailError = null;
+      _passError = null;
+      _confirmError = null;
+    });
+    context.read<AuthProvider>().clearSessionExpiredMessage();
+  }
+
+  bool _validate() {
+    final email = _emailCtrl.text.trim();
+    final pass = _passCtrl.text;
+    final name = _nameCtrl.text.trim();
+    final confirm = _confirmPassCtrl.text;
+
+    String? nameErr;
+    String? emailErr;
+    String? passErr;
+    String? confirmErr;
+
+    if (!_isLogin && name.isEmpty) {
+      nameErr = 'Please enter your full name.';
+    }
+    if (email.isEmpty || !email.contains('@') || !email.contains('.')) {
+      emailErr = 'Please enter a valid email address.';
+    }
+    if (pass.isEmpty) {
+      passErr = 'Please enter your password.';
+    } else if (!_isLogin && pass.length < 8) {
+      passErr = 'Password must be at least 8 characters.';
+    } else if (!_isLogin && utf8.encode(pass).length > 72) {
+      passErr = 'Password must be at most 72 bytes.';
+    }
+    if (!_isLogin && confirm != pass) {
+      confirmErr = 'Passwords do not match.';
+    }
+
+    setState(() {
+      _nameError = nameErr;
+      _emailError = emailErr;
+      _passError = passErr;
+      _confirmError = confirmErr;
+    });
+
+    return nameErr == null && emailErr == null && passErr == null && confirmErr == null;
+  }
+
+  Offset _captureButtonCenter() {
+    final activeKey = _isLogin ? _loginButtonKey : _signupButtonKey;
+    final box = activeKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) {
+      final size = MediaQuery.sizeOf(context);
+      return Offset(size.width / 2, size.height * 0.65);
+    }
+    return box.localToGlobal(box.size.center(Offset.zero));
+  }
+
+  Future<void> _submit() async {
+    if (_isBusy) return;
+    if (!_validate()) {
+      _triggerShake();
+      return;
+    }
+
+    final auth = context.read<AuthProvider>();
+    final email = _emailCtrl.text.trim();
+    final pass = _passCtrl.text;
+    final name = _nameCtrl.text.trim();
+    final isLoginFlow = _isLogin;
+
+    setState(() => _visual = _SubmitVisual.loading);
+    widget.onHoldNavigation?.call(true);
+
+    final ok = isLoginFlow
+        ? await auth.login(email, pass)
+        : await auth.register(email, pass, name);
+
+    if (!mounted) return;
+    await _handleAuthResult(ok: ok, isLoginFlow: isLoginFlow);
+  }
+
+  Future<void> _submitGoogle() async {
+    if (_isBusy) return;
+    final auth = context.read<AuthProvider>();
+
+    setState(() => _visual = _SubmitVisual.loading);
+    widget.onHoldNavigation?.call(true);
+
+    final ok = await auth.googleLogin();
+    if (!mounted) return;
+    await _handleAuthResult(ok: ok, isLoginFlow: true);
+  }
+
+  Future<void> _handleAuthResult({required bool ok, required bool isLoginFlow}) async {
+    if (!ok) {
+      widget.onHoldNavigation?.call(false);
+      setState(() => _visual = _SubmitVisual.idle);
+      _triggerShake();
+      return;
+    }
+
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    _rippleOrigin = _captureButtonCenter();
+
+    if (reduceMotion) {
+      setState(() => _visual = isLoginFlow ? _SubmitVisual.loginSuccess : _SubmitVisual.signupSuccess);
+      _successCtrl.duration = const Duration(milliseconds: 220);
+      await _successCtrl.forward(from: 0);
+      if (mounted) widget.onHoldNavigation?.call(false);
+      return;
+    }
+
+    _successCtrl.duration = Duration(milliseconds: isLoginFlow ? 600 : 700);
+    setState(() => _visual = isLoginFlow ? _SubmitVisual.loginSuccess : _SubmitVisual.signupSuccess);
+    await _successCtrl.forward(from: 0);
+    if (mounted) widget.onHoldNavigation?.call(false);
+  }
+
+  void _triggerShake() {
+    if (MediaQuery.disableAnimationsOf(context)) return;
+    _shakeCtrl.forward(from: 0);
+  }
+
+  Widget _stagger(int index, bool reduceMotion, Widget child) {
+    final start = (index * 0.10).clamp(0.0, 0.65);
+    final end = (start + 0.55).clamp(0.0, 1.0);
+    final anim = CurvedAnimation(
+      parent: _entranceCtrl,
+      curve: Interval(start, end, curve: Curves.easeOutCubic),
+    );
+    return AnimatedBuilder(
+      animation: anim,
+      builder: (context, child) {
+        final dy = reduceMotion ? 0.0 : 14.0 * (1.0 - anim.value);
+        return Opacity(
+          opacity: anim.value,
+          child: Transform.translate(offset: Offset(0, dy), child: child),
+        );
+      },
+      child: child,
+    );
+  }
+
+  Widget _buildHeaderBand({
+    required AppPalette palette,
+    required bool reduceMotion,
+    required bool isCompactWidth,
+    required double topInset,
+  }) {
+    final isDark = palette.isDark;
+    final headerBg = isDark ? palette.chipSurface : palette.accent;
+    final headerFg = isDark ? palette.text : AppPalette.light.surface;
+    final subtitleFg = isDark ? palette.muted : AppPalette.light.surface.withValues(alpha: 0.85);
+    final badgeBg = isDark ? palette.surface : AppPalette.light.surface;
+    final badgeBorder = isDark ? palette.border : AppPalette.light.surface.withValues(alpha: 0.28);
+
+    final entranceAnim = CurvedAnimation(
+      parent: _entranceCtrl,
+      curve: const Interval(0.0, 0.55, curve: Curves.easeOutCubic),
+    );
+
+    return Container(
+      constraints: BoxConstraints(
+        minHeight: topInset + (isCompactWidth ? 160.0 : 214.0),
+      ),
+      alignment: Alignment.centerLeft,
+      color: headerBg,
+      padding: EdgeInsets.fromLTRB(
+        24,
+        topInset + (isCompactWidth ? 22 : 34),
+        24,
+        isCompactWidth ? 22 : 30,
+      ),
+      child: AnimatedBuilder(
+        animation: entranceAnim,
+        builder: (context, child) {
+          final dx = reduceMotion ? 0.0 : -12.0 * (1.0 - entranceAnim.value);
+          return Opacity(
+            opacity: entranceAnim.value,
+            child: Transform.translate(offset: Offset(dx, 0), child: child),
+          );
+        },
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(
+              child: AnimatedSwitcher(
+                duration: Duration(milliseconds: reduceMotion ? 140 : 300),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                layoutBuilder: (currentChild, previousChildren) => Stack(
+                  alignment: Alignment.centerLeft,
+                  children: [
+                    ...previousChildren,
+                    ?currentChild,
+                  ],
+                ),
+                transitionBuilder: (child, anim) {
+                  if (reduceMotion) return FadeTransition(opacity: anim, child: child);
+                  return FadeTransition(
+                    opacity: anim,
+                    child: SlideTransition(
+                      position: Tween<Offset>(
+                        begin: const Offset(0, 0.14),
+                        end: Offset.zero,
+                      ).animate(anim),
+                      child: child,
+                    ),
+                  );
+                },
+                child: Column(
+                  key: ValueKey('header_$_isLogin'),
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _isLogin ? 'Hello,\nSign in!' : 'Create your account',
+                      style: GoogleFonts.sourceSerif4(
+                        fontSize: isCompactWidth ? 24 : 28,
+                        fontWeight: FontWeight.w700,
+                        height: 1.15,
+                        letterSpacing: -0.3,
+                        color: headerFg,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      _isLogin
+                          ? 'Sign in to continue building with Code Genie.'
+                          : 'Start coding with your AI workspace.',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.inter(
+                        fontSize: 13.5,
+                        height: 1.4,
+                        color: subtitleFg,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 14),
+            AnimatedScale(
+              scale: _isBusy ? 0.94 : 1.0,
+              duration: Duration(milliseconds: reduceMotion ? 0 : 220),
+              curve: Curves.easeOutCubic,
+              child: Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: badgeBg,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: badgeBorder),
+                ),
+                child: Image.asset(
+                  'assets/icon/app_icon.png',
+                  width: 34,
+                  height: 34,
+                  fit: BoxFit.contain,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final palette = AppPalette.of(context);
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final errorScheme = Theme.of(context).colorScheme.error;
 
     if (auth.sessionExpiredMessage != null) {
       final msg = auth.sessionExpiredMessage!;
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(
-              msg,
-              style: GoogleFonts.plusJakartaSans(
-                fontWeight: FontWeight.bold,
-                color: Colors.white,
-              ),
-            ),
-            backgroundColor: const Color(0xFFF59E0B),
+            content: Text(msg, style: GoogleFonts.inter(fontWeight: FontWeight.w600)),
             behavior: SnackBarBehavior.floating,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           ),
@@ -42,309 +396,753 @@ class _LoginScreenState extends State<LoginScreen> {
       });
     }
 
-    return Scaffold(
-      body: Stack(
+    final isAuthenticating = _visual == _SubmitVisual.loading || auth.status == AuthStatus.authenticating;
+    final fieldsDisabled = _isBusy || isAuthenticating;
+    final sheetRiseAnim = CurvedAnimation(
+      parent: _entranceCtrl,
+      curve: const Interval(0.08, 0.72, curve: Curves.easeOutQuart),
+    );
+
+    final mediaPadding = MediaQuery.paddingOf(context);
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: Brightness.light,
+        statusBarBrightness: Brightness.dark,
+        systemNavigationBarColor: palette.surface,
+        systemNavigationBarIconBrightness:
+            palette.isDark ? Brightness.light : Brightness.dark,
+      ),
+      child: Scaffold(
+        backgroundColor: palette.background,
+        body: Stack(
         children: [
-          // Background Gradient
-          Container(
-            color: isDark ? const Color(0xFF0D0D0D) : const Color(0xFFFFFFFF),
-          ),
-          
-          // Floating Elements (Decor)
-          // Blobs removed — flat design, no decorative elements
+          LayoutBuilder(
+            builder: (context, viewport) {
+              final isWide = viewport.maxWidth > 520;
+              final isCompactPhone = viewport.maxWidth <= 360 || viewport.maxHeight < 620;
+              final headerBg = palette.isDark ? palette.chipSurface : palette.accent;
 
-          Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(32),
-              child: Container(
-                constraints: const BoxConstraints(maxWidth: 400),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    // Logo — flat container, no gradient, no glow
-                    Container(
-                      padding: const EdgeInsets.all(20),
-                      decoration: BoxDecoration(
-                        color: isDark ? const Color(0xFF1C1C1C) : const Color(0xFFF5F5F5),
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: isDark ? const Color(0xFFFFFFFF).withValues(alpha: 0.1) : const Color(0x00000000).withValues(alpha: 0.08),
-                        ),
-                      ),
-                      child: Image.asset(
-                        'assets/icon/app_icon.png',
-                        width: 54,
-                        height: 54,
-                        fit: BoxFit.contain,
-                      ),
-                    ),
-                    
-                    const SizedBox(height: 32),
-                    
-                    Text(
-                      _isLogin ? 'Code Genie' : 'Join Code Genie',
-                      style: GoogleFonts.inter(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w600,
-                        color: isDark ? const Color(0xFFF5F5F5) : const Color(0xFF0A0A0A),
-                      ),
-                    ),
-                    
-                    const SizedBox(height: 8),
-                    
-                    Text(
-                      _isLogin 
-                        ? 'Sign in to continue your coding journey' 
-                        : 'Join the community of modern developers',
-                      style: GoogleFonts.inter(
-                        fontSize: 14,
-                        color: isDark ? const Color(0xFFA3A3A3) : const Color(0xFF525252),
-                      ),
-                    ),
-                    
-                    const SizedBox(height: 48),
+              final headerSection = _buildHeaderBand(
+                palette: palette,
+                reduceMotion: reduceMotion,
+                isCompactWidth: isCompactPhone,
+                topInset: isWide ? 0.0 : mediaPadding.top,
+              );
 
-                    // Error Message
-                    if (auth.error != null)
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        margin: const EdgeInsets.only(bottom: 24),
-                        decoration: BoxDecoration(
-                          color: Colors.red.withValues(alpha: 0.1),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: Colors.red.withValues(alpha: 0.3)),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.error_outline, color: Colors.red, size: 20),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                auth.error!,
-                                style: GoogleFonts.inter(color: Colors.red, fontSize: 13),
+              final formSheet = AnimatedBuilder(
+                animation: _shakeCtrl,
+                builder: (context, child) {
+                  final t = _shakeCtrl.value;
+                  final dx = reduceMotion || t == 0.0 || t == 1.0
+                      ? 0.0
+                      : math.sin(t * math.pi * 4) * (1.0 - t) * 10.0;
+                  return Transform.translate(offset: Offset(dx, 0), child: child);
+                },
+                child: AnimatedBuilder(
+                  animation: sheetRiseAnim,
+                  builder: (context, child) {
+                    final dy = reduceMotion ? 0.0 : 24.0 * (1.0 - sheetRiseAnim.value);
+                    return Opacity(
+                      opacity: sheetRiseAnim.value,
+                      child: Transform.translate(offset: Offset(0, dy), child: child),
+                    );
+                  },
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: palette.surface,
+                      borderRadius: const BorderRadius.vertical(
+                        top: Radius.circular(32),
+                      ),
+                      border: Border(
+                        top: BorderSide(color: palette.border),
+                      ),
+                    ),
+                    padding: EdgeInsets.fromLTRB(
+                      24,
+                      isCompactPhone ? 30 : 42,
+                      24,
+                      24 + (isWide ? 0.0 : mediaPadding.bottom),
+                    ),
+                        child: AnimatedSize(
+                          duration: Duration(milliseconds: reduceMotion ? 0 : 260),
+                          curve: Curves.easeOutCubic,
+                          alignment: Alignment.topCenter,
+                          child: AnimatedSwitcher(
+                            duration: Duration(milliseconds: reduceMotion ? 160 : 320),
+                            switchInCurve: Curves.easeOutCubic,
+                            switchOutCurve: Curves.easeInCubic,
+                            layoutBuilder: (currentChild, previousChildren) => Stack(
+                              alignment: Alignment.topCenter,
+                              children: [
+                                ...previousChildren,
+                                ?currentChild,
+                              ],
+                            ),
+                              transitionBuilder: (child, anim) {
+                                if (reduceMotion) {
+                                  return FadeTransition(opacity: anim, child: child);
+                                }
+                                final isIncoming = child.key == ValueKey(_isLogin);
+                                final beginOffset = Offset(
+                                  isIncoming ? (_isLogin ? -0.08 : 0.08) : (_isLogin ? 0.08 : -0.08),
+                                  0,
+                                );
+                                return FadeTransition(
+                                  opacity: anim,
+                                  child: SlideTransition(
+                                    position: Tween<Offset>(
+                                      begin: beginOffset,
+                                      end: Offset.zero,
+                                    ).animate(anim),
+                                    child: child,
+                                  ),
+                                );
+                              },
+                              child: Column(
+                                key: ValueKey(_isLogin),
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  // Server error banner (fades in smoothly)
+                                  AnimatedSwitcher(
+                                    duration: const Duration(milliseconds: 200),
+                                    child: auth.error != null
+                                        ? Container(
+                                            key: ValueKey(auth.error),
+                                            margin: const EdgeInsets.only(bottom: 18),
+                                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                                            decoration: BoxDecoration(
+                                              color: errorScheme.withValues(alpha: 0.10),
+                                              borderRadius: BorderRadius.circular(14),
+                                              border: Border.all(color: errorScheme.withValues(alpha: 0.35)),
+                                            ),
+                                            child: Row(
+                                              children: [
+                                                Icon(Icons.error_outline_rounded, color: errorScheme, size: 18),
+                                                const SizedBox(width: 10),
+                                                Expanded(
+                                                  child: Text(
+                                                    auth.error!,
+                                                    style: GoogleFonts.inter(fontSize: 13, color: errorScheme),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          )
+                                        : const SizedBox.shrink(),
+                                  ),
+
+                                  _stagger(
+                                    1,
+                                    reduceMotion,
+                                    AutofillGroup(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                                        children: [
+                                          if (!_isLogin) ...[
+                                            _AuthField(
+                                              key: const Key('field_name'),
+                                              label: 'Full name',
+                                              hint: 'Enter your name',
+                                              controller: _nameCtrl,
+                                              focusNode: _nameFocus,
+                                              palette: palette,
+                                              enabled: !fieldsDisabled,
+                                              isValid: _nameCtrl.text.trim().isNotEmpty,
+                                              errorText: _nameError,
+                                              keyboardType: TextInputType.name,
+                                              textInputAction: TextInputAction.next,
+                                              autofillHints: const [AutofillHints.name],
+                                              onChanged: (_) => setState(() => _nameError = null),
+                                              onSubmitted: (_) => _emailFocus.requestFocus(),
+                                            ),
+                                            const SizedBox(height: 18),
+                                          ],
+                                          _AuthField(
+                                            key: const Key('field_email'),
+                                            label: 'Email',
+                                            hint: 'Enter your email id',
+                                            controller: _emailCtrl,
+                                            focusNode: _emailFocus,
+                                            palette: palette,
+                                            enabled: !fieldsDisabled,
+                                            isValid: _isEmailValid,
+                                            errorText: _emailError,
+                                            keyboardType: TextInputType.emailAddress,
+                                            textInputAction: TextInputAction.next,
+                                            autofillHints: const [AutofillHints.email],
+                                            onChanged: (_) => setState(() => _emailError = null),
+                                            onSubmitted: (_) => _passFocus.requestFocus(),
+                                          ),
+                                          const SizedBox(height: 18),
+                                          _AuthField(
+                                            key: const Key('field_password'),
+                                            label: 'Password',
+                                            hint: _isLogin ? 'Enter your password' : 'At least 8 characters',
+                                            controller: _passCtrl,
+                                            focusNode: _passFocus,
+                                            palette: palette,
+                                            enabled: !fieldsDisabled,
+                                            obscureText: _obscurePass,
+                                            errorText: _passError,
+                                            keyboardType: TextInputType.visiblePassword,
+                                            textInputAction: _isLogin ? TextInputAction.done : TextInputAction.next,
+                                            autofillHints: [
+                                              _isLogin ? AutofillHints.password : AutofillHints.newPassword,
+                                            ],
+                                            suffix: IconButton(
+                                              key: const Key('toggle_password_visibility'),
+                                              tooltip: _obscurePass ? 'Show password' : 'Hide password',
+                                              padding: EdgeInsets.zero,
+                                              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                                              icon: Icon(
+                                                _obscurePass ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                                                size: 19,
+                                                color: palette.muted,
+                                              ),
+                                              onPressed: fieldsDisabled
+                                                  ? null
+                                                  : () => setState(() => _obscurePass = !_obscurePass),
+                                            ),
+                                            onChanged: (_) {
+                                              if (_passError != null || !_isLogin) {
+                                                setState(() => _passError = null);
+                                              }
+                                            },
+                                            onSubmitted: (_) {
+                                              if (_isLogin) {
+                                                _submit();
+                                              } else {
+                                                _confirmPassFocus.requestFocus();
+                                              }
+                                            },
+                                          ),
+                                          if (!_isLogin) ...[
+                                            const SizedBox(height: 18),
+                                            _AuthField(
+                                              key: const Key('field_confirm_password'),
+                                              label: 'Confirm password',
+                                              hint: 'Re-enter your password',
+                                              controller: _confirmPassCtrl,
+                                              focusNode: _confirmPassFocus,
+                                              palette: palette,
+                                              enabled: !fieldsDisabled,
+                                              obscureText: _obscureConfirm,
+                                              errorText: _confirmError,
+                                              keyboardType: TextInputType.visiblePassword,
+                                              textInputAction: TextInputAction.done,
+                                              autofillHints: const [AutofillHints.newPassword],
+                                              suffix: IconButton(
+                                                key: const Key('toggle_confirm_visibility'),
+                                                tooltip: _obscureConfirm ? 'Show password' : 'Hide password',
+                                                padding: EdgeInsets.zero,
+                                                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                                                icon: Icon(
+                                                  _obscureConfirm
+                                                      ? Icons.visibility_outlined
+                                                      : Icons.visibility_off_outlined,
+                                                  size: 19,
+                                                  color: palette.muted,
+                                                ),
+                                                onPressed: fieldsDisabled
+                                                    ? null
+                                                    : () => setState(() => _obscureConfirm = !_obscureConfirm),
+                                              ),
+                                              onChanged: (_) {
+                                                if (_confirmError != null) setState(() => _confirmError = null);
+                                              },
+                                              onSubmitted: (_) => _submit(),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 28),
+
+                                  _stagger(
+                                    2,
+                                    reduceMotion,
+                                    Column(
+                                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                                      children: [
+                                        // Primary pill button (press feedback + circle morph on submit)
+                                        Center(
+                                          child: AnimatedScale(
+                                            scale: _isPrimaryPressed && !fieldsDisabled ? 0.97 : 1.0,
+                                            duration: Duration(milliseconds: reduceMotion ? 0 : 100),
+                                            curve: Curves.easeOutCubic,
+                                            child: AnimatedContainer(
+                                              key: _isLogin ? _loginButtonKey : _signupButtonKey,
+                                              duration: Duration(milliseconds: reduceMotion ? 100 : 220),
+                                              curve: Curves.easeOutCubic,
+                                              width: isAuthenticating || _isBusy
+                                                  ? 52.0
+                                                  : math.max(52.0, (isWide ? 440.0 : viewport.maxWidth) - 48.0),
+                                              height: 52,
+                                              child: Material(
+                                                color: palette.buttonBg,
+                                                borderRadius: BorderRadius.circular(26),
+                                                child: InkWell(
+                                                  key: const Key('primary_auth_button'),
+                                                  borderRadius: BorderRadius.circular(26),
+                                                  onHighlightChanged: (v) {
+                                                    if (_isPrimaryPressed != v) {
+                                                      setState(() => _isPrimaryPressed = v);
+                                                    }
+                                                  },
+                                                  onTap: fieldsDisabled ? null : _submit,
+                                                  child: Center(
+                                                    child: _buildButtonContent(
+                                                      palette: palette,
+                                                      isAuthenticating: isAuthenticating,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+
+                                        if (_visual == _SubmitVisual.signupSuccess)
+                                          Padding(
+                                            padding: const EdgeInsets.only(top: 14),
+                                            child: AnimatedBuilder(
+                                              animation: _successCtrl,
+                                              builder: (context, _) {
+                                                final op = (_successCtrl.value * 2.5).clamp(0.0, 1.0);
+                                                return Opacity(
+                                                  opacity: op,
+                                                  child: Text(
+                                                    'Account created',
+                                                    textAlign: TextAlign.center,
+                                                    style: GoogleFonts.inter(
+                                                      fontSize: 14,
+                                                      fontWeight: FontWeight.w600,
+                                                      color: palette.accent,
+                                                    ),
+                                                  ),
+                                                );
+                                              },
+                                            ),
+                                          ),
+
+                                        if (_isLogin) ...[
+                                          const SizedBox(height: 14),
+                                          SizedBox(
+                                            height: 52,
+                                            child: OutlinedButton.icon(
+                                              key: const Key('google_auth_button'),
+                                              onPressed: fieldsDisabled ? null : _submitGoogle,
+                                              icon: Icon(Icons.login_rounded, size: 19, color: palette.text),
+                                              label: Text(
+                                                'Continue with Google',
+                                                style: GoogleFonts.inter(
+                                                  fontSize: 14,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: palette.text,
+                                                ),
+                                              ),
+                                              style: OutlinedButton.styleFrom(
+                                                backgroundColor: palette.surface,
+                                                side: BorderSide(color: palette.border),
+                                                shape: RoundedRectangleBorder(
+                                                  borderRadius: BorderRadius.circular(26),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+
+                                        const SizedBox(height: 20),
+
+                                        Center(
+                                          child: TextButton(
+                                            key: const Key('switch_auth_mode_button'),
+                                            onPressed: fieldsDisabled ? null : _toggleMode,
+                                            child: Text.rich(
+                                              TextSpan(
+                                                text: _isLogin
+                                                    ? "Don't have an account? "
+                                                    : 'Already have an account? ',
+                                                style: GoogleFonts.inter(fontSize: 14, color: palette.muted),
+                                                children: [
+                                                  TextSpan(
+                                                    text: _isLogin ? 'Sign Up' : 'Sign In',
+                                                    style: GoogleFonts.inter(
+                                                      fontSize: 14,
+                                                      fontWeight: FontWeight.w600,
+                                                      color: palette.accent,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                          ],
+                          ),
                         ),
                       ),
+                    );
 
-                    // Form
-                    if (!_isLogin)
-                      _textField(_nameCtrl, 'Full Name', Icons.person_outline, isDark),
-                    
-                    const SizedBox(height: 16),
-                    _textField(_emailCtrl, 'Email Address', Icons.email_outlined, isDark),
-                    const SizedBox(height: 16),
-                    _textField(_passCtrl, 'Password', Icons.lock_outline, isDark, isPass: true),
-                    
-                    if (_isLogin)
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: TextButton(
-                          onPressed: () => _handleForgotPassword(context),
-                          style: TextButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                          ),
-                          child: Text(
-                            'Forgot Password?',
-                            style: GoogleFonts.inter(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: const Color(0xFF6366F1),
+                if (isWide) {
+                  return SafeArea(
+                    child: Center(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 440),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: headerBg,
+                              borderRadius: BorderRadius.circular(28),
+                              border: Border.all(color: palette.border),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                headerSection,
+                                formSheet,
+                              ],
                             ),
                           ),
                         ),
                       ),
-                    
-                    const SizedBox(height: 32),
-
-                    // Submit Button
-                    SizedBox(
-                      width: double.infinity,
-                      height: 54,
-                      child: ElevatedButton(
-                        onPressed: auth.status == AuthStatus.authenticating 
-                          ? null 
-                          : _submit,
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: isDark ? const Color(0xFF8B8BF5) : const Color(0xFF6366F1),
-                          foregroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-                          elevation: 0,
-                        ),
-                        child: auth.status == AuthStatus.authenticating
-                          ? const SizedBox(
-                              width: 20, height: 20,
-                              child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
-                            )
-                          : Text(
-                              _isLogin ? 'Sign In' : 'Sign Up',
-                              style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.w600),
-                            ),
-                      ),
                     ),
+                  );
+                }
 
-                    const SizedBox(height: 16),
-
-                    // Google Sign In Button
-                    SizedBox(
-                      width: double.infinity,
-                      height: 54,
-                      child: OutlinedButton.icon(
-                        onPressed: auth.status == AuthStatus.authenticating 
-                          ? null 
-                          : () => auth.googleLogin(),
-                        icon: const Icon(Icons.login, size: 20),
-                        label: Text(
-                          'Continue with Google',
-                          style: GoogleFonts.inter(
-                            fontSize: 16, 
-                            fontWeight: FontWeight.w600,
-                            color: isDark ? Colors.white : Colors.black87,
-                          ),
-                        ),
-                        style: OutlinedButton.styleFrom(
-                          side: BorderSide(
-                            color: isDark ? const Color(0xFFFFFFFF).withValues(alpha: 0.1) : const Color(0x00000000).withValues(alpha: 0.08),
-                          ),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-                        ),
+                return ColoredBox(
+                  color: headerBg,
+                  child: CustomScrollView(
+                    slivers: [
+                      SliverToBoxAdapter(child: headerSection),
+                      SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: formSheet,
                       ),
-                    ),
+                    ],
+                  ),
+                );
+              },
+            ),
 
-                    const SizedBox(height: 24),
-
-                    // Toggle
-                    TextButton(
-                      onPressed: () => setState(() => _isLogin = !_isLogin),
-                      child: Text(
-                        _isLogin ? "Don't have an account? Sign Up" : "Already have an account? Sign In",
-                        style: GoogleFonts.inter(
-                          color: const Color(0xFF6366F1),
-                          fontWeight: FontWeight.w600,
-                        ),
+          // Full-screen post-success transition overlay (Login expansion / Sign-up lime ripple)
+          if (_visual == _SubmitVisual.loginSuccess || _visual == _SubmitVisual.signupSuccess)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: AnimatedBuilder(
+                  animation: _successCtrl,
+                  builder: (context, _) {
+                    if (reduceMotion) return const SizedBox.shrink();
+                    return CustomPaint(
+                      painter: _SuccessOverlayPainter(
+                        progress: _successCtrl.value,
+                        origin: _rippleOrigin,
+                        color: palette.buttonBg,
+                        isRippleOnly: _visual == _SubmitVisual.signupSuccess,
                       ),
-                    ),
-                  ],
+                    );
+                  },
                 ),
               ),
             ),
-          ),
         ],
       ),
+      ),
     );
   }
 
-  Widget _textField(TextEditingController ctrl, String hint, IconData icon, bool isDark, {bool isPass = false}) {
-    return TextField(
-      controller: ctrl,
-      obscureText: isPass,
+  Widget _buildButtonContent({required AppPalette palette, required bool isAuthenticating}) {
+    if (_visual == _SubmitVisual.loginSuccess || _visual == _SubmitVisual.signupSuccess) {
+      return AnimatedBuilder(
+        animation: _successCtrl,
+        builder: (context, _) {
+          final checkProgress = (_successCtrl.value / 0.45).clamp(0.0, 1.0);
+          return SizedBox(
+            width: 24,
+            height: 24,
+            child: CustomPaint(
+              painter: _CheckmarkPainter(progress: checkProgress, color: palette.buttonFg),
+            ),
+          );
+        },
+      );
+    }
+
+    if (isAuthenticating) {
+      return SizedBox(
+        width: 22,
+        height: 22,
+        child: CircularProgressIndicator(
+          strokeWidth: 2.2,
+          valueColor: AlwaysStoppedAnimation<Color>(palette.buttonFg),
+        ),
+      );
+    }
+
+    return Text(
+      _isLogin ? 'Sign In' : 'Create Account',
       style: GoogleFonts.inter(
-        fontSize: 14,
-        color: isDark ? const Color(0xFFF5F5F5) : const Color(0xFF0A0A0A),
-      ),
-      decoration: InputDecoration(
-        hintText: hint,
-        hintStyle: TextStyle(
-          color: isDark ? const Color(0xFF404040) : const Color(0xFFD4D4D4),
-        ),
-        prefixIcon: Icon(icon, color: isDark ? const Color(0xFF6B6B6B) : const Color(0xFFA3A3A3)),
-        filled: true,
-        fillColor: isDark ? const Color(0xFF242424) : const Color(0xFFF5F5F5),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(6),
-          borderSide: BorderSide(
-            color: isDark ? const Color(0xFFFFFFFF).withValues(alpha: 0.1) : const Color(0x00000000).withValues(alpha: 0.08),
-          ),
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(6),
-          borderSide: BorderSide(
-            color: isDark ? const Color(0xFFFFFFFF).withValues(alpha: 0.1) : const Color(0x00000000).withValues(alpha: 0.08),
-          ),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(6),
-          borderSide: BorderSide(
-            color: isDark ? const Color(0xFF8B8BF5) : const Color(0xFF6366F1),
-            width: 1,
-          ),
-        ),
+        fontSize: 15,
+        fontWeight: FontWeight.w600,
+        color: palette.buttonFg,
       ),
     );
   }
+}
 
+class _AuthField extends StatefulWidget {
+  const _AuthField({
+    super.key,
+    required this.label,
+    required this.hint,
+    required this.controller,
+    required this.focusNode,
+    required this.palette,
+    required this.enabled,
+    this.isValid = false,
+    this.obscureText = false,
+    this.errorText,
+    this.keyboardType,
+    this.textInputAction,
+    this.autofillHints,
+    this.suffix,
+    this.onChanged,
+    this.onSubmitted,
+  });
 
-  void _submit() {
-    final auth = context.read<AuthProvider>();
-    if (_isLogin) {
-      auth.login(_emailCtrl.text, _passCtrl.text);
-    } else {
-      auth.register(_emailCtrl.text, _passCtrl.text, _nameCtrl.text);
+  final String label;
+  final String hint;
+  final TextEditingController controller;
+  final FocusNode focusNode;
+  final AppPalette palette;
+  final bool enabled;
+  final bool isValid;
+  final bool obscureText;
+  final String? errorText;
+  final TextInputType? keyboardType;
+  final TextInputAction? textInputAction;
+  final Iterable<String>? autofillHints;
+  final Widget? suffix;
+  final ValueChanged<String>? onChanged;
+  final ValueChanged<String>? onSubmitted;
+
+  @override
+  State<_AuthField> createState() => _AuthFieldState();
+}
+
+class _AuthFieldState extends State<_AuthField> {
+  bool _focused = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _focused = widget.focusNode.hasFocus;
+    widget.focusNode.addListener(_onFocusChange);
+  }
+
+  @override
+  void didUpdateWidget(covariant _AuthField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusNode != widget.focusNode) {
+      oldWidget.focusNode.removeListener(_onFocusChange);
+      widget.focusNode.addListener(_onFocusChange);
+      _focused = widget.focusNode.hasFocus;
     }
   }
 
-  void _handleForgotPassword(BuildContext context) {
-    final emailCtrl = TextEditingController(text: _emailCtrl.text);
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+  @override
+  void dispose() {
+    widget.focusNode.removeListener(_onFocusChange);
+    super.dispose();
+  }
 
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: isDark ? const Color(0xFF161B22) : Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Text(
-          'Reset Password',
-          style: GoogleFonts.inter(
-            fontWeight: FontWeight.w800,
-            color: isDark ? Colors.white : Colors.black87,
-          ),
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              'Enter your email address and we\'ll send you a link to reset your password.',
-              style: GoogleFonts.inter(
-                fontSize: 14,
-                color: isDark ? Colors.white54 : Colors.black54,
+  void _onFocusChange() {
+    if (mounted && _focused != widget.focusNode.hasFocus) {
+      setState(() => _focused = widget.focusNode.hasFocus);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.palette;
+    final errorColor = Theme.of(context).colorScheme.error;
+    final hasError = widget.errorText != null;
+    final activeLine = hasError ? errorColor : (_focused ? p.accent : p.border);
+    final labelColor = hasError ? errorColor : p.accent;
+    final focusDuration = Duration(milliseconds: MediaQuery.disableAnimationsOf(context) ? 0 : 160);
+
+    final trailingWidget = widget.suffix ??
+        AnimatedOpacity(
+          opacity: widget.isValid && !hasError ? 1.0 : 0.0,
+          duration: focusDuration,
+          child: AnimatedScale(
+            scale: widget.isValid && !hasError ? 1.0 : 0.75,
+            duration: focusDuration,
+            curve: Curves.easeOutBack,
+            child: SizedBox(
+              width: 36,
+              height: 36,
+              child: Center(
+                child: Icon(Icons.check_rounded, size: 18, color: p.accent),
               ),
             ),
-            const SizedBox(height: 24),
-            _textField(emailCtrl, 'Email Address', Icons.email_outlined, isDark),
-          ],
+          ),
+        );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        AnimatedDefaultTextStyle(
+          duration: focusDuration,
+          style: GoogleFonts.inter(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+            color: hasError ? errorColor : (_focused || widget.isValid ? labelColor : p.muted),
+          ),
+          child: Text(widget.label),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text('Cancel', style: GoogleFonts.inter(color: isDark ? Colors.white38 : Colors.black38)),
+        const SizedBox(height: 2),
+        TextField(
+          controller: widget.controller,
+          focusNode: widget.focusNode,
+          enabled: widget.enabled,
+          obscureText: widget.obscureText,
+          keyboardType: widget.keyboardType,
+          textInputAction: widget.textInputAction,
+          autofillHints: widget.autofillHints,
+          onChanged: widget.onChanged,
+          onSubmitted: widget.onSubmitted,
+          textAlignVertical: TextAlignVertical.center,
+          style: GoogleFonts.inter(fontSize: 14.5, color: p.text),
+          cursorColor: p.accent,
+          decoration: InputDecoration(
+            hintText: widget.hint,
+            hintStyle: GoogleFonts.inter(fontSize: 14, color: p.muted.withValues(alpha: 0.65)),
+            border: InputBorder.none,
+            contentPadding: const EdgeInsets.symmetric(vertical: 12),
+            suffixIconConstraints: const BoxConstraints(minHeight: 36, minWidth: 36),
+            suffixIcon: trailingWidget,
           ),
-          ElevatedButton(
-            onPressed: () async {
-              if (emailCtrl.text.isEmpty) return;
-              final auth = context.read<AuthProvider>();
-              final success = await auth.forgotPassword(emailCtrl.text);
-              if (mounted) {
-                Navigator.pop(context);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(success ? 'Reset link sent to ${emailCtrl.text}' : 'Failed to send reset link'),
-                    behavior: SnackBarBehavior.floating,
-                    backgroundColor: success ? Colors.green : Colors.red,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        ),
+        AnimatedContainer(
+          duration: focusDuration,
+          curve: Curves.easeOutCubic,
+          height: _focused || hasError ? 2.0 : 1.0,
+          decoration: BoxDecoration(
+            color: activeLine,
+            borderRadius: BorderRadius.circular(1),
+          ),
+        ),
+        AnimatedSwitcher(
+          duration: focusDuration,
+          child: hasError
+              ? Padding(
+                  key: ValueKey(widget.errorText),
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    widget.errorText!,
+                    style: GoogleFonts.inter(fontSize: 12, color: errorColor),
                   ),
-                );
-              }
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF6366F1),
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-            ),
-            child: const Text('Send Link'),
-          ),
-        ],
-      ),
+                )
+              : const SizedBox.shrink(),
+        ),
+      ],
     );
   }
+}
+
+class _CheckmarkPainter extends CustomPainter {
+  _CheckmarkPainter({required this.progress, required this.color});
+
+  final double progress;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (progress <= 0) return;
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 2.6
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..style = PaintingStyle.stroke;
+
+    final p1 = Offset(size.width * 0.20, size.height * 0.52);
+    final p2 = Offset(size.width * 0.42, size.height * 0.74);
+    final p3 = Offset(size.width * 0.82, size.height * 0.28);
+
+    final path = Path()..moveTo(p1.dx, p1.dy);
+    if (progress < 0.45) {
+      final t = progress / 0.45;
+      path.lineTo(
+        p1.dx + (p2.dx - p1.dx) * t,
+        p1.dy + (p2.dy - p1.dy) * t,
+      );
+    } else {
+      final t = (progress - 0.45) / 0.55;
+      path.lineTo(p2.dx, p2.dy);
+      path.lineTo(
+        p2.dx + (p3.dx - p2.dx) * t,
+        p2.dy + (p3.dy - p2.dy) * t,
+      );
+    }
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _CheckmarkPainter oldDelegate) =>
+      oldDelegate.progress != progress || oldDelegate.color != color;
+}
+
+class _SuccessOverlayPainter extends CustomPainter {
+  _SuccessOverlayPainter({
+    required this.progress,
+    required this.origin,
+    required this.color,
+    required this.isRippleOnly,
+  });
+
+  final double progress;
+  final Offset origin;
+  final Color color;
+  final bool isRippleOnly;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (isRippleOnly) {
+      final t = ((progress - 0.15) / 0.85).clamp(0.0, 1.0);
+      if (t <= 0) return;
+      final radius = 26.0 + t * 140.0;
+      final paint = Paint()
+        ..color = color.withValues(alpha: (1.0 - t) * 0.32)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 10.0 * (1.0 - t) + 2.0;
+      canvas.drawCircle(origin, radius, paint);
+      return;
+    }
+
+    if (progress <= 0.45) return;
+    final t = Curves.easeInCubic.transform(((progress - 0.45) / 0.55).clamp(0.0, 1.0));
+    final dx = math.max(origin.dx, size.width - origin.dx);
+    final dy = math.max(origin.dy, size.height - origin.dy);
+    final maxRadius = math.sqrt(dx * dx + dy * dy);
+    final radius = 26.0 + t * maxRadius;
+    canvas.drawCircle(origin, radius, Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(covariant _SuccessOverlayPainter oldDelegate) =>
+      oldDelegate.progress != progress ||
+      oldDelegate.origin != origin ||
+      oldDelegate.isRippleOnly != isRippleOnly;
 }

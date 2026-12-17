@@ -1,12 +1,14 @@
+import 'dart:io' as io;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:shimmer/shimmer.dart';
 import 'package:provider/provider.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import '../models/app_file.dart';
 import '../providers/chat_provider.dart';
+import '../theme/app_palette.dart';
+import 'design/app_primitives.dart';
 
-/// Horizontal deck showing uploaded/uploading files with stateful indicators.
+/// Compact horizontal attachment strip rendered inside the top of the composer.
 class FileUploadBar extends StatelessWidget {
   final List<AppFile> files;
   final Function(String) onRemove;
@@ -28,662 +30,199 @@ class FileUploadBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (files.isEmpty) return const SizedBox.shrink();
-    final chatProvider = Provider.of<ChatProvider>(context, listen: false);
 
-    return Container(
-      height: 145,
-      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
-      decoration: BoxDecoration(
-        color: isDark
-            ? const Color(0xFF0F0F13).withValues(alpha: 0.72)
-            : Colors.white.withValues(alpha: 0.85),
-        border: Border(
-          top: BorderSide(
-            color: isDark
-                ? Colors.white.withValues(alpha: 0.05)
-                : Colors.black.withValues(alpha: 0.05),
-          ),
-        ),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: files.length + (onAnalyzeProject != null ? 1 : 0),
-              separatorBuilder: (context, index) => const SizedBox(width: 14),
-              itemBuilder: (context, index) {
-                if (index == files.length) {
-                  return _buildProjectActionCard();
-                }
-                final file = files[index];
-                return _buildResponsiveFileCard(context, file, chatProvider);
-              },
-            ),
-          ),
-        ],
+    return SizedBox(
+      height: 54,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        itemCount: files.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 10),
+        itemBuilder: (context, index) {
+          final file = files[index];
+          return _AttachmentChip(
+            key: ValueKey(file.fileId),
+            file: file,
+            onRemove: () => onRemove(file.fileId),
+            onAnalyze: () => onAnalyze(file.fileId),
+          );
+        },
       ),
     );
   }
+}
 
-  Widget _buildResponsiveFileCard(BuildContext context, AppFile file, ChatProvider cp) {
-    switch (file.status) {
-      case FileUploadStatus.preparing:
-      case FileUploadStatus.encrypting:
-        return _buildSkeletonCard(context, file);
-      case FileUploadStatus.failed:
-        return _buildFailedCard(context, file, cp);
-      case FileUploadStatus.paused:
-        return _buildPausedCard(context, file, cp);
-      case FileUploadStatus.quarantined:
-        return _buildQuarantinedCard(context, file);
-      case FileUploadStatus.uploading:
-      case FileUploadStatus.scanning:
-      case FileUploadStatus.validating:
-      case FileUploadStatus.parsing:
-        return _buildProgressCard(context, file, cp);
+class _AttachmentChip extends StatefulWidget {
+  final AppFile file;
+  final VoidCallback onRemove;
+  final VoidCallback onAnalyze;
+
+  const _AttachmentChip({
+    super.key,
+    required this.file,
+    required this.onRemove,
+    required this.onAnalyze,
+  });
+
+  @override
+  State<_AttachmentChip> createState() => _AttachmentChipState();
+}
+
+class _AttachmentChipState extends State<_AttachmentChip>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  late final Animation<double> _fade;
+  late final Animation<double> _scale;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 150),
+    );
+    final curved = CurvedAnimation(
+      parent: _controller,
+      curve: Curves.easeOutCubic,
+    );
+    _fade = curved;
+    _scale = Tween<double>(begin: 0.94, end: 1.0).animate(curved);
+    _controller.forward();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  bool get _isProcessing => switch (widget.file.status) {
+        FileUploadStatus.preparing ||
+        FileUploadStatus.encrypting ||
+        FileUploadStatus.uploading ||
+        FileUploadStatus.scanning ||
+        FileUploadStatus.validating ||
+        FileUploadStatus.parsing =>
+          true,
+        _ => false,
+      };
+
+  bool get _isError =>
+      widget.file.status == FileUploadStatus.failed ||
+      widget.file.status == FileUploadStatus.quarantined;
+
+  bool get _isImage {
+    final name = widget.file.fileName.toLowerCase();
+    return name.endsWith('.png') ||
+        name.endsWith('.jpg') ||
+        name.endsWith('.jpeg') ||
+        name.endsWith('.webp');
+  }
+
+  String _extensionLabel() {
+    final name = widget.file.fileName;
+    final dot = name.lastIndexOf('.');
+    if (dot != -1 && dot < name.length - 1) {
+      return name.substring(dot + 1).toUpperCase();
+    }
+    return widget.file.language.toUpperCase();
+  }
+
+  String _secondaryLabel() {
+    final f = widget.file;
+    final pct = (f.progress * 100).clamp(0, 100).toStringAsFixed(0);
+    return switch (f.status) {
+      FileUploadStatus.preparing || FileUploadStatus.encrypting => 'Preparing…',
+      FileUploadStatus.uploading => 'Uploading · $pct%',
+      FileUploadStatus.validating || FileUploadStatus.scanning => 'Checking…',
+      FileUploadStatus.parsing => 'Analyzing…',
+      FileUploadStatus.paused => 'Paused · Resume',
+      FileUploadStatus.failed => 'Failed · Retry',
+      FileUploadStatus.quarantined => 'Blocked · Details',
+      FileUploadStatus.ready => '${_extensionLabel()} · ${f.sizeString}',
+    };
+  }
+
+  IconData _fileIcon() {
+    final ext = _extensionLabel().toLowerCase();
+    if (ext == 'pdf') return Icons.picture_as_pdf_outlined;
+    if (['dart', 'py', 'js', 'ts', 'tsx', 'java', 'cpp', 'go', 'rs'].contains(ext)) {
+      return Icons.code_rounded;
+    }
+    return Icons.description_outlined;
+  }
+
+  void _onChipTap(BuildContext context) {
+    final cp = context.read<ChatProvider>();
+    switch (widget.file.status) {
       case FileUploadStatus.ready:
-        return _buildReadyCard(context, file);
+        widget.onAnalyze();
+        break;
+      case FileUploadStatus.failed:
+        cp.retryUpload(widget.file.fileId);
+        break;
+      case FileUploadStatus.paused:
+        cp.resumeUpload(widget.file.fileId);
+        break;
+      case FileUploadStatus.quarantined:
+        _showQuarantineDialog(context);
+        break;
+      default:
+        break;
     }
   }
 
-  // OPTIMISTIC SKELETON CARD (Preparing/Encrypting)
-  Widget _buildSkeletonCard(BuildContext context, AppFile file) {
-    final themeColor = _getColorForLang(file.language);
-    final statusText = file.status == FileUploadStatus.preparing ? 'Preparing...' : 'Encrypting...';
-    
-    return Shimmer.fromColors(
-      baseColor: isDark ? const Color(0xFF1E293B) : Colors.black.withValues(alpha: 0.05),
-      highlightColor: isDark ? const Color(0xFF334155) : Colors.black.withValues(alpha: 0.02),
-      child: Container(
-        width: 270,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        decoration: BoxDecoration(
-          color: isDark ? const Color(0xFF131316) : Colors.white,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: isDark ? Colors.white10 : Colors.black12,
-          ),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: Colors.white24,
-                borderRadius: BorderRadius.circular(12),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Container(
-                    width: 120,
-                    height: 10,
-                    decoration: BoxDecoration(
-                      color: Colors.white24,
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Container(
-                    width: 70,
-                    height: 8,
-                    decoration: BoxDecoration(
-                      color: Colors.white24,
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    statusText,
-                    style: GoogleFonts.plusJakartaSans(
-                      fontSize: 8,
-                      fontWeight: FontWeight.bold,
-                      color: themeColor.withValues(alpha: 0.5),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  // FAILED ATTACHMENT CARD
-  Widget _buildFailedCard(BuildContext context, AppFile file, ChatProvider cp) {
-    return Container(
-      width: 270,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: const Color(0xFF7F1D1D).withValues(alpha: 0.15),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: const Color(0xFFEF4444).withValues(alpha: 0.3),
-        ),
-      ),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: const Color(0xFFEF4444).withValues(alpha: 0.15),
-              shape: BoxShape.circle,
-            ),
-            child: const Icon(
-              Icons.warning_amber_rounded,
-              size: 20,
-              color: Color(0xFFF87171),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  file.fileName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.white,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  file.errorMessage ?? 'Upload failed',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 9,
-                    fontWeight: FontWeight.w600,
-                    color: const Color(0xFFF87171),
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    GestureDetector(
-                      onTap: () => cp.retryUpload(file.fileId),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFEF4444).withValues(alpha: 0.2),
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(color: const Color(0xFFEF4444).withValues(alpha: 0.4)),
-                        ),
-                        child: Text(
-                          'Retry',
-                          style: GoogleFonts.plusJakartaSans(
-                            fontSize: 9,
-                            fontWeight: FontWeight.w800,
-                            color: const Color(0xFFF87171),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    GestureDetector(
-                      onTap: () => onRemove(file.fileId),
-                      child: Text(
-                        'Cancel',
-                        style: GoogleFonts.plusJakartaSans(
-                          fontSize: 9,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.white54,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // PAUSED CARD
-  Widget _buildPausedCard(BuildContext context, AppFile file, ChatProvider cp) {
-    return Container(
-      width: 270,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E293B).withValues(alpha: 0.4) : Colors.grey.shade100,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: isDark ? Colors.white10 : Colors.black12,
-        ),
-      ),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: Colors.white10,
-              shape: BoxShape.circle,
-            ),
-            child: const Icon(
-              Icons.pause_rounded,
-              size: 16,
-              color: Colors.white70,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  file.fileName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.white70,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    GestureDetector(
-                      onTap: () => cp.resumeUpload(file.fileId),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: Colors.white10,
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          'Resume',
-                          style: GoogleFonts.plusJakartaSans(
-                            fontSize: 9,
-                            fontWeight: FontWeight.w800,
-                            color: Colors.white70,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    GestureDetector(
-                      onTap: () => onRemove(file.fileId),
-                      child: Text(
-                        'Cancel',
-                        style: GoogleFonts.plusJakartaSans(
-                          fontSize: 9,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.white38,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // PROGRESSIVE UPLOAD PROGRESS CARD (Uploading, Processing, Analyzing)
-  Widget _buildProgressCard(BuildContext context, AppFile file, ChatProvider cp) {
-    final themeColor = _getColorForLang(file.language);
-    String statusLabel = 'Uploading...';
-    IconData statusIcon = Icons.cloud_upload_outlined;
-    
-    if (file.status == FileUploadStatus.validating) {
-      statusLabel = 'Validating Binary Header...';
-      statusIcon = Icons.verified_user_outlined;
-    } else if (file.status == FileUploadStatus.scanning) {
-      statusLabel = 'Malware Scanning...';
-      statusIcon = Icons.security_rounded;
-    } else if (file.status == FileUploadStatus.parsing) {
-      statusLabel = 'Context Ingestion Parsing...';
-      statusIcon = Icons.analytics_outlined;
-    }
-
-    return Container(
-      width: 270,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: BoxDecoration(
-        color: isDark
-            ? const Color(0xFF131316).withValues(alpha: 0.85)
-            : Colors.white.withValues(alpha: 0.9),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: themeColor.withValues(alpha: 0.15),
-        ),
-      ),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                statusIcon,
-                size: 14,
-                color: themeColor,
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  file.fileName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: isDark ? Colors.white : Colors.black87,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              GestureDetector(
-                onTap: () {
-                  if (file.status == FileUploadStatus.uploading) {
-                    cp.pauseUpload(file.fileId);
-                  } else {
-                    onRemove(file.fileId);
-                  }
-                },
-                child: Icon(
-                  file.status == FileUploadStatus.uploading
-                      ? Icons.pause_circle_outline_rounded
-                      : Icons.cancel_outlined,
-                  size: 14,
-                  color: isDark ? Colors.white38 : Colors.black38,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                statusLabel,
-                style: GoogleFonts.plusJakartaSans(
-                  fontSize: 9,
-                  fontWeight: FontWeight.w600,
-                  color: isDark ? Colors.white60 : Colors.black54,
-                ),
-              ),
-              Text(
-                '${(file.progress * 100).toStringAsFixed(0)}%',
-                style: GoogleFonts.plusJakartaSans(
-                  fontSize: 9,
-                  fontWeight: FontWeight.w800,
-                  color: themeColor,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: LinearProgressIndicator(
-              value: file.progress,
-              minHeight: 4,
-              backgroundColor: isDark ? Colors.white.withValues(alpha: 0.05) : Colors.black.withValues(alpha: 0.05),
-              valueColor: AlwaysStoppedAnimation<Color>(themeColor),
-            ),
-          ),
-          if (file.uploadSpeed.isNotEmpty && file.status == FileUploadStatus.uploading) ...[
-            const SizedBox(height: 6),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  file.uploadSpeed,
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 8,
-                    color: isDark ? Colors.white38 : Colors.black38,
-                  ),
-                ),
-                Text(
-                  file.timeRemaining,
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 8,
-                    color: isDark ? Colors.white38 : Colors.black38,
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  // READY FOR AI CARD (Success State)
-  Widget _buildReadyCard(BuildContext context, AppFile file) {
-    final themeColor = _getColorForLang(file.language);
-    return Container(
-      width: 270,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: BoxDecoration(
-        color: isDark
-            ? const Color(0xFF131316).withValues(alpha: 0.85)
-            : Colors.white.withValues(alpha: 0.9),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.06)
-              : Colors.black.withValues(alpha: 0.06),
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: themeColor.withValues(alpha: 0.04),
-            blurRadius: 16,
-            offset: const Offset(0, 8),
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          // Futuristic Icon Container
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: themeColor.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: themeColor.withValues(alpha: 0.25),
-              ),
-            ),
-            child: Icon(
-              _getIconForLang(file.language),
-              size: 20,
-              color: themeColor,
-            ),
-          ),
-          const SizedBox(width: 12),
-
-          // Metadata (Name & Size)
-          Expanded(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  file.fileName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: isDark ? Colors.white : Colors.black87,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Row(
-                  children: [
-                    Text(
-                      file.sizeString,
-                      style: GoogleFonts.plusJakartaSans(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w600,
-                        color: isDark ? Colors.white38 : Colors.black38,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF10B981).withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: Text(
-                        'Ready',
-                        style: GoogleFonts.plusJakartaSans(
-                          fontSize: 8,
-                          fontWeight: FontWeight.bold,
-                          color: const Color(0xFF10B981),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-
-          const SizedBox(width: 8),
-
-          // Divider
-          Container(
-            width: 1,
-            height: 32,
-            color: isDark ? Colors.white10 : Colors.black12,
-          ),
-
-          const SizedBox(width: 8),
-
-          // Actions Column
-          Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              // Close/Remove Button
-              GestureDetector(
-                onTap: () => onRemove(file.fileId),
-                child: Container(
-                  padding: const EdgeInsets.all(4),
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? Colors.white.withValues(alpha: 0.03)
-                        : Colors.black.withValues(alpha: 0.03),
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
-                    Icons.close_rounded,
-                    size: 14,
-                    color: isDark ? Colors.white38 : Colors.black45,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-
-              // Analyze Button
-              GestureDetector(
-                onTap: () => onAnalyze(file.fileId),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF6366F1).withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: const Color(0xFF6366F1).withValues(alpha: 0.3),
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(
-                        Icons.auto_awesome_rounded,
-                        size: 11,
-                        color: Color(0xFF818CF8),
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        'Analyze',
-                        style: GoogleFonts.plusJakartaSans(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w800,
-                          color: const Color(0xFF818CF8),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildProjectActionCard() {
-    return InkWell(
-      onTap: onAnalyzeProject,
-      borderRadius: BorderRadius.circular(18),
-      child: Container(
-        width: 170,
-        decoration: BoxDecoration(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.02)
-              : Colors.black.withValues(alpha: 0.01),
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: const Color(0xFF6366F1).withValues(alpha: 0.25),
-            width: 1.5,
-          ),
-        ),
+  void _showQuarantineDialog(BuildContext context) {
+    final palette = AppPalette.of(context);
+    showDialog(
+      context: context,
+      builder: (ctx) => AppModalCard(
+        maxWidth: 400,
         child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: const Color(0xFF6366F1).withValues(alpha: 0.1),
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(
-                Icons.folder_copy_rounded,
-                size: 20,
-                color: Color(0xFF818CF8),
+            Row(
+              children: [
+                Icon(Icons.shield_outlined, size: 20, color: palette.danger),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'File blocked',
+                    style: GoogleFonts.inter(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                      color: palette.text,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Text(
+              widget.file.errorMessage ??
+                  'This file was blocked by security scanning.',
+              style: GoogleFonts.inter(
+                fontSize: 13.5,
+                height: 1.5,
+                color: palette.muted,
               ),
             ),
-            const SizedBox(height: 6),
-            Text(
-              'Analyze Project',
-              style: GoogleFonts.plusJakartaSans(
-                fontSize: 12,
-                fontWeight: FontWeight.w800,
-                color: isDark ? Colors.white70 : Colors.black.withValues(alpha: 0.7),
-              ),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              'Scan workspace',
-              style: GoogleFonts.plusJakartaSans(
-                fontSize: 9,
-                fontWeight: FontWeight.w600,
-                color: isDark ? Colors.white24 : Colors.black38,
+            const SizedBox(height: 20),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  widget.onRemove();
+                },
+                child: Text(
+                  'Remove file',
+                  style: GoogleFonts.inter(
+                    fontWeight: FontWeight.w600,
+                    color: palette.danger,
+                  ),
+                ),
               ),
             ),
           ],
@@ -692,198 +231,168 @@ class FileUploadBar extends StatelessWidget {
     );
   }
 
-  Color _getColorForLang(String lang) {
-    switch (lang.toLowerCase()) {
-      case 'python':
-        return const Color(0xFF38BDF8);
-      case 'dart':
-        return const Color(0xFF0EA5E9);
-      case 'javascript':
-      case 'typescript':
-        return const Color(0xFFFBBF24);
-      case 'html':
-        return const Color(0xFFF97316);
-      case 'css':
-        return const Color(0xFF818CF8);
-      default:
-        return const Color(0xFFA78BFA);
+  Widget _buildLeading(AppPalette palette) {
+    Widget visual;
+    if (_isImage && widget.file.platformFile != null) {
+      final pf = widget.file.platformFile!;
+      if (kIsWeb && pf.bytes != null) {
+        visual = Image.memory(pf.bytes!, fit: BoxFit.cover);
+      } else if (!kIsWeb && pf.path != null) {
+        visual = Image.file(io.File(pf.path!), fit: BoxFit.cover);
+      } else {
+        visual = Icon(Icons.image_outlined, size: 17, color: palette.muted);
+      }
+    } else if (_isError) {
+      visual = Icon(Icons.error_outline_rounded, size: 17, color: palette.danger);
+    } else if (widget.file.status == FileUploadStatus.paused) {
+      visual = Icon(Icons.pause_rounded, size: 17, color: palette.muted);
+    } else {
+      visual = Icon(_fileIcon(), size: 17, color: palette.muted);
     }
-  }
 
-  IconData _getIconForLang(String lang) {
-    switch (lang.toLowerCase()) {
-      case 'python':
-        return Icons.terminal_rounded;
-      case 'dart':
-        return Icons.flutter_dash_rounded;
-      case 'javascript':
-      case 'typescript':
-        return Icons.javascript_rounded;
-      case 'html':
-        return Icons.html_rounded;
-      case 'css':
-        return Icons.css_rounded;
-      default:
-        return Icons.description_outlined;
-    }
-  }
-
-  Widget _buildQuarantinedCard(BuildContext context, AppFile file) {
     return Container(
-      width: 270,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      width: 32,
+      height: 32,
       decoration: BoxDecoration(
-        color: const Color(0xFF450A0A).withValues(alpha: 0.8), // Deep Red
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: const Color(0xFFEF4444),
-          width: 1.5,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: const Color(0xFFEF4444).withValues(alpha: 0.15),
-            blurRadius: 10,
-            spreadRadius: 1,
-          )
-        ],
+        color: palette.surface,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: palette.border),
       ),
-      child: Row(
+      clipBehavior: Clip.antiAlias,
+      child: Stack(
+        alignment: Alignment.center,
         children: [
-          Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: const Color(0xFFEF4444).withValues(alpha: 0.15),
-              shape: BoxShape.circle,
-            ),
-            child: Animate(
-              onPlay: (c) => c.repeat(reverse: true),
-              child: const Icon(
-                Icons.gpp_bad_rounded,
-                size: 20,
-                color: Color(0xFFF87171),
-              ),
-            ).scale(
-              begin: const Offset(1, 1),
-              end: const Offset(1.15, 1.15),
-              duration: const Duration(milliseconds: 1000),
+          Positioned.fill(
+            child: Opacity(
+              opacity: _isProcessing ? 0.35 : 1.0,
+              child: Center(child: visual),
             ),
           ),
-          const SizedBox(width: 12),
-          Expanded(
+          if (_isProcessing)
+            SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                value: widget.file.progress > 0 && widget.file.progress < 1
+                    ? widget.file.progress
+                    : null,
+                color: palette.accent,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final file = widget.file;
+
+    final chip = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 52, maxHeight: 54, maxWidth: 220),
+      child: Material(
+        color: palette.chipSurface,
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () => _onChipTap(context),
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: _isError
+                    ? palette.danger.withValues(alpha: 0.45)
+                    : palette.border,
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
             child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  file.fileName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.white,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  'QUARANTINED',
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 9,
-                    fontWeight: FontWeight.w900,
-                    color: const Color(0xFFEF4444),
-                    letterSpacing: 0.5,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                GestureDetector(
-                  onTap: () {
-                    showDialog(
-                      context: context,
-                      builder: (ctx) => AlertDialog(
-                        backgroundColor: const Color(0xFF1E1E24),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                        title: Row(
-                          children: [
-                            const Icon(Icons.shield_outlined, color: Color(0xFFEF4444)),
-                            const SizedBox(width: 8),
-                            Text(
-                              'Security Threat Quarantine',
-                              style: GoogleFonts.plusJakartaSans(
-                                color: Colors.white,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 16,
-                              ),
-                            ),
-                          ],
-                        ),
-                        content: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'The security gateway isolated this file due to potential hazards.',
-                              style: GoogleFonts.inter(color: Colors.white70, fontSize: 13),
-                            ),
-                            const SizedBox(height: 12),
-                            Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: Colors.black26,
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(color: Colors.white10),
-                              ),
-                              child: Text(
-                                file.errorMessage ?? 'Malware payload detected.',
-                                style: GoogleFonts.firaCode(
-                                  color: const Color(0xFFF87171),
-                                  fontSize: 11,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        actions: [
-                          TextButton(
-                            onPressed: () {
-                              Navigator.pop(ctx);
-                              onRemove(file.fileId);
-                            },
-                            style: TextButton.styleFrom(foregroundColor: const Color(0xFFEF4444)),
-                            child: const Text('Dismiss & Discard'),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.08),
-                      borderRadius: BorderRadius.circular(4),
-                    ),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(Icons.info_outline_rounded, size: 10, color: Colors.white60),
-                        const SizedBox(width: 4),
-                        Text(
-                          'View Threat',
-                          style: GoogleFonts.plusJakartaSans(
-                            fontSize: 8,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.white70,
+                        _buildLeading(palette),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                file.fileName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: GoogleFonts.inter(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
+                                  color: palette.text,
+                                ),
+                              ),
+                              Text(
+                                _secondaryLabel(),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: GoogleFonts.inter(
+                                  fontSize: 11,
+                                  color: _isError ? palette.danger : palette.muted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Tooltip(
+                          message: 'Remove ${file.fileName}',
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: widget.onRemove,
+                            child: Padding(
+                              padding: const EdgeInsets.all(3),
+                              child: Icon(
+                                Icons.close_rounded,
+                                size: 14,
+                                color: palette.muted,
+                              ),
+                            ),
                           ),
                         ),
                       ],
                     ),
                   ),
                 ),
+                AnimatedOpacity(
+                  opacity: _isProcessing ? 1.0 : 0.0,
+                  duration: disableAnimations
+                      ? Duration.zero
+                      : const Duration(milliseconds: 150),
+                  child: SizedBox(
+                    height: 2,
+                    child: LinearProgressIndicator(
+                      value: file.progress > 0 ? file.progress : null,
+                      minHeight: 2,
+                      backgroundColor: Colors.transparent,
+                      valueColor: AlwaysStoppedAnimation<Color>(palette.accent),
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
-        ],
+        ),
       ),
+    );
+
+    if (disableAnimations) return chip;
+    return FadeTransition(
+      opacity: _fade,
+      child: ScaleTransition(scale: _scale, child: chip),
     );
   }
 }

@@ -2,14 +2,19 @@ import logging
 import hashlib
 import hmac
 import secrets
+import time
 from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, HTTPException, status, Depends, Request
+from pymongo.errors import DuplicateKeyError
 from app.database import get_db
 from app.limiter import limiter
-from app.models.user import UserCreate, Token
+from app.models.user import UserCreate, UserLogin, Token
 from app.services import auth_service
 from app.config import get_settings
 from app.services.device_detector import parse_device_info
+from app.services.redis_service import redis_service
+from app.services.socket_manager import manager as socket_manager
+from app.routes.deps import get_current_user_id, get_current_token_hash
 from uuid import uuid4
 from pydantic import BaseModel
 from typing import Literal
@@ -58,11 +63,38 @@ async def register_session(db, request: Request, user_id: str, access_token: str
 class GoogleLoginRequest(BaseModel):
     id_token: str
 
-class ForgotPasswordRequest(BaseModel):
-    email: str
-
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+
+_failed_logins: dict[str, list[float]] = {}
+_LOCKOUT_LIMIT = 5
+_LOCKOUT_WINDOW_S = 900
+
+
+async def _is_login_locked(email: str) -> bool:
+    if redis_service._redis:
+        count = await redis_service.get(f"login_fail:{email}")
+        return int(count or 0) >= _LOCKOUT_LIMIT
+    now = time.time()
+    attempts = [t for t in _failed_logins.get(email, []) if t > now - _LOCKOUT_WINDOW_S]
+    _failed_logins[email] = attempts
+    return len(attempts) >= _LOCKOUT_LIMIT
+
+
+async def _record_login_failure(email: str) -> None:
+    if redis_service._redis:
+        count = int(await redis_service.get(f"login_fail:{email}") or 0) + 1
+        await redis_service.set(f"login_fail:{email}", count, expire_seconds=_LOCKOUT_WINDOW_S)
+        return
+    now = time.time()
+    attempts = [t for t in _failed_logins.get(email, []) if t > now - _LOCKOUT_WINDOW_S]
+    attempts.append(now)
+    _failed_logins[email] = attempts
+
+
+async def _clear_login_failures(email: str) -> None:
+    _failed_logins.pop(email, None)
+    await redis_service.delete(f"login_fail:{email}")
 
 
 def _hash_otp(code: str) -> str:
@@ -74,147 +106,166 @@ def _hash_otp(code: str) -> str:
 async def register(request: Request, user_in: UserCreate):
     """Register a new user."""
     db = await get_db()
-    
-    # Check if user exists
-    existing_user = await db.users.find_one({"email": user_in.email})
-    if existing_user:
-        # SECURITY FIX: Generic message to prevent username enumeration
+    email = user_in.email.strip().lower()
+
+    if await db.users.find_one({"email": email}, {"_id": 1}):
         raise HTTPException(
             status_code=400,
-            detail="Registration could not be completed. Please check your details or try logging in."
+            detail="Registration could not be completed. Please check your details or try logging in.",
         )
-    
-    # Create user
+
     user_id = str(uuid4())
     hashed_password = auth_service.get_password_hash(user_in.password)
-    
+    now = datetime.now(timezone.utc)
     user_dict = {
         "_id": user_id,
-        "email": user_in.email,
+        "email": email,
         "full_name": user_in.full_name,
         "hashed_password": hashed_password,
-        "created_at": datetime.now(timezone.utc),
-        "updated_at": datetime.now(timezone.utc),
+        "email_verified": False,
+        "auth_provider": "password",
+        "created_at": now,
+        "updated_at": now,
     }
-    
-    await db.users.insert_one(user_dict)
-    
-    # Create token
+
+    try:
+        await db.users.insert_one(user_dict)
+    except DuplicateKeyError:
+        raise HTTPException(
+            status_code=400,
+            detail="Registration could not be completed. Please check your details or try logging in.",
+        )
+
     access_token = auth_service.create_access_token(subject=user_id)
-    
-    # Register active session
-    await register_session(db, request, user_id, access_token)
-    
+    try:
+        await register_session(db, request, user_id, access_token)
+    except Exception:
+        await db.users.delete_one({"_id": user_id})
+        raise
+
     return Token(
         access_token=access_token,
         token_type="bearer",
         user_id=user_id,
-        email=user_in.email,
-        full_name=user_in.full_name
+        email=email,
+        full_name=user_in.full_name,
     )
 
 @router.post("/login", response_model=Token)
 @limiter.limit("10/minute")
-async def login(request: Request, user_in: UserCreate): # Using same schema for simplicity
+async def login(request: Request, user_in: UserLogin):
     """Login with email and password."""
     db = await get_db()
-    
-    user = await db.users.find_one({"email": user_in.email})
-    
-    # Security: Check if user exists and reject empty passwords
-    if not user or not user_in.password or not user.get("hashed_password"):
+    email = user_in.email.strip().lower()
+
+    if await _is_login_locked(email):
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password",
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed login attempts. Please try again later.",
         )
 
-    if not auth_service.verify_password(user_in.password, user["hashed_password"]):
+    user = await db.users.find_one({"email": email})
+    if not user or not user_in.password or not user.get("hashed_password") or not auth_service.verify_password(user_in.password, user["hashed_password"]):
+        await _record_login_failure(email)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    
-    # Create token
+
+    await _clear_login_failures(email)
     access_token = auth_service.create_access_token(subject=user["_id"])
-    
-    # Register active session
     await register_session(db, request, user["_id"], access_token)
-    
+
     return Token(
         access_token=access_token,
         token_type="bearer",
         user_id=user["_id"],
         email=user["email"],
-        full_name=user.get("full_name")
+        full_name=user.get("full_name"),
     )
 
 @router.post("/google", response_model=Token)
+@limiter.limit("10/minute")
 async def google_login(request: Request, body_req: GoogleLoginRequest):
     """Verify Google token and login/register user."""
     db = await get_db()
-    
+
     try:
-        # Verify token with Google
         id_info = await auth_service.verify_google_token(body_req.id_token)
-        
-        # SECURITY FIX: Ensure the email is verified before merging or creating an account
         if not id_info.get("email_verified"):
             raise HTTPException(status_code=400, detail="Security: Unverified Google email address.")
 
-        email = id_info['email']
-        name = id_info.get('name')
-        picture = id_info.get('picture') # ASSET FIX: Capture profile image URL
-        
-        # Check if user exists
+        email = id_info["email"].strip().lower()
+        name = id_info.get("name")
+        picture = id_info.get("picture")
+
         user = await db.users.find_one({"email": email})
-        
         if not user:
-            # Register new user from Google info
             user_id = str(uuid4())
+            now = datetime.now(timezone.utc)
             user = {
                 "_id": user_id,
                 "email": email,
                 "full_name": name,
-                "picture_url": picture, # ASSET FIX: Capture profile image URL
-                "hashed_password": auth_service.get_password_hash(str(uuid4())), 
-                "created_at": datetime.now(timezone.utc),
-                "updated_at": datetime.now(timezone.utc),
+                "picture_url": picture,
+                "hashed_password": auth_service.get_password_hash(str(uuid4())),
+                "email_verified": True,
+                "auth_provider": "google",
+                "created_at": now,
+                "updated_at": now,
             }
-            await db.users.insert_one(user)
+            try:
+                await db.users.insert_one(user)
+            except DuplicateKeyError:
+                user = await db.users.find_one({"email": email})
         else:
-            # ASSET FIX: Update existing user's picture if it changed
+            updates = {}
             if user.get("picture_url") != picture:
-                await db.users.update_one(
-                    {"_id": user["_id"]},
-                    {"$set": {"picture_url": picture, "updated_at": datetime.now(timezone.utc)}}
-                )
+                updates["picture_url"] = picture
                 user["picture_url"] = picture
-        
-        # Create our custom JWT
+            if not user.get("email_verified"):
+                updates["email_verified"] = True
+            if updates:
+                updates["updated_at"] = datetime.now(timezone.utc)
+                await db.users.update_one({"_id": user["_id"]}, {"$set": updates})
+
         access_token = auth_service.create_access_token(subject=user["_id"])
-        
-        # Register active session
         await register_session(db, request, user["_id"], access_token)
-        
+
         return Token(
             access_token=access_token,
             token_type="bearer",
             user_id=user["_id"],
             email=email,
             full_name=name,
-            picture_url=picture
+            picture_url=picture,
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Google login failed: {e}")
-        # SECURITY FIX: Generic error message
         raise HTTPException(status_code=401, detail="Authentication with Google failed. Please try again.")
+
+
+@router.post("/logout")
+async def logout(
+    current_user_id: str = Depends(get_current_user_id),
+    current_token_hash: str = Depends(get_current_token_hash),
+):
+    """Revoke the current session server-side, blacklist the token, and close its WebSockets."""
+    db = await get_db()
+    await db.user_sessions.update_one(
+        {"user_id": current_user_id, "session_token_hash": current_token_hash},
+        {"$set": {"revoked": True, "is_active": False, "updated_at": datetime.now(timezone.utc)}},
+    )
+    await redis_service.set(f"revoked_token:{current_token_hash}", True, expire_seconds=86400)
+    await socket_manager.disconnect_session(current_token_hash)
+    return {"status": "success", "message": "Logged out successfully"}
 
 # ──────────────────────────────────────────────────────────────────────────
 # Enterprise Account & Profile REST Endpoints
 # ──────────────────────────────────────────────────────────────────────────
-
-from app.routes.deps import get_current_user_id
 
 class ProfileUpdateRequest(BaseModel):
     full_name: str
@@ -231,9 +282,6 @@ class SecurityUpdateRequest(BaseModel):
 
 class SendCodeRequest(BaseModel):
     email: str
-
-class SessionRevokeRequest(BaseModel):
-    session_id: str
 
 class AiSettingsUpdateRequest(BaseModel):
     temperature: float = None
@@ -272,61 +320,7 @@ async def get_profile(current_user_id: str = Depends(get_current_user_id)):
     user = await db.users.find_one({"_id": current_user_id})
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
-        
-    # Standardize metadata default states dynamically on read for compatibility
-    updated = False
-    set_fields = {}
-    
-    if "two_factor" not in user:
-        user["two_factor"] = False
-        set_fields["two_factor"] = False
-        updated = True
-    if "biometric" not in user:
-        user["biometric"] = True
-        set_fields["biometric"] = True
-        updated = True
-    if "connections" not in user:
-        user["connections"] = {
-            "Google": True,
-            "GitHub": False,
-            "OpenRouter": True,
-            "Groq": True
-        }
-        set_fields["connections"] = user["connections"]
-        updated = True
-    if "usage" not in user:
-        user["usage"] = {
-            "used": 4210891,
-            "limit": 10000000
-        }
-        set_fields["usage"] = user["usage"]
-        updated = True
-    if "active_sessions" not in user:
-        user["active_sessions"] = []
-        set_fields["active_sessions"] = user["active_sessions"]
-        updated = True
-    if "anomaly_logs" not in user:
-        user["anomaly_logs"] = []
-        set_fields["anomaly_logs"] = user["anomaly_logs"]
-        updated = True
-        
-    if "ai_settings" not in user:
-        user["ai_settings"] = {
-            "temperature": 0.7,
-            "max_tokens": 4096.0,
-            "creativity": 0.6,
-            "streaming": True,
-            "autonomous_mode": False,
-            "debate_mode": False,
-            "rag_context": True,
-            "memory_persist": False
-        }
-        set_fields["ai_settings"] = user["ai_settings"]
-        updated = True
-        
-    if updated:
-        await db.users.update_one({"_id": current_user_id}, {"$set": set_fields})
-        
+
     return {
         "status": "success",
         "full_name": user.get("full_name", "Code Genie User"),
@@ -334,11 +328,20 @@ async def get_profile(current_user_id: str = Depends(get_current_user_id)):
         "picture_url": user.get("picture_url"),
         "two_factor": user.get("two_factor", False),
         "biometric": user.get("biometric", True),
-        "connections": user.get("connections"),
-        "usage": user.get("usage"),
-        "active_sessions": user.get("active_sessions"),
-        "anomaly_logs": user.get("anomaly_logs"),
-        "ai_settings": user.get("ai_settings")
+        "connections": user.get("connections", {}),
+        "usage": user.get("usage", {"used": 0, "limit": 0}),
+        "active_sessions": user.get("active_sessions", []),
+        "anomaly_logs": user.get("anomaly_logs", []),
+        "ai_settings": user.get("ai_settings", {
+            "temperature": 0.7,
+            "max_tokens": 4096.0,
+            "creativity": 0.6,
+            "streaming": True,
+            "autonomous_mode": False,
+            "debate_mode": False,
+            "rag_context": True,
+            "memory_persist": False,
+        }),
     }
 
 @router.post("/profile/update")

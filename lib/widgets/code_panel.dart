@@ -8,6 +8,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'code_execution_panel.dart';
 import '../providers/chat_provider.dart';
+import '../theme/app_palette.dart';
 
 class CodePanel extends StatefulWidget {
   final String code;
@@ -53,7 +54,7 @@ class _CodePanelState extends State<CodePanel> {
       if (hasHTML && widget.code.trim().isNotEmpty) {
         _webController = WebViewController()
           ..setJavaScriptMode(JavaScriptMode.unrestricted)
-          ..setBackgroundColor(widget.isDark ? const Color(0xFF0F172A) : Colors.white)
+          ..setBackgroundColor(widget.isDark ? AppPalette.dark.bg : AppPalette.light.surface)
           ..loadHtmlString(widget.code);
         _isPreviewReady = true;
       } else {
@@ -116,12 +117,11 @@ class _CodePanelState extends State<CodePanel> {
   }
 
   void _showSnackBar(BuildContext context, String msg, {bool isError = false}) {
+    final palette = AppPalette.of(context);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(msg, style: GoogleFonts.inter(fontWeight: FontWeight.w600)),
-        backgroundColor: isError ? const Color(0xFFEF4444) : const Color(0xFF10B981),
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        content: Text(msg, style: GoogleFonts.inter(fontWeight: FontWeight.w500)),
+        backgroundColor: isError ? palette.danger : palette.surface,
       ),
     );
   }
@@ -129,26 +129,23 @@ class _CodePanelState extends State<CodePanel> {
   @override
   Widget build(BuildContext context) {
     final cp = context.watch<ChatProvider>();
+    final palette = AppPalette.of(context);
 
     if (widget.code.isEmpty && !cp.isWebMode) {
       return Container(
         width: 400,
-        color: widget.isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9),
+        color: palette.background,
         child: Center(
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(
-                Icons.code_rounded,
-                size: 48,
-                color: widget.isDark ? Colors.white10 : Colors.black12,
-              ),
-              const SizedBox(height: 16),
+              Icon(Icons.code_rounded, size: 40, color: palette.muted),
+              const SizedBox(height: 12),
               Text(
                 'No code generated yet',
-                style: GoogleFonts.plusJakartaSans(
-                  color: widget.isDark ? Colors.white24 : Colors.black26,
-                  fontWeight: FontWeight.w600,
+                style: GoogleFonts.inter(
+                  color: palette.muted,
+                  fontWeight: FontWeight.w500,
                 ),
               ),
             ],
@@ -160,31 +157,27 @@ class _CodePanelState extends State<CodePanel> {
     return Container(
       width: 500,
       decoration: BoxDecoration(
-        color: widget.isDark ? const Color(0xFF0F172A) : Colors.white,
-        border: Border(
-          left: BorderSide(
-            color: widget.isDark
-                ? Colors.white.withValues(alpha: 0.06)
-                : Colors.black.withValues(alpha: 0.08),
-          ),
-        ),
+        color: palette.surface,
+        border: Border(left: BorderSide(color: palette.border)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _buildHeader(context, cp),
-          if (!cp.isWebMode) _buildActionBar(context, cp),
+          _buildHeader(context, palette),
+          if (!cp.isWebMode) _buildActionBar(context, cp, palette),
           Expanded(
-            child: cp.isWebMode ? _buildWebView(context) : _buildCodeArea(),
+            child: cp.isWebMode
+                ? _buildWebView(context, palette)
+                : _buildCodeArea(palette),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildCodeArea() {
+  Widget _buildCodeArea(AppPalette palette) {
     return Container(
-      color: widget.isDark ? const Color(0xFF0F172A) : Colors.white,
+      color: palette.background,
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
         child: SelectableText(
@@ -192,45 +185,36 @@ class _CodePanelState extends State<CodePanel> {
           style: GoogleFonts.jetBrainsMono(
             fontSize: 13,
             height: 1.5,
-            color: widget.isDark
-                ? const Color(0xFFE2E8F0)
-                : const Color(0xFF1E293B),
+            color: palette.text,
           ),
         ),
       ),
     );
   }
 
-  Widget _buildWebView(BuildContext context) {
+  Widget _buildWebView(BuildContext context, AppPalette palette) {
     if (kIsWeb) {
-      return Container(
+      return Padding(
         padding: const EdgeInsets.all(24),
         child: Center(
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const Icon(
-                Icons.web_rounded,
-                size: 48,
-                color: Color(0xFF6366F1),
-              ),
-              const SizedBox(height: 16),
+              Icon(Icons.web_rounded, size: 40, color: palette.accent),
+              const SizedBox(height: 14),
               Text(
-                'Web Mode Preview Active',
-                style: GoogleFonts.plusJakartaSans(
+                'Web preview',
+                style: GoogleFonts.inter(
                   fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  color: widget.isDark ? Colors.white : Colors.black,
+                  fontWeight: FontWeight.w600,
+                  color: palette.text,
                 ),
               ),
               const SizedBox(height: 8),
               Text(
-                'Web preview rendering is optimized for native app devices. Copy or download the HTML code to view it directly in your browser.',
+                'Live preview runs on native devices. Copy or download the HTML to open in a browser.',
                 textAlign: TextAlign.center,
-                style: GoogleFonts.inter(
-                  fontSize: 13,
-                  color: widget.isDark ? Colors.white38 : Colors.black38,
-                ),
+                style: GoogleFonts.inter(fontSize: 13, color: palette.muted),
               ),
             ],
           ),
@@ -242,36 +226,28 @@ class _CodePanelState extends State<CodePanel> {
       return WebViewWidget(controller: _webController!);
     }
 
-    return Container(
+    return Padding(
       padding: const EdgeInsets.all(20),
       child: Column(
         children: [
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             decoration: BoxDecoration(
-              color: widget.isDark
-                  ? Colors.white.withValues(alpha: 0.05)
-                  : Colors.black.withValues(alpha: 0.05),
+              color: palette.chipSurface,
               borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: palette.border),
             ),
             child: Row(
               children: [
-                const Icon(Icons.lock_rounded, size: 12, color: Colors.greenAccent),
+                Icon(Icons.lock_outline, size: 14, color: palette.accent),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     'Preview target not connected',
-                    style: GoogleFonts.inter(
-                      fontSize: 11,
-                      color: widget.isDark ? Colors.white38 : Colors.black38,
-                    ),
+                    style: GoogleFonts.inter(fontSize: 12, color: palette.muted),
                   ),
                 ),
-                Icon(
-                  Icons.refresh_rounded,
-                  size: 14,
-                  color: widget.isDark ? Colors.white38 : Colors.black38,
-                ),
+                Icon(Icons.refresh_rounded, size: 15, color: palette.muted),
               ],
             ),
           ),
@@ -282,35 +258,29 @@ class _CodePanelState extends State<CodePanel> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   Container(
-                    width: 80,
-                    height: 80,
+                    width: 64,
+                    height: 64,
                     decoration: BoxDecoration(
-                      color: const Color(0xFF6366F1).withValues(alpha: 0.1),
+                      color: palette.chipSurface,
                       shape: BoxShape.circle,
+                      border: Border.all(color: palette.border),
                     ),
-                    child: const Icon(
-                      Icons.web_rounded,
-                      size: 40,
-                      color: Color(0xFF6366F1),
-                    ),
+                    child: Icon(Icons.web_rounded, size: 30, color: palette.accent),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 14),
                   Text(
-                    'HTML Preview Not Loaded',
-                    style: GoogleFonts.plusJakartaSans(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w700,
-                      color: widget.isDark ? Colors.white : Colors.black,
+                    'HTML preview not loaded',
+                    style: GoogleFonts.inter(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                      color: palette.text,
                     ),
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Ensure the generated code is a valid HTML web page structure to automatically load a live sandboxed web view.',
+                    'Generate valid HTML to preview it inside the sandbox.',
                     textAlign: TextAlign.center,
-                    style: GoogleFonts.inter(
-                      fontSize: 13,
-                      color: widget.isDark ? Colors.white38 : Colors.black38,
-                    ),
+                    style: GoogleFonts.inter(fontSize: 13, color: palette.muted),
                   ),
                 ],
               ),
@@ -321,72 +291,67 @@ class _CodePanelState extends State<CodePanel> {
     );
   }
 
-  Widget _buildHeader(BuildContext context, ChatProvider cp) {
+  Widget _buildHeader(BuildContext context, AppPalette palette) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      color: widget.isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      color: palette.chipSurface,
       child: Row(
         children: [
-          Icon(
-            Icons.terminal_rounded,
-            size: 18,
-            color: widget.isDark ? Colors.white70 : Colors.black54,
-          ),
-          const SizedBox(width: 10),
+          Icon(Icons.terminal_rounded, size: 17, color: palette.muted),
+          const SizedBox(width: 8),
           Text(
-            widget.language.toUpperCase(),
-            style: GoogleFonts.plusJakartaSans(
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              color: widget.isDark ? Colors.white70 : Colors.black54,
-              letterSpacing: 1.0,
+            widget.language.toLowerCase(),
+            style: GoogleFonts.jetBrainsMono(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: palette.text,
             ),
           ),
           const Spacer(),
           IconButton(
-            icon: const Icon(Icons.download_rounded, size: 18),
+            icon: Icon(Icons.download_rounded, size: 18, color: palette.muted),
             onPressed: () => _handleDownload(context),
-            tooltip: 'Download as file',
+            tooltip: 'Download file',
           ),
           IconButton(
-            icon: const Icon(Icons.copy_rounded, size: 18),
+            icon: Icon(Icons.copy_rounded, size: 18, color: palette.muted),
             onPressed: () {
               Clipboard.setData(ClipboardData(text: widget.code));
               _showSnackBar(context, 'Code copied to clipboard.');
             },
-            tooltip: 'Copy Code',
+            tooltip: 'Copy code',
           ),
         ],
       ),
     );
   }
 
-  Widget _buildActionBar(BuildContext context, ChatProvider cp) {
+  Widget _buildActionBar(
+    BuildContext context,
+    ChatProvider cp,
+    AppPalette palette,
+  ) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: widget.isDark ? const Color(0xFF0F172A) : Colors.white,
-        border: Border(
-          bottom: BorderSide(
-            color: widget.isDark
-                ? Colors.white.withValues(alpha: 0.06)
-                : Colors.black.withValues(alpha: 0.08),
-          ),
-        ),
+        color: palette.surface,
+        border: Border(bottom: BorderSide(color: palette.border)),
       ),
       child: Row(
         children: [
           _buildActionChip(
-            label: 'RUN',
+            palette: palette,
+            label: 'Run',
             icon: Icons.play_arrow_rounded,
-            color: const Color(0xFF10B981),
+            color: palette.accent,
             onTap: () => _showExecutionPanel(context),
           ),
           const SizedBox(width: 8),
           _buildActionChip(
-            label: 'FIX',
-            icon: Icons.bug_report_rounded,
-            color: const Color(0xFFF43F5E),
+            palette: palette,
+            label: 'Fix',
+            icon: Icons.bug_report_outlined,
+            color: palette.danger,
             onTap: () => cp.fixCode(widget.code, widget.language),
           ),
         ],
@@ -405,6 +370,7 @@ class _CodePanelState extends State<CodePanel> {
   }
 
   Widget _buildActionChip({
+    required AppPalette palette,
     required String label,
     required IconData icon,
     required Color color,
@@ -412,26 +378,24 @@ class _CodePanelState extends State<CodePanel> {
   }) {
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(12),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.1),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: color.withValues(alpha: 0.2)),
+          color: color.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(12),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 14, color: color),
-            const SizedBox(width: 6),
+            Icon(icon, size: 15, color: color),
+            const SizedBox(width: 5),
             Text(
               label,
-              style: GoogleFonts.plusJakartaSans(
-                fontSize: 10,
-                fontWeight: FontWeight.w800,
+              style: GoogleFonts.inter(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
                 color: color,
-                letterSpacing: 0.5,
               ),
             ),
           ],

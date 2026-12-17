@@ -9,9 +9,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:hive/hive.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../models/chat.dart';
 import '../models/message.dart';
 import '../models/app_file.dart';
+import '../models/stream_chunk.dart';
 import '../services/api_service.dart';
 import 'package:file_picker/file_picker.dart';
 import '../services/stream_service.dart';
@@ -30,9 +32,35 @@ List<Map<String, String>> _parseCodeBlocks(String content) {
 
 /// Main state management for chat functionality.
 class ChatProvider extends ChangeNotifier {
-  final ApiService _apiService = ApiService();
-  final StreamService _streamService = StreamService();
-  final WebSocketService _wsService = WebSocketService();
+  static const String noAiFallbackMessage = AiStreamService.fallbackMessage;
+
+  final ApiService _apiService;
+  final AiStreamService _streamService;
+  final WebSocketService _wsService;
+  final Duration _aiTimeout;
+
+  ChatProvider({
+    ApiService? apiService,
+    AiStreamService? streamService,
+    WebSocketService? wsService,
+    Duration aiTimeout = AiStreamService.defaultInitialTimeout,
+  }) : _apiService = apiService ?? ApiService(aiTimeout: aiTimeout),
+       _streamService = streamService ?? StreamService(initialTimeout: aiTimeout),
+       _wsService = wsService ?? WebSocketService(),
+       _aiTimeout = aiTimeout;
+
+  /// Emits accumulated text for only the actively streaming assistant message,
+  /// avoiding full list rebuilds on every incoming token.
+  final ValueNotifier<String> streamingText = ValueNotifier<String>('');
+  String? _streamingMessageId;
+  String? get streamingMessageId => _streamingMessageId;
+
+  bool _isOffline = false;
+  bool get isOffline => _isOffline;
+
+  String _lastPrompt = '';
+  String _lastCode = '';
+  String _lastError = '';
 
   // State
   List<Chat> _chats = [];
@@ -76,8 +104,11 @@ class ChatProvider extends ChangeNotifier {
       _messages.removeLast();
     }
     
+    _streamingMessageId = null;
+    streamingText.value = '';
     _isStreaming = false;
     _isOrchestrating = false;
+    _isOffline = false;
     _currentContextStatus = null;
     _cancelHeartbeat();
     _activityLabel = 'Rate Limited';
@@ -129,8 +160,11 @@ class ChatProvider extends ChangeNotifier {
     _heartbeatTimer = null;
     _isStalled = false;
     _currentContextStatus = null;
+    _streamingMessageId = null;
+    streamingText.value = '';
     _isStreaming = false;
     _isOrchestrating = false;
+    _isOffline = false;
     _streamSubscription?.cancel();
     _streamSubscription = null;
 
@@ -141,7 +175,13 @@ class ChatProvider extends ChangeNotifier {
     _chats = [];
     _messages = [];
     _currentChatId = null;
+    _useParallelOrchestration = false;
+    _isMissionMode = false;
+    _chatModeCache.clear();
     _errorMessage = null;
+    _latestCode = '';
+    _latestLanguage = 'python';
+    _selectedFiles = [];
     _codeCache.clear();
 
     _wsSubscription?.cancel();
@@ -312,6 +352,7 @@ class ChatProvider extends ChangeNotifier {
   }
 
   Future<void> initialize() async {
+    await _loadModePrefs(_currentChatId);
     await loadChats();
   }
 
@@ -413,8 +454,11 @@ class ChatProvider extends ChangeNotifier {
   void handleSessionExpired() {
     if (_isSessionExpired) return;
     _isSessionExpired = true;
+    _streamingMessageId = null;
+    streamingText.value = '';
     _isStreaming = false;
     _isOrchestrating = false;
+    _isOffline = false;
     _activityLabel = 'Session Expired';
     _cancelHeartbeat();
     _wsSubscription?.cancel();
@@ -434,7 +478,13 @@ class ChatProvider extends ChangeNotifier {
     _chats = [];
     _messages = [];
     _currentChatId = null;
+    _useParallelOrchestration = false;
+    _isMissionMode = false;
+    _chatModeCache.clear();
     _errorMessage = null;
+    _latestCode = '';
+    _latestLanguage = 'python';
+    _selectedFiles = [];
     _codeCache.clear();
     _selectedFiles = [];
     _latestCode = '';
@@ -482,8 +532,9 @@ class ChatProvider extends ChangeNotifier {
       }
     } catch (e) {
       debugPrint('Error decoding JWT token: $e');
+      return true;
     }
-    return false; // Safe fallback
+    return false;
   }
 
   Future<void> loadChats() async {
@@ -567,7 +618,10 @@ class ChatProvider extends ChangeNotifier {
     if (_currentChatId == chatId) {
       _currentChatId = null;
       _messages = [];
+      _useParallelOrchestration = false;
+      _isMissionMode = false;
     }
+    unawaited(_removeModePrefs(chatId));
     notifyListeners();
 
     try {
@@ -598,8 +652,12 @@ class ChatProvider extends ChangeNotifier {
   Future<void> openChat(String chatId) async {
     _currentChatId = chatId;
     _messages = []; // Clear instantly to enable immediate UI switch
+    // Reset mode flags immediately so another chat's mode never bleeds over.
+    _useParallelOrchestration = false;
+    _isMissionMode = false;
     _isLoading = true;
     notifyListeners();
+    await _loadModePrefs(chatId);
     await loadMessages(chatId);
     _isLoading = false;
     notifyListeners();
@@ -608,8 +666,38 @@ class ChatProvider extends ChangeNotifier {
   void newChat() {
     _currentChatId = null;
     _messages = [];
+    _streamingMessageId = null;
+    streamingText.value = '';
     _errorMessage = null;
+    _useParallelOrchestration = false;
+    _isMissionMode = false;
+    unawaited(_saveModePrefs(null));
     notifyListeners();
+  }
+
+  void setOffline(bool offline) {
+    if (_isOffline == offline) return;
+    _isOffline = offline;
+    notifyListeners();
+  }
+
+  void setMessageFeedback(String messageId, int feedback) {
+    final idx = _messages.indexWhere((m) => m.messageId == messageId);
+    if (idx == -1) return;
+    final current = _messages[idx].feedback;
+    final next = current == feedback ? 0 : feedback;
+    _messages[idx] = _messages[idx].copyWith(feedback: next);
+    notifyListeners();
+  }
+
+  bool _looksLikeOfflineError(Object error) {
+    final msg = error.toString().toLowerCase();
+    return msg.contains('connection error') ||
+        msg.contains('connection timed out') ||
+        msg.contains('socketexception') ||
+        msg.contains('clientexception') ||
+        msg.contains('failed to fetch') ||
+        msg.contains('network is unreachable');
   }
 
   bool _useParallelOrchestration = false;
@@ -620,21 +708,99 @@ class ChatProvider extends ChangeNotifier {
   bool get isMissionMode => _isMissionMode;
   bool get isWebMode => _isWebMode;
 
-  void toggleParallelOrchestration() {
-    _useParallelOrchestration = !_useParallelOrchestration;
+  final Map<String, ({bool plan, bool deep})> _chatModeCache = {};
+
+  static String _chatKey(String? chatId) => chatId ?? 'draft';
+  static String _planKey(String? chatId) => 'chat_plan_mode_${_chatKey(chatId)}';
+  static String _deepKey(String? chatId) => 'chat_deep_mode_${_chatKey(chatId)}';
+
+  Future<void> _loadModePrefs(String? chatId) async {
+    final key = _chatKey(chatId);
+    final cached = _chatModeCache[key];
+    if (cached != null) {
+      _isMissionMode = cached.plan;
+      _useParallelOrchestration = cached.deep;
+      notifyListeners();
+      return;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (_currentChatId != chatId) return;
+      final plan = prefs.getBool(_planKey(chatId)) ?? false;
+      final deep = prefs.getBool(_deepKey(chatId)) ?? false;
+      // Ensure mutually exclusive even if stale storage had both true.
+      final resolvedPlan = (plan && deep) ? false : plan;
+      _chatModeCache[key] = (plan: resolvedPlan, deep: deep);
+      _isMissionMode = resolvedPlan;
+      _useParallelOrchestration = deep;
+      notifyListeners();
+    } catch (_) {
+      // Leave safe false defaults in tests or restricted storage.
+    }
+  }
+
+  Future<void> _saveModePrefs(String? chatId) async {
+    final key = _chatKey(chatId);
+    _chatModeCache[key] = (
+      plan: _isMissionMode,
+      deep: _useParallelOrchestration,
+    );
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final latest = _chatModeCache[key];
+      if (latest == null) return;
+      await prefs.setBool(_planKey(chatId), latest.plan);
+      await prefs.setBool(_deepKey(chatId), latest.deep);
+    } catch (_) {}
+  }
+
+  Future<void> _removeModePrefs(String chatId) async {
+    _chatModeCache.remove(chatId);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_planKey(chatId));
+      await prefs.remove(_deepKey(chatId));
+    } catch (_) {}
+  }
+
+  void _promoteDraftModePrefs(String newChatId) {
+    _chatModeCache[newChatId] = (
+      plan: _isMissionMode,
+      deep: _useParallelOrchestration,
+    );
+    _chatModeCache['draft'] = (plan: false, deep: false);
+    unawaited(() async {
+      await _saveModePrefs(newChatId);
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool(_planKey(null), false);
+        await prefs.setBool(_deepKey(null), false);
+      } catch (_) {}
+    }());
+  }
+
+  void setParallelOrchestration(bool active) {
+    _useParallelOrchestration = active;
     if (_useParallelOrchestration) {
       _isMissionMode = false;
     }
+    unawaited(_saveModePrefs(_currentChatId));
     notifyListeners();
   }
 
-  void toggleMissionMode() {
-    _isMissionMode = !_isMissionMode;
+  void setMissionMode(bool active) {
+    _isMissionMode = active;
     if (_isMissionMode) {
       _useParallelOrchestration = false;
     }
+    unawaited(_saveModePrefs(_currentChatId));
     notifyListeners();
   }
+
+  void toggleParallelOrchestration() =>
+      setParallelOrchestration(!_useParallelOrchestration);
+
+  void toggleMissionMode() => setMissionMode(!_isMissionMode);
 
   void setWebMode(bool active) {
     _isWebMode = active;
@@ -656,6 +822,10 @@ class ChatProvider extends ChangeNotifier {
   }) async {
     if (_isStreaming || _isLoading) return;
     _errorMessage = null;
+    _isOffline = false;
+    _lastPrompt = prompt;
+    _lastCode = code;
+    _lastError = error;
 
     final userContent = _selectedMode == 'generate'
         ? prompt
@@ -675,19 +845,15 @@ class ChatProvider extends ChangeNotifier {
 
     try {
       final fileIds = _selectedFiles.map((f) => f.fileId).toList();
-      if (_useParallelOrchestration) {
-        await _orchestrateMessage(prompt, code, error, fileIds: fileIds);
-      } else {
-        await _streamMessage(
-          prompt,
-          code,
-          error,
-          fileIds: fileIds,
-          temperature: temperature,
-          maxTokens: maxTokens,
-          customApiKeys: customApiKeys,
-        );
-      }
+      await _streamMessage(
+        prompt,
+        code,
+        error,
+        fileIds: fileIds,
+        temperature: temperature,
+        maxTokens: maxTokens,
+        customApiKeys: customApiKeys,
+      );
 
       // Clear files after successful send
       _selectedFiles = [];
@@ -696,15 +862,73 @@ class ChatProvider extends ChangeNotifier {
       setRateLimitCooldown(e.retryAfter);
     } catch (e) {
       _activityLabel = 'Ready';
+      _streamingMessageId = null;
+      streamingText.value = '';
       _isStreaming = false;
       _isOrchestrating = false;
+      _isOffline = _looksLikeOfflineError(e);
       _messages.add(Message(
         messageId: 'err_${DateTime.now().millisecondsSinceEpoch}',
         role: 'ai',
-        content: '⚠️ Code Genie failed to respond. Please check your network connection, API configurations, or model settings and try again.',
+        content: noAiFallbackMessage,
         timestamp: DateTime.now(),
         type: _selectedMode,
         language: _selectedLanguage,
+        isError: true,
+        retryPrompt: prompt,
+      ));
+      notifyListeners();
+    }
+  }
+
+  /// Retries an error or completed assistant turn without duplicating the user turn.
+  Future<void> retryMessage(Message aiMessage) async {
+    if (_isStreaming || _isLoading) return;
+    final idx = _messages.indexWhere((m) => m.messageId == aiMessage.messageId);
+    if (idx == -1) return;
+
+    String? prompt = aiMessage.retryPrompt;
+    if (prompt == null || prompt.trim().isEmpty) {
+      for (int i = idx - 1; i >= 0; i--) {
+        if (_messages[i].role == 'user') {
+          prompt = _messages[i].content;
+          break;
+        }
+      }
+    }
+    prompt ??= _lastPrompt;
+    if (prompt.trim().isEmpty) return;
+
+    _messages.removeAt(idx);
+    _errorMessage = null;
+    _isOffline = false;
+    notifyListeners();
+
+    try {
+      final fileIds = _selectedFiles.map((f) => f.fileId).toList();
+      await _streamMessage(
+        prompt,
+        _lastCode,
+        _lastError,
+        fileIds: fileIds,
+      );
+    } on RateLimitException catch (e) {
+      setRateLimitCooldown(e.retryAfter);
+    } catch (e) {
+      _streamingMessageId = null;
+      streamingText.value = '';
+      _isStreaming = false;
+      _isOrchestrating = false;
+      _isOffline = _looksLikeOfflineError(e);
+      _messages.add(Message(
+        messageId: 'err_${DateTime.now().millisecondsSinceEpoch}',
+        role: 'ai',
+        content: noAiFallbackMessage,
+        timestamp: DateTime.now(),
+        type: _selectedMode,
+        language: _selectedLanguage,
+        isError: true,
+        retryPrompt: prompt,
       ));
       notifyListeners();
     }
@@ -729,41 +953,6 @@ class ChatProvider extends ChangeNotifier {
     );
   }
 
-  Future<void> _orchestrateMessage(
-    String prompt,
-    String code,
-    String error, {
-    List<String>? fileIds,
-  }) async {
-    _isOrchestrating = true;
-    _activityLabel = 'Deep solve: coordinating expert agents';
-    notifyListeners();
-    try {
-      final result = await _apiService.orchestrate(
-        userId: _userId!,
-        chatId: _currentChatId,
-        prompt: prompt,
-        language: _selectedLanguage,
-        fileIds: fileIds,
-        provider: _selectedProvider,
-        modelName: _selectedModel,
-      );
-      _currentChatId = result['chat_id'];
-      _messages = await _apiService.getMessages(_currentChatId!);
-      await _updateLatestCode();
-    } catch (e) {
-      if (e is SessionExpiredException || e.toString().contains('Session expired') || e.toString().contains('401') || e.toString().contains('403')) {
-        handleSessionExpired();
-      }
-      rethrow;
-    } finally {
-      _isOrchestrating = false;
-      _activityLabel = 'Ready';
-      notifyListeners();
-      loadChats();
-    }
-  }
-
   Future<void> _streamMessage(
     String prompt,
     String code,
@@ -776,7 +965,10 @@ class ChatProvider extends ChangeNotifier {
     final aiMessage = Message.aiStreaming(
       type: _selectedMode,
       language: _selectedLanguage,
+      retryPrompt: prompt,
     );
+    _streamingMessageId = aiMessage.messageId;
+    streamingText.value = '';
     _messages.add(aiMessage);
     _isStreaming = true;
     _isStalled = false;
@@ -793,47 +985,39 @@ class ChatProvider extends ChangeNotifier {
     }
 
     try {
-      await _streamSubscription?.cancel();
+      final prevSub = _streamSubscription;
       _streamSubscription = null;
+      await prevSub?.cancel();
 
-      final stream = _streamService.streamResponse(
-        userId: _userId!,
-        type: _selectedMode,
-        language: _selectedLanguage,
-        prompt: prompt,
-        code: code,
-        error: error,
-        chatId: _currentChatId,
-        difficulty: _selectedDifficulty,
-        provider: _selectedProvider,
-        modelName: _selectedModel,
-        fileIds: fileIds,
-        temperature: temperature,
-        maxTokens: maxTokens,
-        customApiKeys: customApiKeys,
+      final isAiReady =
+          _streamService.isConfigured && _selectedProvider.trim().isNotEmpty;
+      final stream = AiStreamService.guardStream(
+        isAiReady
+            ? _streamService.streamResponse(
+                userId: _userId ?? 'anonymous',
+                type: _selectedMode,
+                language: _selectedLanguage,
+                prompt: prompt,
+                code: code,
+                error: error,
+                chatId: _currentChatId,
+                difficulty: _selectedDifficulty,
+                provider: _selectedProvider,
+                modelName: _selectedModel,
+                fileIds: fileIds,
+                temperature: temperature,
+                maxTokens: maxTokens,
+                customApiKeys: customApiKeys,
+                planMode: _isMissionMode,
+                deepMode: _useParallelOrchestration,
+              )
+            : const Stream<StreamChunk>.empty(),
+        onAbort: _streamService.cancel,
+        initialTimeout: _aiTimeout,
+        isConfigured: isAiReady,
       );
 
-      _streamSubscription = stream
-          .timeout(
-            const Duration(seconds: 20),
-            onTimeout: (sink) {
-              _cancelHeartbeat();
-              _currentContextStatus = null;
-              stopDocumentAnalysisStages();
-              final errorText =
-                  '⚠️ Code Genie failed to respond. Connection timed out. Please try again.';
-              if (_messages.isNotEmpty && _messages.last.role == 'ai') {
-                _messages[_messages.length - 1] = _messages.last.copyWith(
-                  content: errorText,
-                );
-              }
-              _isStreaming = false;
-              _activityLabel = 'Ready';
-              notifyListeners();
-              sink.close();
-            },
-          )
-          .listen(
+      _streamSubscription = stream.listen(
             (chunk) async {
               // Parse live context awareness status badges
               if (chunk.status != null && chunk.status!.isNotEmpty) {
@@ -854,68 +1038,104 @@ class ChatProvider extends ChangeNotifier {
               if (chunk.error != null) {
                 _cancelHeartbeat();
                 _currentContextStatus = null;
+                stopDocumentAnalysisStages();
                 final errStr = chunk.error!;
                 if (errStr.startsWith('RATE_LIMIT_EXCEEDED:')) {
+                  _streamingMessageId = null;
+                  streamingText.value = '';
                   final retrySeconds = int.tryParse(errStr.split(':')[1]) ?? 60;
                   setRateLimitCooldown(retrySeconds);
+                  final sub = _streamSubscription;
+                  _streamSubscription = null;
+                  unawaited(sub?.cancel());
                   return;
                 }
                 if (errStr.contains('401') || errStr.contains('403') || errStr.contains('credentials') || errStr.contains('Unauthorized') || errStr.contains('Forbidden')) {
+                  _streamingMessageId = null;
+                  streamingText.value = '';
                   handleSessionExpired();
+                  final sub = _streamSubscription;
+                  _streamSubscription = null;
+                  unawaited(sub?.cancel());
                   return;
                 }
-                _errorMessage = chunk.error;
-                final errorText = '⚠️ Code Genie failed to respond: ${chunk.error}';
+                _errorMessage = errStr == noAiFallbackMessage ? null : chunk.error;
+                _isOffline = _looksLikeOfflineError(errStr);
+                final partial = fullResponse.trim();
+                final errorText =
+                    partial.isNotEmpty ? partial : noAiFallbackMessage;
                 if (_messages.isNotEmpty && _messages.last.role == 'ai') {
                   _messages[_messages.length - 1] = _messages.last.copyWith(
                     content: errorText,
+                    isError: true,
+                    retryPrompt: prompt,
                   );
                 }
+                _streamingMessageId = null;
+                streamingText.value = '';
                 _isStreaming = false;
                 _activityLabel = 'Ready';
+                final errSub = _streamSubscription;
+                _streamSubscription = null;
                 notifyListeners();
+                unawaited(errSub?.cancel());
                 return;
               }
 
               if (chunk.done) {
                 _cancelHeartbeat();
                 _currentContextStatus = null;
-                if (chunk.chatId != null) _currentChatId = chunk.chatId;
-                if (chunk.modelName != null && chunk.modelName!.isNotEmpty) {
-                  _activityLabel = 'Completed with ${chunk.modelName}';
+                _isOffline = false;
+                if (chunk.chatId != null) {
+                  final wasDraft = _currentChatId == null;
+                  _currentChatId = chunk.chatId;
+                  if (wasDraft) {
+                    _promoteDraftModePrefs(chunk.chatId!);
+                  }
                 }
+                final isEmptyAnswer = fullResponse.trim().isEmpty;
                 if (_messages.isNotEmpty && _messages.last.role == 'ai') {
                   _messages[_messages.length - 1] = _messages.last.copyWith(
-                    content: fullResponse,
+                    content: isEmptyAnswer ? noAiFallbackMessage : fullResponse,
                     messageId: chunk.messageId,
                     modelName: chunk.modelName,
+                    isError: isEmptyAnswer,
+                    retryPrompt: prompt,
                   );
                 }
+                _streamingMessageId = null;
+                streamingText.value = '';
                 _isStreaming = false;
                 _activityLabel = 'Ready';
-                await _updateLatestCode();
+                final doneSub = _streamSubscription;
+                _streamSubscription = null;
                 notifyListeners();
-                loadChats();
+                unawaited(doneSub?.cancel());
+                await _updateLatestCode();
+                if (_userId != null) {
+                  loadChats();
+                }
                 return;
               }
 
+              _isOffline = false;
               fullResponse += chunk.text;
               if (_messages.isNotEmpty && _messages.last.role == 'ai') {
                 _messages[_messages.length - 1] = _messages.last.copyWith(
                   content: fullResponse,
                 );
               }
+              streamingText.value = fullResponse;
 
               if (fullResponse.contains('```') &&
                   fullResponse.endsWith('```')) {
                 await _updateLatestCode();
               }
-
-              notifyListeners();
             },
             onError: (e) async {
               _cancelHeartbeat();
               _currentContextStatus = null;
+              _isOffline = _looksLikeOfflineError(e);
               
               if (_currentChatId != null) {
                 // Attempt Stream Recovery
@@ -935,19 +1155,26 @@ class ChatProvider extends ChangeNotifier {
                             content: fullResponse,
                           );
                         }
-                        notifyListeners();
+                        streamingText.value = fullResponse;
                      }
                      if (chunk.done) {
+                        _streamingMessageId = null;
+                        streamingText.value = '';
                         _isStreaming = false;
+                        _isOffline = false;
                         _activityLabel = 'Ready';
                         _updateLatestCode();
                         notifyListeners();
-                        loadChats();
+                        if (_userId != null) {
+                          loadChats();
+                        }
                      }
                   }, onError: (e) {
-                     _handleFinalError();
+                     _handleFinalError(partial: fullResponse, prompt: prompt);
                   }, onDone: () {
                      if (_isStreaming) {
+                       _streamingMessageId = null;
+                       streamingText.value = '';
                        _isStreaming = false;
                        _activityLabel = 'Ready';
                        notifyListeners();
@@ -958,19 +1185,35 @@ class ChatProvider extends ChangeNotifier {
                   // Fallthrough to final error
                 }
               }
-              _handleFinalError();
+              _handleFinalError(partial: fullResponse, prompt: prompt);
             },
             onDone: () {
               _cancelHeartbeat();
               _currentContextStatus = null;
-              _isStreaming = false;
-              _activityLabel = 'Ready';
-              notifyListeners();
+              _streamingMessageId = null;
+              streamingText.value = '';
+              if (_isStreaming) {
+                if (fullResponse.trim().isEmpty &&
+                    _messages.isNotEmpty &&
+                    _messages.last.role == 'ai') {
+                  _messages[_messages.length - 1] = _messages.last.copyWith(
+                    content: noAiFallbackMessage,
+                    isError: true,
+                    retryPrompt: prompt,
+                  );
+                }
+                _isStreaming = false;
+                _activityLabel = 'Ready';
+                notifyListeners();
+              }
             },
           );
     } catch (e) {
       _cancelHeartbeat();
       _currentContextStatus = null;
+      _streamingMessageId = null;
+      streamingText.value = '';
+      _isOffline = _looksLikeOfflineError(e);
       _errorMessage = 'Failed to send message: $e';
       _isStreaming = false;
       _activityLabel = 'Ready';
@@ -978,43 +1221,64 @@ class ChatProvider extends ChangeNotifier {
     }
   }
 
-  void _handleFinalError() {
-      final errorText = '⚠️ Code Genie failed to respond. Connection lost. Please try again.';
-      if (_messages.isNotEmpty && _messages.last.role == 'ai') {
-        _messages[_messages.length - 1] = _messages.last.copyWith(
-          content: errorText,
-        );
-      }
-      _isStreaming = false;
-      _activityLabel = 'Ready';
-      notifyListeners();
+  void _handleFinalError({String partial = '', String? prompt}) {
+    _cancelHeartbeat();
+    _currentContextStatus = null;
+    stopDocumentAnalysisStages();
+    final trimmed = partial.trim();
+    final errorText = trimmed.isNotEmpty ? trimmed : noAiFallbackMessage;
+    if (_messages.isNotEmpty && _messages.last.role == 'ai') {
+      _messages[_messages.length - 1] = _messages.last.copyWith(
+        content: errorText,
+        isError: true,
+        retryPrompt: prompt ?? _lastPrompt,
+      );
+    }
+    _streamingMessageId = null;
+    streamingText.value = '';
+    _isStreaming = false;
+    _activityLabel = 'Ready';
+    notifyListeners();
   }
-  /// Interactive stop action: aborts streaming connections and terminates compute tasks on backend.
+
+  /// Interactive stop action: aborts streaming connections immediately while
+  /// preserving any partial response already received.
   Future<void> stopGenerating() async {
-    if (!_isStreaming || _currentChatId == null) return;
+    if (!_isStreaming) return;
 
     _cancelHeartbeat();
     _currentContextStatus = null;
     stopDocumentAnalysisStages();
 
-    // 1. Instantly abort client-side network request subscription
-    await _streamSubscription?.cancel();
-    _streamSubscription = null;
-    _streamService.cancel();
+    final partial = streamingText.value.isNotEmpty
+        ? streamingText.value
+        : (_messages.isNotEmpty && _messages.last.role == 'ai'
+            ? _messages.last.content
+            : '');
 
+    _streamService.cancel();
+    if (_messages.isNotEmpty && _messages.last.role == 'ai') {
+      _messages[_messages.length - 1] = _messages.last.copyWith(
+        content: partial,
+      );
+    }
+    _streamingMessageId = null;
+    streamingText.value = '';
     _isStreaming = false;
     _activityLabel = 'Ready';
     notifyListeners();
 
-    // 2. Call explicit stop API to cancel backend pipeline
-    try {
-      await _apiService.stopGeneration(_currentChatId!);
-    } catch (e) {
-      debugPrint('Failed to send stop signal to backend: $e');
-    }
+    final sub = _streamSubscription;
+    _streamSubscription = null;
+    await sub?.cancel();
 
-    // 3. Gracefully retrieve and sync the saved partial response from backend database
-    await loadMessages(_currentChatId!);
+    if (_currentChatId != null && _userId != null) {
+      try {
+        await _apiService.stopGeneration(_currentChatId!);
+      } catch (e) {
+        debugPrint('Failed to send stop signal to backend: $e');
+      }
+    }
   }
 
   /// Reset the connection heartbeat watchdog to detect stalled streams
@@ -1244,132 +1508,119 @@ class ChatProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> analyzeFile(String fileId, {String type = 'summary'}) async {
-    if (_isStreaming) return;
-    await _streamSubscription?.cancel();
-    _isStreaming = true;
-    _activityLabel = 'Analyzing file context';
-    _isLoading = true;
-    notifyListeners();
-    final aiMessage = Message.aiStreaming(
-      type: 'file_analysis',
-      language: _selectedLanguage,
-    );
-    _messages.add(aiMessage);
-    _isLoading = false;
-    notifyListeners();
-    String fullResponse = '';
-    try {
-      final stream = _streamService.streamFileAnalysis(
-        userId: _userId!,
-        fileId: fileId,
-        chatId: _currentChatId,
-        type: type,
-        difficulty: _selectedDifficulty,
+  Future<void> analyzeFile(String fileId, {String type = 'summary'}) =>
+      _runFileStream(
+        messageType: 'file_analysis',
+        activity: 'Analyzing file context',
+        promptLabel: 'Analyze file $fileId ($type)',
+        buildStream: () => _streamService.streamFileAnalysis(
+          userId: _userId ?? 'anonymous',
+          fileId: fileId,
+          chatId: _currentChatId,
+          type: type,
+          difficulty: _selectedDifficulty,
+        ),
       );
-      _streamSubscription = stream.listen((chunk) async {
-        if (chunk.error != null) {
-          _errorMessage = chunk.error;
-          _isStreaming = false;
-          _activityLabel = 'Ready';
-          notifyListeners();
-          return;
-        }
-        if (chunk.done) {
-          if (chunk.chatId != null) _currentChatId = chunk.chatId;
-          if (_messages.isNotEmpty && _messages.last.role == 'ai') {
-            _messages[_messages.length - 1] = _messages.last.copyWith(
-              content: fullResponse,
-              messageId: chunk.messageId,
-            );
-          }
-          _isStreaming = false;
-          _activityLabel = 'Ready';
-          await _updateLatestCode();
-          notifyListeners();
-          loadChats();
-          return;
-        }
-        fullResponse += chunk.text;
-        if (_messages.isNotEmpty && _messages.last.role == 'ai') {
-          _messages[_messages.length - 1] = _messages.last.copyWith(
-            content: fullResponse,
-          );
-        }
-        notifyListeners();
-      });
-    } catch (e) {
-      _errorMessage = 'Analysis failed: $e';
-      _isStreaming = false;
-      _activityLabel = 'Ready';
-      notifyListeners();
-    }
-  }
 
-  Future<void> debugFile(String fileId, String error) async {
+  Future<void> debugFile(String fileId, String error) => _runFileStream(
+    messageType: 'file_debug',
+    activity: 'Debugging file context',
+    promptLabel: 'Debug file $fileId',
+    buildStream: () => _streamService.streamFileDebug(
+      userId: _userId ?? 'anonymous',
+      fileId: fileId,
+      chatId: _currentChatId,
+      error: error,
+      difficulty: _selectedDifficulty,
+    ),
+  );
+
+  Future<void> _runFileStream({
+    required String messageType,
+    required String activity,
+    required String promptLabel,
+    required Stream<StreamChunk> Function() buildStream,
+  }) async {
     if (_isStreaming) return;
     await _streamSubscription?.cancel();
     _isStreaming = true;
-    _activityLabel = 'Debugging file context';
-    _isLoading = true;
-    notifyListeners();
+    _activityLabel = activity;
+    _lastPrompt = promptLabel;
     final aiMessage = Message.aiStreaming(
-      type: 'file_debug',
+      type: messageType,
       language: _selectedLanguage,
+      retryPrompt: promptLabel,
     );
+    _streamingMessageId = aiMessage.messageId;
+    streamingText.value = '';
     _messages.add(aiMessage);
-    _isLoading = false;
     notifyListeners();
-    String fullResponse = '';
+
+    var fullResponse = '';
     try {
-      final stream = _streamService.streamFileDebug(
-        userId: _userId!,
-        fileId: fileId,
-        chatId: _currentChatId,
-        error: error,
-        difficulty: _selectedDifficulty,
+      final isAiReady = _streamService.isConfigured;
+      final stream = AiStreamService.guardStream(
+        isAiReady ? buildStream() : const Stream<StreamChunk>.empty(),
+        onAbort: _streamService.cancel,
+        initialTimeout: _aiTimeout,
+        isConfigured: isAiReady,
       );
-      _streamSubscription = stream.listen((chunk) async {
-        if (chunk.error != null) {
-          _errorMessage = chunk.error;
-          _isStreaming = false;
-          _activityLabel = 'Ready';
-          notifyListeners();
-          return;
-        }
-        if (chunk.done) {
-          if (chunk.chatId != null) _currentChatId = chunk.chatId;
+      _streamSubscription = stream.listen(
+        (chunk) async {
+          if (chunk.error != null) {
+            _errorMessage = chunk.error;
+            _handleFinalError(partial: fullResponse, prompt: promptLabel);
+            final sub = _streamSubscription;
+            _streamSubscription = null;
+            unawaited(sub?.cancel());
+            return;
+          }
+          if (chunk.done) {
+            if (chunk.chatId != null) _currentChatId = chunk.chatId;
+            if (fullResponse.trim().isEmpty) {
+              _handleFinalError(prompt: promptLabel);
+              return;
+            }
+            if (_messages.isNotEmpty && _messages.last.role == 'ai') {
+              _messages[_messages.length - 1] = _messages.last.copyWith(
+                content: fullResponse,
+                messageId: chunk.messageId,
+              );
+            }
+            _streamingMessageId = null;
+            streamingText.value = '';
+            _isStreaming = false;
+            _activityLabel = 'Ready';
+            await _updateLatestCode();
+            notifyListeners();
+            loadChats();
+            return;
+          }
+          fullResponse += chunk.text;
+          streamingText.value = fullResponse;
           if (_messages.isNotEmpty && _messages.last.role == 'ai') {
             _messages[_messages.length - 1] = _messages.last.copyWith(
               content: fullResponse,
-              messageId: chunk.messageId,
             );
           }
-          _isStreaming = false;
-          _activityLabel = 'Ready';
-          await _updateLatestCode();
           notifyListeners();
-          loadChats();
-          return;
-        }
-        fullResponse += chunk.text;
-        if (_messages.isNotEmpty && _messages.last.role == 'ai') {
-          _messages[_messages.length - 1] = _messages.last.copyWith(
-            content: fullResponse,
-          );
-        }
-        notifyListeners();
-      });
-    } catch (e) {
-      _errorMessage = 'File debug failed: $e';
-      _isStreaming = false;
-      _activityLabel = 'Ready';
-      notifyListeners();
+        },
+        onError: (_) =>
+            _handleFinalError(partial: fullResponse, prompt: promptLabel),
+        onDone: () {
+          if (_isStreaming) {
+            _handleFinalError(partial: fullResponse, prompt: promptLabel);
+          }
+        },
+      );
+    } catch (_) {
+      _handleFinalError(partial: fullResponse, prompt: promptLabel);
     }
   }
 
   @override
   void dispose() {
+    streamingText.dispose();
     _localExpiryTimer?.cancel();
     _rateLimitTimer?.cancel();
     _bootTimer?.cancel(); // CONCURRENCY FIX: Cleanup on provider destruction
@@ -1408,10 +1659,9 @@ class ChatProvider extends ChangeNotifier {
       _codeCache.remove(_codeCache.keys.first);
     }
 
-    final List<Map<String, String>> blocks = await compute(
-      _parseCodeBlocks,
-      content,
-    );
+    final List<Map<String, String>> blocks = content.length < 2000
+        ? _parseCodeBlocks(content)
+        : await compute(_parseCodeBlocks, content);
     _codeCache[msgId] = blocks;
 
     if (blocks.isNotEmpty) {

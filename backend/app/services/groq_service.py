@@ -28,10 +28,11 @@ def sanitize_messages(messages: list[dict]) -> list[dict]:
 
 async def stream_generate(
     messages: list[dict], 
-    model: str = "llama-3.3-70b-versatile",
+    model: str = "qwen/qwen3.8-27b",
     temperature: float = None,
     max_tokens: int = None,
-    api_key: str = None
+    api_key: str = None,
+    meta_out: dict | None = None,
 ) -> AsyncGenerator[str, None]:
     settings = get_settings()
     active_key = api_key or settings.GROQ_API_KEY
@@ -54,7 +55,12 @@ async def stream_generate(
         "temperature": temperature if temperature is not None else 0.7,
         "max_tokens": max_tokens if max_tokens is not None else 1024,
         "stream": True,
+        "stream_options": {"include_usage": True},
     }
+
+    if meta_out is not None:
+        meta_out["provider"] = "groq"
+        meta_out["model"] = model
 
     try:
         async with httpx.AsyncClient(timeout=60.0) as client:
@@ -72,16 +78,23 @@ async def stream_generate(
                             break
                         try:
                             data = json.loads(data_str)
-                            content = data["choices"][0]["delta"].get("content", "")
-                            if content:
-                                yield content
+                            usage = data.get("usage")
+                            if isinstance(usage, dict) and meta_out is not None:
+                                meta_out["input_tokens"] = usage.get("prompt_tokens")
+                                meta_out["output_tokens"] = usage.get("completion_tokens")
+                                meta_out["total_tokens"] = usage.get("total_tokens")
+                            choices = data.get("choices") or []
+                            if choices:
+                                content = choices[0].get("delta", {}).get("content", "")
+                                if content:
+                                    yield content
                         except json.JSONDecodeError:
                             continue
     except Exception as e:
         logger.error(f"Groq Stream Error: {e}")
         yield f"[Error: {str(e)}]"
 
-async def generate(messages: list[dict], model: str = "llama-3.3-70b-versatile") -> str:
+async def generate(messages: list[dict], model: str = "qwen/qwen3.8-27b") -> str:
     settings = get_settings()
     if not settings.GROQ_API_KEY:
         return "[Error: Groq API Key is missing in .env]"
@@ -109,6 +122,12 @@ async def generate(messages: list[dict], model: str = "llama-3.3-70b-versatile")
                 return f"[Error: Groq API returned {response.status_code} - {response.text}]"
             
             data = response.json()
+            usage = data.get("usage") or {}
+            logger.info(
+                f"🤖 [AI RESPONSE] Provider: GROQ | Model: {model} | "
+                f"Total Tokens: {usage.get('total_tokens')} "
+                f"(in: {usage.get('prompt_tokens')}, out: {usage.get('completion_tokens')})"
+            )
             return data["choices"][0]["message"].get("content", "")
     except Exception as e:
         logger.error(f"Groq Error: {e}")
