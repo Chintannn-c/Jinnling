@@ -48,7 +48,7 @@ def start_tunnel(with_local_llm: bool = False) -> None:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Start free ngrok tunnel(s) for Code Genie.")
+    parser = argparse.ArgumentParser(description="Start free ngrok tunnel(s) for Jinnling.")
     parser.add_argument(
         "--with-local-llm",
         action="store_true",

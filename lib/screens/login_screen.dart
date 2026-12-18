@@ -6,8 +6,36 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import '../providers/auth_provider.dart';
 import '../theme/app_palette.dart';
+import '../widgets/jinnling_mascot.dart';
 
 enum _SubmitVisual { idle, loading, loginSuccess, signupSuccess }
+
+@immutable
+class _MascotPose {
+  const _MascotPose({
+    required this.mood,
+    required this.lookX,
+    required this.lookY,
+    required this.errorSignal,
+  });
+
+  final JinnlingMascotMood mood;
+  final double lookX;
+  final double lookY;
+  final int errorSignal;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _MascotPose &&
+          mood == other.mood &&
+          lookX == other.lookX &&
+          lookY == other.lookY &&
+          errorSignal == other.errorSignal;
+
+  @override
+  int get hashCode => Object.hash(mood, lookX, lookY, errorSignal);
+}
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key, this.onHoldNavigation});
@@ -33,10 +61,12 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
 
   final _loginButtonKey = GlobalKey();
   final _signupButtonKey = GlobalKey();
+  final _mascotBadgeKey = GlobalKey();
 
   late final AnimationController _entranceCtrl;
   late final AnimationController _shakeCtrl;
   late final AnimationController _successCtrl;
+  late final ValueNotifier<_MascotPose> _mascotPose;
 
   bool _isLogin = true;
   bool _obscurePass = true;
@@ -50,10 +80,13 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
   String? _passError;
   String? _confirmError;
   Offset _rippleOrigin = Offset.zero;
+  Offset _mascotOrigin = Offset.zero;
+  int _mascotErrorSignal = 0;
 
   bool get _isBusy => _visual != _SubmitVisual.idle;
-  bool get _isEmailValid {
-    final e = _emailCtrl.text.trim();
+  static bool _checkNameValid(String v) => v.trim().isNotEmpty;
+  static bool _checkEmailValid(String v) {
+    final e = v.trim();
     return e.isNotEmpty && e.contains('@') && e.contains('.');
   }
 
@@ -70,7 +103,72 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
     );
     _successCtrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 600),
+      duration: const Duration(milliseconds: 900),
+    );
+    _mascotPose = ValueNotifier(
+      const _MascotPose(
+        mood: JinnlingMascotMood.idle,
+        lookX: 0.0,
+        lookY: 0.15,
+        errorSignal: 0,
+      ),
+    );
+
+    _nameFocus.addListener(_syncMascotPose);
+    _emailFocus.addListener(_syncMascotPose);
+    _passFocus.addListener(_syncMascotPose);
+    _confirmPassFocus.addListener(_syncMascotPose);
+    _nameCtrl.addListener(_syncMascotPose);
+    _emailCtrl.addListener(_syncMascotPose);
+  }
+
+  double _caretRatio(TextEditingController ctrl) {
+    final len = ctrl.text.length;
+    if (len == 0) return -0.7;
+    final sel = ctrl.selection.baseOffset;
+    final pos = (sel >= 0 && sel <= len) ? sel : len;
+    final norm = (pos / 24.0).clamp(0.0, 1.0);
+    return -0.85 + norm * 1.70;
+  }
+
+  void _syncMascotPose() {
+    JinnlingMascotMood mood = JinnlingMascotMood.idle;
+    double lookX = 0.0;
+    double lookY = 0.15;
+
+    if (_visual == _SubmitVisual.loginSuccess || _visual == _SubmitVisual.signupSuccess) {
+      mood = JinnlingMascotMood.celebrating;
+    } else if (_visual == _SubmitVisual.loading) {
+      mood = JinnlingMascotMood.loading;
+    } else if ((!_obscurePass &&
+            (_passFocus.hasFocus ||
+                (!_nameFocus.hasFocus && !_emailFocus.hasFocus && !_confirmPassFocus.hasFocus))) ||
+        (!_isLogin &&
+            !_obscureConfirm &&
+            (_confirmPassFocus.hasFocus ||
+                (!_nameFocus.hasFocus && !_emailFocus.hasFocus && !_passFocus.hasFocus)))) {
+      mood = JinnlingMascotMood.peeking;
+      lookX = -0.35;
+      lookY = 0.30;
+    } else if (_passFocus.hasFocus || (!_isLogin && _confirmPassFocus.hasFocus)) {
+      mood = JinnlingMascotMood.privacy;
+      lookX = -0.65;
+      lookY = -0.55;
+    } else if (!_isLogin && _nameFocus.hasFocus) {
+      mood = JinnlingMascotMood.tracking;
+      lookX = _caretRatio(_nameCtrl);
+      lookY = 0.28;
+    } else if (_emailFocus.hasFocus) {
+      mood = JinnlingMascotMood.tracking;
+      lookX = _caretRatio(_emailCtrl);
+      lookY = 0.42;
+    }
+
+    _mascotPose.value = _MascotPose(
+      mood: mood,
+      lookX: lookX,
+      lookY: lookY,
+      errorSignal: _mascotErrorSignal,
     );
   }
 
@@ -90,6 +188,13 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
   @override
   void dispose() {
     widget.onHoldNavigation?.call(false);
+    _nameFocus.removeListener(_syncMascotPose);
+    _emailFocus.removeListener(_syncMascotPose);
+    _passFocus.removeListener(_syncMascotPose);
+    _confirmPassFocus.removeListener(_syncMascotPose);
+    _nameCtrl.removeListener(_syncMascotPose);
+    _emailCtrl.removeListener(_syncMascotPose);
+    _mascotPose.dispose();
     _entranceCtrl.dispose();
     _shakeCtrl.dispose();
     _successCtrl.dispose();
@@ -113,6 +218,7 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
       _passError = null;
       _confirmError = null;
     });
+    _syncMascotPose();
     context.read<AuthProvider>().clearSessionExpiredMessage();
   }
 
@@ -164,6 +270,15 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
     return box.localToGlobal(box.size.center(Offset.zero));
   }
 
+  Offset _captureMascotCenter() {
+    final box = _mascotBadgeKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) {
+      final size = MediaQuery.sizeOf(context);
+      return Offset(size.width * 0.80, size.height * 0.16);
+    }
+    return box.localToGlobal(box.size.center(Offset.zero));
+  }
+
   Future<void> _submit() async {
     if (_isBusy) return;
     if (!_validate()) {
@@ -178,6 +293,7 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
     final isLoginFlow = _isLogin;
 
     setState(() => _visual = _SubmitVisual.loading);
+    _syncMascotPose();
     widget.onHoldNavigation?.call(true);
 
     final ok = isLoginFlow
@@ -193,6 +309,7 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
     final auth = context.read<AuthProvider>();
 
     setState(() => _visual = _SubmitVisual.loading);
+    _syncMascotPose();
     widget.onHoldNavigation?.call(true);
 
     final ok = await auth.googleLogin();
@@ -210,22 +327,27 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
 
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     _rippleOrigin = _captureButtonCenter();
+    _mascotOrigin = _captureMascotCenter();
 
     if (reduceMotion) {
       setState(() => _visual = isLoginFlow ? _SubmitVisual.loginSuccess : _SubmitVisual.signupSuccess);
+      _syncMascotPose();
       _successCtrl.duration = const Duration(milliseconds: 220);
       await _successCtrl.forward(from: 0);
       if (mounted) widget.onHoldNavigation?.call(false);
       return;
     }
 
-    _successCtrl.duration = Duration(milliseconds: isLoginFlow ? 600 : 700);
+    _successCtrl.duration = Duration(milliseconds: isLoginFlow ? 900 : 700);
     setState(() => _visual = isLoginFlow ? _SubmitVisual.loginSuccess : _SubmitVisual.signupSuccess);
+    _syncMascotPose();
     await _successCtrl.forward(from: 0);
     if (mounted) widget.onHoldNavigation?.call(false);
   }
 
   void _triggerShake() {
+    _mascotErrorSignal++;
+    _syncMascotPose();
     if (MediaQuery.disableAnimationsOf(context)) return;
     _shakeCtrl.forward(from: 0);
   }
@@ -254,14 +376,17 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
     required AppPalette palette,
     required bool reduceMotion,
     required bool isCompactWidth,
+    required bool isKeyboardCompact,
     required double topInset,
   }) {
     final isDark = palette.isDark;
     final headerBg = isDark ? palette.chipSurface : palette.accent;
     final headerFg = isDark ? palette.text : AppPalette.light.surface;
     final subtitleFg = isDark ? palette.muted : AppPalette.light.surface.withValues(alpha: 0.85);
-    final badgeBg = isDark ? palette.surface : AppPalette.light.surface;
-    final badgeBorder = isDark ? palette.border : AppPalette.light.surface.withValues(alpha: 0.28);
+    final mascotSize = isKeyboardCompact ? 48.0 : (isCompactWidth ? 58.0 : 68.0);
+    final minH = isKeyboardCompact
+        ? topInset + 96.0
+        : (isCompactWidth ? topInset + 142.0 : topInset + 200.0);
 
     final entranceAnim = CurvedAnimation(
       parent: _entranceCtrl,
@@ -269,16 +394,14 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
     );
 
     return Container(
-      constraints: BoxConstraints(
-        minHeight: topInset + (isCompactWidth ? 160.0 : 214.0),
-      ),
+      constraints: BoxConstraints(minHeight: minH),
       alignment: Alignment.centerLeft,
       color: headerBg,
       padding: EdgeInsets.fromLTRB(
         24,
-        topInset + (isCompactWidth ? 22 : 34),
+        topInset + (isKeyboardCompact ? 10 : isCompactWidth ? 18 : 32),
         24,
-        isCompactWidth ? 22 : 30,
+        isKeyboardCompact ? 12 : isCompactWidth ? 18 : 28,
       ),
       child: AnimatedBuilder(
         animation: entranceAnim,
@@ -324,47 +447,62 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
                     Text(
                       _isLogin ? 'Hello,\nSign in!' : 'Create your account',
                       style: GoogleFonts.sourceSerif4(
-                        fontSize: isCompactWidth ? 24 : 28,
+                        fontSize: isKeyboardCompact ? 21 : (isCompactWidth ? 23 : 28),
                         fontWeight: FontWeight.w700,
                         height: 1.15,
                         letterSpacing: -0.3,
                         color: headerFg,
                       ),
                     ),
-                    const SizedBox(height: 10),
-                    Text(
-                      _isLogin
-                          ? 'Sign in to continue building with Code Genie.'
-                          : 'Start coding with your AI workspace.',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.inter(
-                        fontSize: 13.5,
-                        height: 1.4,
-                        color: subtitleFg,
+                    if (!isKeyboardCompact) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        _isLogin
+                            ? 'Sign in to continue building with Jinnling.'
+                            : 'Start coding with your AI workspace.',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 13.5,
+                          height: 1.4,
+                          color: subtitleFg,
+                        ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
               ),
             ),
-            const SizedBox(width: 14),
-            AnimatedScale(
-              scale: _isBusy ? 0.94 : 1.0,
-              duration: Duration(milliseconds: reduceMotion ? 0 : 220),
-              curve: Curves.easeOutCubic,
+            const SizedBox(width: 12),
+            AnimatedOpacity(
+              opacity: _visual == _SubmitVisual.loginSuccess && !reduceMotion ? 0.0 : 1.0,
+              duration: const Duration(milliseconds: 90),
               child: Container(
-                padding: const EdgeInsets.all(10),
+                key: _mascotBadgeKey,
+                width: mascotSize + 12,
+                height: mascotSize + 12,
+                alignment: Alignment.center,
                 decoration: BoxDecoration(
-                  color: badgeBg,
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: badgeBorder),
+                  color: isDark
+                      ? palette.surface
+                      : AppPalette.light.surface.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: isDark
+                        ? palette.border
+                        : AppPalette.light.surface.withValues(alpha: 0.28),
+                  ),
                 ),
-                child: Image.asset(
-                  'assets/icon/app_icon.png',
-                  width: 34,
-                  height: 34,
-                  fit: BoxFit.contain,
+                child: ValueListenableBuilder<_MascotPose>(
+                  valueListenable: _mascotPose,
+                  builder: (context, pose, _) => JinnlingMascot(
+                    key: const Key('jinnling_mascot'),
+                    size: mascotSize,
+                    mood: pose.mood,
+                    lookX: pose.lookX,
+                    lookY: pose.lookY,
+                    errorSignal: pose.errorSignal,
+                  ),
                 ),
               ),
             ),
@@ -420,13 +558,16 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
           LayoutBuilder(
             builder: (context, viewport) {
               final isWide = viewport.maxWidth > 520;
+              final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
               final isCompactPhone = viewport.maxWidth <= 360 || viewport.maxHeight < 620;
+              final isKeyboardCompact = !isWide && (keyboardOpen || viewport.maxHeight < 480);
               final headerBg = palette.isDark ? palette.chipSurface : palette.accent;
 
               final headerSection = _buildHeaderBand(
                 palette: palette,
                 reduceMotion: reduceMotion,
                 isCompactWidth: isCompactPhone,
+                isKeyboardCompact: isKeyboardCompact,
                 topInset: isWide ? 0.0 : mediaPadding.top,
               );
 
@@ -460,9 +601,9 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
                     ),
                     padding: EdgeInsets.fromLTRB(
                       24,
-                      isCompactPhone ? 30 : 42,
+                      isKeyboardCompact ? 20 : (isCompactPhone ? 28 : 42),
                       24,
-                      24 + (isWide ? 0.0 : mediaPadding.bottom),
+                      20 + (isWide ? 0.0 : mediaPadding.bottom),
                     ),
                         child: AnimatedSize(
                           duration: Duration(milliseconds: reduceMotion ? 0 : 260),
@@ -548,12 +689,16 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
                                               focusNode: _nameFocus,
                                               palette: palette,
                                               enabled: !fieldsDisabled,
-                                              isValid: _nameCtrl.text.trim().isNotEmpty,
+                                              isValidCheck: _checkNameValid,
                                               errorText: _nameError,
                                               keyboardType: TextInputType.name,
                                               textInputAction: TextInputAction.next,
                                               autofillHints: const [AutofillHints.name],
-                                              onChanged: (_) => setState(() => _nameError = null),
+                                              onChanged: (_) {
+                                                if (_nameError != null) {
+                                                  setState(() => _nameError = null);
+                                                }
+                                              },
                                               onSubmitted: (_) => _emailFocus.requestFocus(),
                                             ),
                                             const SizedBox(height: 18),
@@ -566,12 +711,16 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
                                             focusNode: _emailFocus,
                                             palette: palette,
                                             enabled: !fieldsDisabled,
-                                            isValid: _isEmailValid,
+                                            isValidCheck: _checkEmailValid,
                                             errorText: _emailError,
                                             keyboardType: TextInputType.emailAddress,
                                             textInputAction: TextInputAction.next,
                                             autofillHints: const [AutofillHints.email],
-                                            onChanged: (_) => setState(() => _emailError = null),
+                                            onChanged: (_) {
+                                              if (_emailError != null) {
+                                                setState(() => _emailError = null);
+                                              }
+                                            },
                                             onSubmitted: (_) => _passFocus.requestFocus(),
                                           ),
                                           const SizedBox(height: 18),
@@ -602,10 +751,13 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
                                               ),
                                               onPressed: fieldsDisabled
                                                   ? null
-                                                  : () => setState(() => _obscurePass = !_obscurePass),
+                                                  : () {
+                                                      setState(() => _obscurePass = !_obscurePass);
+                                                      _syncMascotPose();
+                                                    },
                                             ),
                                             onChanged: (_) {
-                                              if (_passError != null || !_isLogin) {
+                                              if (_passError != null) {
                                                 setState(() => _passError = null);
                                               }
                                             },
@@ -646,7 +798,10 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
                                                 ),
                                                 onPressed: fieldsDisabled
                                                     ? null
-                                                    : () => setState(() => _obscureConfirm = !_obscureConfirm),
+                                                    : () {
+                                                        setState(() => _obscureConfirm = !_obscureConfirm);
+                                                        _syncMascotPose();
+                                                      },
                                               ),
                                               onChanged: (_) {
                                                 if (_confirmError != null) setState(() => _confirmError = null);
@@ -835,7 +990,7 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
               },
             ),
 
-          // Full-screen post-success transition overlay (Login expansion / Sign-up lime ripple)
+          // Full-screen post-success transition overlay (Mascot squash->jump->expand on Login / lime ripple on Sign-up)
           if (_visual == _SubmitVisual.loginSuccess || _visual == _SubmitVisual.signupSuccess)
             Positioned.fill(
               child: IgnorePointer(
@@ -843,13 +998,32 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
                   animation: _successCtrl,
                   builder: (context, _) {
                     if (reduceMotion) return const SizedBox.shrink();
-                    return CustomPaint(
-                      painter: _SuccessOverlayPainter(
-                        progress: _successCtrl.value,
-                        origin: _rippleOrigin,
-                        color: palette.buttonBg,
-                        isRippleOnly: _visual == _SubmitVisual.signupSuccess,
-                      ),
+                    final isLoginSuccess = _visual == _SubmitVisual.loginSuccess;
+                    return Stack(
+                      children: [
+                        Positioned.fill(
+                          child: CustomPaint(
+                            painter: _SuccessOverlayPainter(
+                              progress: _successCtrl.value,
+                              origin: isLoginSuccess ? _mascotOrigin : _rippleOrigin,
+                              color: palette.buttonBg,
+                              isRippleOnly: !isLoginSuccess,
+                            ),
+                          ),
+                        ),
+                        if (isLoginSuccess)
+                          Positioned(
+                            left: _mascotOrigin.dx - 32,
+                            top: _mascotOrigin.dy - 32,
+                            child: JinnlingMascot(
+                              key: const Key('jinnling_mascot_celebrate'),
+                              size: 64,
+                              mood: JinnlingMascotMood.celebrating,
+                              celebrationProgress: _successCtrl.value,
+                              showCodeGlyph: false,
+                            ),
+                          ),
+                      ],
                     );
                   },
                 ),
@@ -909,7 +1083,7 @@ class _AuthField extends StatefulWidget {
     required this.focusNode,
     required this.palette,
     required this.enabled,
-    this.isValid = false,
+    this.isValidCheck,
     this.obscureText = false,
     this.errorText,
     this.keyboardType,
@@ -926,7 +1100,7 @@ class _AuthField extends StatefulWidget {
   final FocusNode focusNode;
   final AppPalette palette;
   final bool enabled;
-  final bool isValid;
+  final bool Function(String text)? isValidCheck;
   final bool obscureText;
   final String? errorText;
   final TextInputType? keyboardType;
@@ -942,12 +1116,15 @@ class _AuthField extends StatefulWidget {
 
 class _AuthFieldState extends State<_AuthField> {
   bool _focused = false;
+  bool _isValid = false;
 
   @override
   void initState() {
     super.initState();
     _focused = widget.focusNode.hasFocus;
+    _isValid = widget.isValidCheck?.call(widget.controller.text) ?? false;
     widget.focusNode.addListener(_onFocusChange);
+    widget.controller.addListener(_onTextChange);
   }
 
   @override
@@ -958,17 +1135,30 @@ class _AuthFieldState extends State<_AuthField> {
       widget.focusNode.addListener(_onFocusChange);
       _focused = widget.focusNode.hasFocus;
     }
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onTextChange);
+      widget.controller.addListener(_onTextChange);
+      _isValid = widget.isValidCheck?.call(widget.controller.text) ?? false;
+    }
   }
 
   @override
   void dispose() {
     widget.focusNode.removeListener(_onFocusChange);
+    widget.controller.removeListener(_onTextChange);
     super.dispose();
   }
 
   void _onFocusChange() {
     if (mounted && _focused != widget.focusNode.hasFocus) {
       setState(() => _focused = widget.focusNode.hasFocus);
+    }
+  }
+
+  void _onTextChange() {
+    final next = widget.isValidCheck?.call(widget.controller.text) ?? false;
+    if (mounted && _isValid != next) {
+      setState(() => _isValid = next);
     }
   }
 
@@ -983,10 +1173,10 @@ class _AuthFieldState extends State<_AuthField> {
 
     final trailingWidget = widget.suffix ??
         AnimatedOpacity(
-          opacity: widget.isValid && !hasError ? 1.0 : 0.0,
+          opacity: _isValid && !hasError ? 1.0 : 0.0,
           duration: focusDuration,
           child: AnimatedScale(
-            scale: widget.isValid && !hasError ? 1.0 : 0.75,
+            scale: _isValid && !hasError ? 1.0 : 0.75,
             duration: focusDuration,
             curve: Curves.easeOutBack,
             child: SizedBox(
@@ -1007,7 +1197,7 @@ class _AuthFieldState extends State<_AuthField> {
           style: GoogleFonts.inter(
             fontSize: 12.5,
             fontWeight: FontWeight.w600,
-            color: hasError ? errorColor : (_focused || widget.isValid ? labelColor : p.muted),
+            color: hasError ? errorColor : (_focused || _isValid ? labelColor : p.muted),
           ),
           child: Text(widget.label),
         ),
@@ -1131,12 +1321,12 @@ class _SuccessOverlayPainter extends CustomPainter {
       return;
     }
 
-    if (progress <= 0.45) return;
-    final t = Curves.easeInCubic.transform(((progress - 0.45) / 0.55).clamp(0.0, 1.0));
+    if (progress <= 0.52) return;
+    final t = Curves.easeInCubic.transform(((progress - 0.52) / 0.44).clamp(0.0, 1.0));
     final dx = math.max(origin.dx, size.width - origin.dx);
     final dy = math.max(origin.dy, size.height - origin.dy);
     final maxRadius = math.sqrt(dx * dx + dy * dy);
-    final radius = 26.0 + t * maxRadius;
+    final radius = 32.0 + t * maxRadius;
     canvas.drawCircle(origin, radius, Paint()..color = color);
   }
 

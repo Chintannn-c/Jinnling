@@ -1,4 +1,4 @@
-# Code Genie: Local & Production Docker Orchestration
+# Jinnling: Local & Production Docker Orchestration
 services:
   backend:
     build: ./backend

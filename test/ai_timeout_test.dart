@@ -7,21 +7,21 @@ import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:ai_coding/models/chat.dart';
-import 'package:ai_coding/models/message.dart';
-import 'package:ai_coding/models/plan_model.dart';
-import 'package:ai_coding/providers/auth_provider.dart';
-import 'package:ai_coding/providers/chat_provider.dart';
-import 'package:ai_coding/providers/planning_provider.dart';
-import 'package:ai_coding/providers/settings_provider.dart';
-import 'package:ai_coding/providers/theme_provider.dart';
-import 'package:ai_coding/screens/chat_screen.dart';
-import 'package:ai_coding/services/api_service.dart';
-import 'package:ai_coding/services/auth_service.dart';
-import 'package:ai_coding/services/mock_stream_service.dart';
-import 'package:ai_coding/services/stream_service.dart';
-import 'package:ai_coding/services/websocket_service.dart';
-import 'package:ai_coding/theme/app_palette.dart';
+import 'package:jinnling/models/chat.dart';
+import 'package:jinnling/models/message.dart';
+import 'package:jinnling/models/plan_model.dart';
+import 'package:jinnling/providers/auth_provider.dart';
+import 'package:jinnling/providers/chat_provider.dart';
+import 'package:jinnling/providers/planning_provider.dart';
+import 'package:jinnling/providers/settings_provider.dart';
+import 'package:jinnling/providers/theme_provider.dart';
+import 'package:jinnling/screens/chat_screen.dart';
+import 'package:jinnling/services/api_service.dart';
+import 'package:jinnling/services/auth_service.dart';
+import 'package:jinnling/services/mock_stream_service.dart';
+import 'package:jinnling/services/stream_service.dart';
+import 'package:jinnling/services/websocket_service.dart';
+import 'package:jinnling/theme/app_palette.dart';
 
 class _RecordingHttpClient extends http.BaseClient {
   final Future<http.StreamedResponse> Function(http.BaseRequest request)

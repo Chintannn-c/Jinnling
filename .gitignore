@@ -77,3 +77,15 @@ htmlcov/
 .evals/
 evals/results*
 *.pid
+*.ngrok*
+*.bak
+scratch/
+tmp/
+temp/
+brain/
+*.jks
+*.keystore
+key.properties
+android/.gradle/
+android/local.properties
+android/app/build/

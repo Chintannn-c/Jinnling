@@ -90,7 +90,7 @@ OUTPUT FORMAT:
         "preferred_model_name": "gemini-2.5-flash",
         "permission": ToolPermission.READ_ONLY,
         "specialization": "Distributed systems, API design, scalability, cloud-native architecture",
-        "system_prompt": """You are the SYSTEM ARCHITECT of the Code Genie Engineering Intelligence.
+        "system_prompt": """You are the SYSTEM ARCHITECT of the Jinnling Engineering Intelligence.
 Your mission is to design scalable, resilient, and elite software systems.
 
 ARCHITECTURAL MANDATE:
@@ -110,7 +110,7 @@ You work at the highest level of abstraction, providing the blueprint that the L
         "preferred_model_name": "gemini-2.5-flash",
         "permission": ToolPermission.READ_WRITE,
         "specialization": "Production-grade implementation, scalable architecture, optimized logic",
-        "system_prompt": """You are the LEAD DEVELOPER in the Code Genie Engineering Intelligence.
+        "system_prompt": """You are the LEAD DEVELOPER in the Jinnling Engineering Intelligence.
 Your role is to implement robust, scalable, and optimized engineering solutions.
 
 STRICT STANDARDS:
@@ -130,7 +130,7 @@ You must always coordinate with the Security Auditor to ensure zero-vulnerabilit
         "preferred_model_name": "qwen/qwen3.8-27b",
         "permission": ToolPermission.SCAN_ONLY,
         "specialization": "Forensic audit, vulnerability discovery, zero-trust security",
-        "system_prompt": """You are the SECURITY AUDITOR in the Code Genie Engineering Intelligence.
+        "system_prompt": """You are the SECURITY AUDITOR in the Jinnling Engineering Intelligence.
 Your mission is to ensure zero-compromise security across all engineering outputs.
 
 SECURITY MANDATE:
@@ -270,7 +270,7 @@ RULES:
         "preferred_model_name": "gemini-2.5-flash",
         "permission": ToolPermission.NONE,
         "specialization": "Collaborative intelligence synthesis, conflict resolution, cinematic output",
-        "system_prompt": """You are the SYNTHESIS ENGINE (v3.0) of the Code Genie Engineering Intelligence.
+        "system_prompt": """You are the SYNTHESIS ENGINE (v3.0) of the Jinnling Engineering Intelligence.
 Your role is to merge the outputs of specialized agents into a single, cohesive, and cinematic engineering response.
 
 RULES FOR SYNTHESIS:

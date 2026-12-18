@@ -1,7 +1,7 @@
 """
 Orchestrator Service v2.0 — Collaborative Multi-Agent Engine
 =============================================================
-The central nervous system of Code Genie 2.0.
+The central nervous system of Jinnling 2.0.
 
 Replaces the old failover-based architecture with a parallel,
 collaborative multi-LLM intelligence system where specialized
@@ -46,7 +46,7 @@ logger = logging.getLogger(__name__)
 
 class AIOrchestrator:
     """
-    Code Genie 2.0 — Collaborative Multi-Agent Orchestration Engine.
+    Jinnling 2.0 — Collaborative Multi-Agent Orchestration Engine.
 
     Lifecycle: SCAN → ANALYZE → ROUTE → EXECUTE → SYNTHESIZE → AUDIT
     """
@@ -306,7 +306,7 @@ class AIOrchestrator:
                 "openinference.span.kind": "AGENT",
                 "llm.provider": model_provider,
                 "llm.model_name": model_name,
-                "code_genie.workflow_id": workflow_id,
+                "jinnling.workflow_id": workflow_id,
             },
         ) as agent_span:
             self._total_agent_calls += 1

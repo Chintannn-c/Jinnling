@@ -4,11 +4,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 
-import 'package:ai_coding/providers/auth_provider.dart';
-import 'package:ai_coding/screens/login_screen.dart';
-import 'package:ai_coding/screens/splash_screen.dart';
-import 'package:ai_coding/services/auth_service.dart';
-import 'package:ai_coding/theme/app_palette.dart';
+import 'package:jinnling/providers/auth_provider.dart';
+import 'package:jinnling/screens/login_screen.dart';
+import 'package:jinnling/screens/splash_screen.dart';
+import 'package:jinnling/services/auth_service.dart';
+import 'package:jinnling/theme/app_palette.dart';
+import 'package:jinnling/widgets/jinnling_mascot.dart';
 
 class FakeAuthProvider extends ChangeNotifier implements AuthProvider {
   AuthStatus _status = AuthStatus.unauthenticated;
@@ -148,6 +149,13 @@ Widget _wrapScreen({
   );
 }
 
+Future<void> _pumpFrames(WidgetTester tester, [int totalMs = 500]) async {
+  const step = 50;
+  for (var elapsed = 0; elapsed < totalMs; elapsed += step) {
+    await tester.pump(const Duration(milliseconds: step));
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -158,20 +166,21 @@ void main() {
   testWidgets('Validation: login and sign-up enforce fields, confirm match, and strength bar', (tester) async {
     final auth = FakeAuthProvider();
     await tester.pumpWidget(_wrapScreen(auth: auth));
-    await tester.pumpAndSettle();
+    await _pumpFrames(tester, 650);
 
     // Tap Sign In with empty fields -> inline errors, no API call
     expect(find.byKey(const Key('google_auth_button')), findsOneWidget);
     await tester.tap(find.byKey(const Key('primary_auth_button')));
-    await tester.pumpAndSettle();
+    await _pumpFrames(tester, 400);
     expect(find.text('Please enter a valid email address.'), findsOneWidget);
     expect(find.text('Please enter your password.'), findsOneWidget);
     expect(auth.loginCalls, 0);
 
     // Switch to Sign Up (Google button hidden on sign-up page)
     await tester.ensureVisible(find.byKey(const Key('switch_auth_mode_button')));
+    await tester.pump();
     await tester.tap(find.byKey(const Key('switch_auth_mode_button')));
-    await tester.pumpAndSettle();
+    await _pumpFrames(tester, 450);
     expect(find.text('Create your account'), findsOneWidget);
     expect(find.byKey(const Key('google_auth_button')), findsNothing);
 
@@ -181,14 +190,14 @@ void main() {
     await tester.enterText(find.descendant(of: find.byKey(const Key('field_password')), matching: find.byType(TextField)), 'abc');
     await tester.ensureVisible(find.byKey(const Key('primary_auth_button')));
     await tester.tap(find.byKey(const Key('primary_auth_button')));
-    await tester.pumpAndSettle();
+    await _pumpFrames(tester, 400);
     expect(find.text('Password must be at least 8 characters.'), findsOneWidget);
 
     await tester.enterText(find.descendant(of: find.byKey(const Key('field_password')), matching: find.byType(TextField)), 'StrongPass123!');
     await tester.enterText(find.descendant(of: find.byKey(const Key('field_confirm_password')), matching: find.byType(TextField)), 'Mismatch999!');
     await tester.ensureVisible(find.byKey(const Key('primary_auth_button')));
     await tester.tap(find.byKey(const Key('primary_auth_button')));
-    await tester.pumpAndSettle();
+    await _pumpFrames(tester, 400);
     expect(find.text('Passwords do not match.'), findsOneWidget);
     expect(auth.registerCalls, 0);
 
@@ -202,7 +211,7 @@ void main() {
       'password': 'StrongPass123!',
       'full_name': 'Chintan',
     });
-    await tester.pumpAndSettle();
+    await _pumpFrames(tester, 800);
   });
 
   testWidgets('Loading and login success: disables inputs, shrinks button, plays success after confirmation', (tester) async {
@@ -212,15 +221,17 @@ void main() {
       ..onLogin = (_, _) => completer.future;
 
     await tester.pumpWidget(_wrapScreen(auth: auth, onHoldNavigation: holdStates.add));
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 650));
 
     await tester.enterText(find.descendant(of: find.byKey(const Key('field_email')), matching: find.byType(TextField)), 'a@b.com');
     await tester.enterText(find.descendant(of: find.byKey(const Key('field_password')), matching: find.byType(TextField)), 'Secret123!');
     await tester.tap(find.byKey(const Key('primary_auth_button')));
     await tester.pump(const Duration(milliseconds: 250));
 
-    // Loading state: spinner visible, inputs disabled, double-tap blocked, success not started yet
+    // Loading state: spinner + mascot loading bounce, inputs disabled, double-tap blocked
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    final loadingMascot = tester.widget<JinnlingMascot>(find.byKey(const Key('jinnling_mascot')));
+    expect(loadingMascot.mood, JinnlingMascotMood.loading);
     final emailField = tester.widget<TextField>(find.descendant(of: find.byKey(const Key('field_email')), matching: find.byType(TextField)));
     expect(emailField.enabled, isFalse);
     expect(holdStates, [true]);
@@ -230,12 +241,13 @@ void main() {
     await tester.pump();
     expect(auth.loginCalls, 1);
 
-    // Server confirms success -> ~600ms checkmark + lime expansion, then releases hold
+    // Server confirms success -> ~900ms squash/jump/scale celebration, then releases hold
     completer.complete(true);
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(holdStates, [true]); // still animating before 600ms
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(find.byKey(const Key('jinnling_mascot_celebrate')), findsOneWidget);
+    expect(holdStates, [true]); // still animating before 900ms
+    await tester.pump(const Duration(milliseconds: 600));
     expect(holdStates, [true, false]);
   });
 
@@ -246,11 +258,14 @@ void main() {
       ..onRegister = (_, _, _) => completer.future;
 
     await tester.pumpWidget(_wrapScreen(auth: auth, onHoldNavigation: holdStates.add));
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 650));
 
-    await tester.ensureVisible(find.byKey(const Key('switch_auth_mode_button')));
+    await tester.drag(find.byType(SingleChildScrollView), const Offset(0, -180));
+    await tester.pump();
     await tester.tap(find.byKey(const Key('switch_auth_mode_button')));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
 
     await tester.enterText(find.descendant(of: find.byKey(const Key('field_name')), matching: find.byType(TextField)), 'Chintan');
     await tester.enterText(find.descendant(of: find.byKey(const Key('field_email')), matching: find.byType(TextField)), 'a@b.com');
@@ -265,7 +280,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 350));
     expect(find.text('Account created'), findsOneWidget);
 
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 500));
     expect(holdStates, [true, false]);
   });
 
@@ -274,12 +289,12 @@ void main() {
       ..onLogin = (_, _) async => false;
 
     await tester.pumpWidget(_wrapScreen(auth: auth));
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 650));
 
     await tester.enterText(find.descendant(of: find.byKey(const Key('field_email')), matching: find.byType(TextField)), 'user@test.com');
     await tester.enterText(find.descendant(of: find.byKey(const Key('field_password')), matching: find.byType(TextField)), 'WrongPass!');
     await tester.tap(find.byKey(const Key('primary_auth_button')));
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 400));
 
     expect(find.text('Invalid email or password'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsNothing);
@@ -320,7 +335,7 @@ void main() {
 
     // Dark theme
     await tester.pumpWidget(_wrapScreen(auth: auth, themeMode: ThemeMode.dark));
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 650));
 
     final darkScaffold = tester.widget<Scaffold>(find.byType(Scaffold));
     expect(darkScaffold.backgroundColor, AppPalette.dark.background);
@@ -328,6 +343,70 @@ void main() {
       find.ancestor(of: find.byKey(const Key('primary_auth_button')), matching: find.byType(Material)).first,
     );
     expect(darkBtn.color, AppPalette.dark.buttonBg);
+  });
+
+  testWidgets('JinnlingMascot responds to focus, typing, password privacy/peek, error and 320x568 keyboard', (tester) async {
+    final auth = FakeAuthProvider();
+
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(
+          size: Size(320, 568),
+          viewInsets: EdgeInsets.only(bottom: 220),
+        ),
+        child: ChangeNotifierProvider<AuthProvider>.value(
+          value: auth,
+          child: MaterialApp(
+            theme: ThemeData.dark().copyWith(extensions: const [AppPalette.dark]),
+            home: const LoginScreen(),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 600));
+
+    // Zero layout overflow even at 320x568 with keyboard open, and starts idle.
+    expect(tester.takeException(), isNull);
+    var mascot = tester.widget<JinnlingMascot>(find.byKey(const Key('jinnling_mascot')));
+    expect(mascot.mood, JinnlingMascotMood.idle);
+
+    // Focus email & type -> tracking mood and lookX advances right as text grows.
+    await tester.tap(find.descendant(of: find.byKey(const Key('field_email')), matching: find.byType(TextField)));
+    await tester.pump();
+    mascot = tester.widget<JinnlingMascot>(find.byKey(const Key('jinnling_mascot')));
+    expect(mascot.mood, JinnlingMascotMood.tracking);
+    final initialLookX = mascot.lookX;
+
+    await tester.enterText(find.descendant(of: find.byKey(const Key('field_email')), matching: find.byType(TextField)), 'developer@jinnling.ai');
+    await tester.pump();
+    mascot = tester.widget<JinnlingMascot>(find.byKey(const Key('jinnling_mascot')));
+    expect(mascot.lookX, greaterThan(initialLookX));
+
+    // Focus password (obscured) -> privacy mood.
+    await tester.tap(find.descendant(of: find.byKey(const Key('field_password')), matching: find.byType(TextField)));
+    await tester.pump();
+    mascot = tester.widget<JinnlingMascot>(find.byKey(const Key('jinnling_mascot')));
+    expect(mascot.mood, JinnlingMascotMood.privacy);
+
+    // Show password ON -> peeking mood.
+    await tester.tap(find.byKey(const Key('toggle_password_visibility')));
+    await tester.pump();
+    mascot = tester.widget<JinnlingMascot>(find.byKey(const Key('jinnling_mascot')));
+    expect(mascot.mood, JinnlingMascotMood.peeking);
+
+    // Validation error -> errorSignal increments cleanly (scroll back up to inspect header mascot).
+    await tester.ensureVisible(find.byKey(const Key('primary_auth_button')));
+    await tester.tap(find.byKey(const Key('primary_auth_button')));
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, 300));
+    await tester.pump(const Duration(milliseconds: 50));
+    mascot = tester.widget<JinnlingMascot>(find.byKey(const Key('jinnling_mascot')));
+    expect(mascot.errorSignal, greaterThan(0));
   });
 
   testWidgets('SplashScreen animates cleanly in Light/Dark and respects disableAnimations', (tester) async {
@@ -339,7 +418,8 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pump(const Duration(milliseconds: 450));
-    expect(find.text('Code Genie'), findsOneWidget);
+    expect(find.text('Jinnling'), findsOneWidget);
+    expect(find.byType(JinnlingMascot), findsOneWidget);
     expect(find.text('Your calm AI coding workspace'), findsOneWidget);
 
     await tester.pumpWidget(
@@ -352,6 +432,6 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(find.text('Code Genie'), findsOneWidget);
+    expect(find.text('Jinnling'), findsOneWidget);
   });
 }

@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Code Genie</string>
+	<string>Jinnling</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -13,7 +13,7 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Code Genie</string>
+	<string>Jinnling</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -46,11 +46,11 @@
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Code Genie needs access to your gallery to analyze code screenshots and documents.</string>
+	<string>Jinnling needs access to your gallery to analyze code screenshots and documents.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Code Genie needs camera access to capture code snippets for real-time AI analysis.</string>
+	<string>Jinnling needs camera access to capture code snippets for real-time AI analysis.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Code Genie needs microphone access for future voice-to-code features.</string>
+	<string>Jinnling needs microphone access for future voice-to-code features.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

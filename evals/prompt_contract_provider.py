@@ -1,4 +1,4 @@
-"""Offline promptfoo custom provider that validates Code Genie prompt rendering & optionally calls local Ollama."""
+"""Offline promptfoo custom provider that validates Jinnling prompt rendering & optionally calls local Ollama."""
 
 import json
 import os

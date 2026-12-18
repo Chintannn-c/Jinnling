@@ -122,7 +122,7 @@ class _MyAppState extends State<MyApp> {
   }
 
   void _startSplashTimer() {
-    Future.delayed(const Duration(milliseconds: 2600), () {
+    Future.delayed(const Duration(milliseconds: 1150), () {
       if (mounted) {
         setState(() {
           _splashCompleted = true;
@@ -136,8 +136,10 @@ class _MyAppState extends State<MyApp> {
     final themeProvider = context.watch<ThemeProvider>();
     final authProvider = context.watch<AuthProvider>();
 
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+
     return MaterialApp(
-      title: 'Code Genie',
+      title: 'Jinnling',
       debugShowCheckedModeBanner: false,
       themeMode: themeProvider.themeMode,
       themeAnimationDuration: const Duration(milliseconds: 250),
@@ -238,9 +240,9 @@ class _MyAppState extends State<MyApp> {
         extensions: const <ThemeExtension<dynamic>>[AppPalette.dark],
       ),
       home: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 800),
-        switchInCurve: Curves.easeIn,
-        switchOutCurve: Curves.easeOut,
+        duration: Duration(milliseconds: reduceMotion ? 0 : 280),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
         child:
             _splashCompleted && authProvider.status != AuthStatus.uninitialized
             ? _getHome(authProvider)

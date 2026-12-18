@@ -79,7 +79,7 @@ async def stream_generate(
         "Authorization": f"Bearer {active_key}",
         "Content-Type": "application/json",
         "HTTP-Referer": "http://localhost:3000", # Optional, for OpenRouter analytics
-        "X-Title": "Code Genie AI",
+        "X-Title": "Jinnling AI",
     }
 
     # Prep messages with system instruction

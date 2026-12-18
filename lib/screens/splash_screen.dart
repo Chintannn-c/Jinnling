@@ -1,9 +1,11 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../theme/app_palette.dart';
+import '../widgets/jinnling_mascot.dart';
 
-/// Calm theme-aware splash screen with staged brand reveal and subtle pulse.
+/// Fast theme-aware splash screen (< 1.5s): mascot pops in, blinks, and Jinnling fades in.
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
 
@@ -12,11 +14,10 @@ class SplashScreen extends StatefulWidget {
 }
 
 class _SplashScreenState extends State<SplashScreen>
-    with TickerProviderStateMixin {
+    with SingleTickerProviderStateMixin {
   late final AnimationController _entranceCtrl;
-  late final AnimationController _pulseCtrl;
-  late final Animation<double> _iconScale;
-  late final Animation<double> _iconFade;
+  late final Animation<double> _mascotFade;
+  late final Animation<double> _mascotScale;
   late final Animation<double> _titleFade;
   late final Animation<Offset> _titleSlide;
   late final Animation<double> _subtitleFade;
@@ -25,43 +26,40 @@ class _SplashScreenState extends State<SplashScreen>
   @override
   void initState() {
     super.initState();
+    // Complete visual reveal in ~1.05s (< 1.5s budget) while auth runs in parallel.
     _entranceCtrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 850),
-    );
-    _pulseCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1400),
+      duration: const Duration(milliseconds: 1050),
     );
 
-    _iconFade = CurvedAnimation(
+    _mascotFade = CurvedAnimation(
       parent: _entranceCtrl,
-      curve: const Interval(0.0, 0.45, curve: Curves.easeOut),
+      curve: const Interval(0.0, 0.30, curve: Curves.easeOut),
     );
-    _iconScale = Tween<double>(begin: 0.78, end: 1.0).animate(
+    _mascotScale = Tween<double>(begin: 0.45, end: 1.0).animate(
       CurvedAnimation(
         parent: _entranceCtrl,
-        curve: const Interval(0.0, 0.55, curve: Curves.easeOutBack),
+        curve: const Interval(0.0, 0.44, curve: Curves.easeOutBack),
       ),
     );
 
     _titleFade = CurvedAnimation(
       parent: _entranceCtrl,
-      curve: const Interval(0.24, 0.70, curve: Curves.easeOut),
+      curve: const Interval(0.32, 0.74, curve: Curves.easeOut),
     );
     _titleSlide = Tween<Offset>(
-      begin: const Offset(0, 0.25),
+      begin: const Offset(0, 0.22),
       end: Offset.zero,
     ).animate(
       CurvedAnimation(
         parent: _entranceCtrl,
-        curve: const Interval(0.24, 0.74, curve: Curves.easeOutCubic),
+        curve: const Interval(0.32, 0.78, curve: Curves.easeOutCubic),
       ),
     );
 
     _subtitleFade = CurvedAnimation(
       parent: _entranceCtrl,
-      curve: const Interval(0.48, 0.95, curve: Curves.easeOut),
+      curve: const Interval(0.54, 0.94, curve: Curves.easeOut),
     );
   }
 
@@ -70,12 +68,10 @@ class _SplashScreenState extends State<SplashScreen>
     super.didChangeDependencies();
     if (!_started) {
       _started = true;
-      final disableAnimations = MediaQuery.disableAnimationsOf(context);
-      if (disableAnimations) {
+      if (MediaQuery.disableAnimationsOf(context)) {
         _entranceCtrl.value = 1.0;
       } else {
         _entranceCtrl.forward();
-        _pulseCtrl.repeat(reverse: true);
       }
     }
   }
@@ -83,8 +79,15 @@ class _SplashScreenState extends State<SplashScreen>
   @override
   void dispose() {
     _entranceCtrl.dispose();
-    _pulseCtrl.dispose();
     super.dispose();
+  }
+
+  double _blinkAt(double progress, bool disableAnimations) {
+    if (disableAnimations) return 0.0;
+    // Brief natural blink between 48% and 66% after mascot lands.
+    if (progress < 0.48 || progress > 0.66) return 0.0;
+    final local = (progress - 0.48) / 0.18;
+    return math.sin(local * math.pi).clamp(0.0, 1.0);
   }
 
   @override
@@ -109,72 +112,33 @@ class _SplashScreenState extends State<SplashScreen>
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              SizedBox(
-                width: 88,
-                height: 88,
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    if (!disableAnimations)
-                      AnimatedBuilder(
-                        animation: _pulseCtrl,
-                        builder: (context, _) {
-                          final t = Curves.easeInOut.transform(_pulseCtrl.value);
-                          return Transform.scale(
-                            scale: 0.92 + (t * 0.24),
-                            child: Container(
-                              width: 72,
-                              height: 72,
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(22),
-                                border: Border.all(
-                                  color: palette.accent.withValues(alpha: 0.30 * (1.0 - t * 0.7)),
-                                  width: 1.5,
-                                ),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    FadeTransition(
-                      opacity: _iconFade,
-                      child: ScaleTransition(
-                        scale: _iconScale,
-                        child: Container(
-                          width: 64,
-                          height: 64,
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: palette.surface,
-                            borderRadius: BorderRadius.circular(18),
-                            border: Border.all(color: palette.border),
-                          ),
-                          child: Image.asset(
-                            'assets/icon/app_icon.png',
-                            fit: BoxFit.contain,
-                            errorBuilder: (_, _, _) => Icon(
-                              Icons.auto_awesome_rounded,
-                              size: 28,
-                              color: palette.accent,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
+              FadeTransition(
+                opacity: _mascotFade,
+                child: ScaleTransition(
+                  scale: _mascotScale,
+                  child: AnimatedBuilder(
+                    animation: _entranceCtrl,
+                    builder: (context, _) {
+                      return JinnlingMascot(
+                        size: 92,
+                        mood: JinnlingMascotMood.idle,
+                        blinkOverride: _blinkAt(_entranceCtrl.value, disableAnimations),
+                      );
+                    },
+                  ),
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
               FadeTransition(
                 opacity: _titleFade,
                 child: SlideTransition(
                   position: _titleSlide,
                   child: Text(
-                    'Code Genie',
+                    'Jinnling',
                     style: GoogleFonts.sourceSerif4(
-                      fontSize: 26,
+                      fontSize: 28,
                       fontWeight: FontWeight.w700,
-                      letterSpacing: -0.3,
+                      letterSpacing: -0.4,
                       color: palette.text,
                     ),
                   ),

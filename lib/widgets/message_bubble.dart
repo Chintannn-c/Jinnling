@@ -579,7 +579,7 @@ class _BrandMark extends StatelessWidget {
       ),
       padding: const EdgeInsets.all(3),
       child: Image.asset(
-        'assets/icon/app_icon.png',
+        'assets/icon/jinnling_icon.png',
         fit: BoxFit.contain,
         errorBuilder: (_, _, _) => Icon(
           Icons.auto_awesome_rounded,

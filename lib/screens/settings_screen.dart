@@ -161,7 +161,7 @@ class SettingsScreen extends StatelessWidget {
               ),
               _SettingsNavItem(
                 icon: Icons.info_outline_rounded,
-                title: 'About Code Genie',
+                title: 'About Jinnling',
                 subtitle: 'Version, licenses, release notes',
                 onTap: () => _push(context, const AboutPage()),
               ),

@@ -1,5 +1,5 @@
-name: ai_coding
-description: "A new Flutter project."
+name: jinnling
+description: "Jinnling — calm hybrid multi-agent AI coding workspace."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -70,19 +70,21 @@ flutter_launcher_icons:
   android: "launcher_icon"
   ios: true
   remove_alpha_ios: true
-  image_path: "assets/icon/app_icon.png"
+  image_path: "assets/icon/jinnling_icon.png"
+  adaptive_icon_background: "#000000"
+  adaptive_icon_foreground: "assets/icon/jinnling_adaptive_foreground.png"
   web:
     generate: true
-    image_path: "assets/icon/app_icon.png"
-    background_color: "#ffffff"
-    theme_color: "#ffffff"
+    image_path: "assets/icon/jinnling_icon.png"
+    background_color: "#000000"
+    theme_color: "#000000"
   windows:
     generate: true
-    image_path: "assets/icon/app_icon.png"
+    image_path: "assets/icon/jinnling_icon.png"
     icon_size: 256
   macos:
     generate: true
-    image_path: "assets/icon/app_icon.png"
+    image_path: "assets/icon/jinnling_icon.png"
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec

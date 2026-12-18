@@ -1,4 +1,4 @@
-name: Code Genie Production Pipeline
+name: Jinnling Production Pipeline
 
 on:
   push:

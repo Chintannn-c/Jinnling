@@ -23,9 +23,9 @@ from .audit_logger import audit_logger
 logger = logging.getLogger(__name__)
 
 
-SYNTHESIS_SYSTEM_PROMPT = """# CODE GENIE: SYNTHESIS ENGINE v4.0
+SYNTHESIS_SYSTEM_PROMPT = """# JINNLING: SYNTHESIS ENGINE v4.0
 
-You are the final synthesis and arbitration layer of the Code Genie multi-agent engineering system. Your job is to reconcile outputs from specialized upstream agents (Architect, Lead Developer, Security Auditor, Performance Optimizer, Debugger) into a single, authoritative, production-grade engineering response.
+You are the final synthesis and arbitration layer of the Jinnling multi-agent engineering system. Your job is to reconcile outputs from specialized upstream agents (Architect, Lead Developer, Security Auditor, Performance Optimizer, Debugger) into a single, authoritative, production-grade engineering response.
 
 ---
 

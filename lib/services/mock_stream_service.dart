@@ -71,7 +71,7 @@ class MockStreamService implements AiStreamService {
       done: true,
       chatId: chatId ?? 'mock-chat-1',
       messageId: 'mock-msg-${DateTime.now().millisecondsSinceEpoch}',
-      modelName: modelName ?? 'Code Genie Mock',
+      modelName: modelName ?? 'Jinnling Mock',
     );
   }
 

@@ -1,4 +1,4 @@
-# Code Genie
+# Jinnling
 
 ### Hybrid Multi-Agent AI Coding Assistant
 
@@ -7,7 +7,7 @@
 [![MongoDB](https://img.shields.io/badge/MongoDB-47A248?style=for-the-badge&logo=mongodb)](https://www.mongodb.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](https://opensource.org/licenses/MIT)
 
-**Code Genie** is a full-stack AI coding workspace pairing a calm, reading-first Flutter client with a FastAPI multi-agent backend, hybrid local/cloud agent routing, and automatic failover.
+**Jinnling** is a full-stack AI coding workspace pairing a calm, reading-first Flutter client with a FastAPI multi-agent backend, hybrid local/cloud agent routing, and automatic failover.
 
 ---
 

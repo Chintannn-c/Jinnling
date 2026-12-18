@@ -1,4 +1,4 @@
-# Production Dockerfile for Code Genie Backend
+# Production Dockerfile for Jinnling Backend
 FROM python:3.12-slim
 
 WORKDIR /app

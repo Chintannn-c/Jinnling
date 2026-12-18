@@ -235,7 +235,7 @@ class _ChatInputState extends State<ChatInput>
                 decoration: InputDecoration(
                   hintText: cp.isRateLimited
                       ? 'Rate limit reached. Wait ${cp.rateLimitRemainingSeconds}s...'
-                      : 'Ask Code Genie anything...',
+                      : 'Ask Jinnling anything...',
                   hintStyle: GoogleFonts.inter(
                     fontSize: 15,
                     color: palette.muted,

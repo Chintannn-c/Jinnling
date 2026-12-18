@@ -219,7 +219,7 @@ async def stream_with_failover(
             "llm.model_name": model_name or "default",
             "session.id": chat_id,
             "user.id": current_user_id,
-            "code_genie.msg_type": msg_type,
+            "jinnling.msg_type": msg_type,
         },
     ) as root_span:
         try:

@@ -50,7 +50,7 @@ def init_tracing() -> bool:
         return False
 
     try:
-        resource = Resource.create({"service.name": "code-genie-backend", "openinference.project.name": "code-genie"})
+        resource = Resource.create({"service.name": "jinnling-backend", "openinference.project.name": "jinnling"})
         _provider = TracerProvider(resource=resource)
         exporter = OTLPSpanExporter(endpoint=settings.PHOENIX_COLLECTOR_ENDPOINT)
         _provider.add_span_processor(BatchSpanProcessor(exporter))
@@ -82,7 +82,7 @@ def trace_span(name: str, attributes: Optional[Dict[str, Any]] = None) -> Iterat
         yield _NoOpSpan()
         return
 
-    tracer = trace.get_tracer("code-genie")
+    tracer = trace.get_tracer("jinnling")
     with tracer.start_as_current_span(name) as span:
         if attributes:
             for k, v in attributes.items():

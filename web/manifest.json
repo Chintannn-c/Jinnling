@@ -1,11 +1,11 @@
 {
-    "name": "ai_coding",
-    "short_name": "ai_coding",
+    "name": "Jinnling",
+    "short_name": "Jinnling",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#ffffff",
-    "theme_color": "#ffffff",
-    "description": "A new Flutter project.",
+    "background_color": "#000000",
+    "theme_color": "#000000",
+    "description": "Jinnling — calm hybrid multi-agent AI coding workspace.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

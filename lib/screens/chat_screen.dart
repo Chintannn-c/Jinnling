@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'package:ai_coding/widgets/code_panel.dart';
+import 'package:jinnling/widgets/code_panel.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -874,7 +874,7 @@ class _ChatScreenState extends State<ChatScreen>
                     border: Border.all(color: palette.border),
                   ),
                   child: Image.asset(
-                    'assets/icon/app_icon.png',
+                    'assets/icon/jinnling_icon.png',
                     width: 22,
                     height: 22,
                     fit: BoxFit.contain,
@@ -887,7 +887,7 @@ class _ChatScreenState extends State<ChatScreen>
                 ),
                 const SizedBox(width: 10),
                 Text(
-                  'Code Genie',
+                  'Jinnling',
                   style: GoogleFonts.inter(
                     fontSize: 16,
                     fontWeight: FontWeight.w600,
@@ -1294,7 +1294,7 @@ class _ChatScreenState extends State<ChatScreen>
               ),
               padding: const EdgeInsets.all(8),
               child: Image.asset(
-                'assets/icon/app_icon.png',
+                'assets/icon/jinnling_icon.png',
                 fit: BoxFit.contain,
                 errorBuilder: (_, _, _) => Icon(
                   Icons.auto_awesome_rounded,
@@ -1376,7 +1376,7 @@ class _ChatScreenState extends State<ChatScreen>
           ),
         ),
         content: Text(
-          'Are you sure you want to log out of Code Genie?',
+          'Are you sure you want to log out of Jinnling?',
           style: GoogleFonts.inter(fontSize: 14, color: palette.muted),
         ),
         actions: [

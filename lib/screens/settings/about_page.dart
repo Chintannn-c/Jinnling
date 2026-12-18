@@ -12,7 +12,7 @@ class AboutPage extends StatelessWidget {
     final palette = AppPalette.of(context);
 
     return AppScaffold(
-      title: 'About Code Genie',
+      title: 'About Jinnling',
       maxWidth: 760,
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
@@ -31,13 +31,13 @@ class AboutPage extends StatelessWidget {
                     border: Border.all(color: palette.border),
                   ),
                   child: Image.asset(
-                    'assets/icon/app_icon.png',
+                    'assets/icon/jinnling_icon.png',
                     fit: BoxFit.contain,
                   ),
                 ),
                 const SizedBox(height: 16),
                 Text(
-                  'Code Genie',
+                  'Jinnling',
                   style: GoogleFonts.sourceSerif4(
                     fontSize: 26,
                     fontWeight: FontWeight.w600,

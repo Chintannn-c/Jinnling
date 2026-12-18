@@ -91,7 +91,7 @@ async def lifespan(app: FastAPI):
     heartbeat_task = asyncio.create_task(heartbeat())
     logger.info("✅ [STARTUP] Heartbeat system: ACTIVE")
 
-    logger.info("🚀 [STARTUP] COMPLETE: Code Genie 2.0 — Collaborative Multi-Agent Engine ready.")
+    logger.info("🚀 [STARTUP] COMPLETE: Jinnling 2.0 — Collaborative Multi-Agent Engine ready.")
     yield
     # Shutdown
     logger.info("🛑 [SHUTDOWN] Cleanup initiated.")
@@ -103,8 +103,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="Code Genie API",
-    description="Real-time AI coding assistant powered by Google Gemini",
+    title="Jinnling API",
+    description="Real-time AI coding assistant backend",
     version="1.1.0",
     lifespan=lifespan,
 )
@@ -120,7 +120,7 @@ async def health_check():
         return JSONResponse(status_code=503, content={"status": "unhealthy", "database": "disconnected"})
     return {
         "status": "healthy",
-        "service": "Code Genie API",
+        "service": "Jinnling API",
         "timestamp": os.environ.get("RAILWAY_DEPLOY_TIMESTAMP", "local"),
         "port": os.environ.get("PORT", "8000"),
     }
@@ -221,7 +221,7 @@ async def root(request: Request):
     index_path = WEB_ROOT / "index.html"
     if index_path.exists():
         return FileResponse(index_path)
-    return {"status": "ok", "service": "Code Genie API", "message": "SPA Index not found"}
+    return {"status": "ok", "service": "Jinnling API", "message": "SPA Index not found"}
 
 # 2. Rate Limiting
 app.state.limiter = limiter
@@ -343,7 +343,7 @@ async def not_found_handler(request: Request, exc):
     return JSONResponse(status_code=404, content={"detail": "Resource not found"})
 
 
-logger.info("🚀 Code Genie Module Loaded Successfully")
+logger.info("🚀 Jinnling Module Loaded Successfully")
 
 if __name__ == "__main__":
     import uvicorn

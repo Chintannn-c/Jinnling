@@ -51,11 +51,11 @@ def parse_device_info(user_agent: str) -> Dict[str, str]:
     if "dart" in ua:
         browser = "Flutter Client"
         device_type = "Mobile App"
-    elif "code genie android" in ua or "android app" in ua:
+    elif "jinnling android" in ua or "code genie android" in ua or "android app" in ua:
         browser = "Android App"
         device_type = "Android"
         platform = "Android"
-    elif "code genie ios" in ua or "iphone app" in ua:
+    elif "jinnling ios" in ua or "code genie ios" in ua or "iphone app" in ua:
         browser = "iOS App"
         device_type = "iPhone"
         platform = "iOS"

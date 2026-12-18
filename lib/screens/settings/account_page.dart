@@ -23,7 +23,7 @@ class _AccountPageState extends State<AccountPage> {
   bool _syncing = false;
   bool _syncFailed = false;
 
-  String _fullName = 'Code Genie User';
+  String _fullName = 'Jinnling User';
   String _email = '';
   String? _pictureUrl;
   bool _twoFactor = false;

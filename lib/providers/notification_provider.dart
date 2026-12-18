@@ -415,7 +415,7 @@ class NotificationProvider extends ChangeNotifier {
         break;
       default:
         title = "Generic Notification";
-        body = "Event occurred in the Code Genie ecosystem.";
+        body = "Event occurred in the Jinnling ecosystem.";
         type = "system";
         metadata = {
           "timestamp": DateTime.now().toIso8601String(),

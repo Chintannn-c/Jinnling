@@ -1,12 +1,12 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: "Code Genie offline & zero-cost prompt contract + local Ollama regression suite"
+description: "Jinnling offline & zero-cost prompt contract + local Ollama regression suite"
 
 prompts:
   - "{{user_prompt}}"
 
 providers:
   - id: file://prompt_contract_provider.py
-    label: code-genie-local-prompt-contract
+    label: jinnling-local-prompt-contract
     config:
       model: qwen2.5-coder:7b
 
