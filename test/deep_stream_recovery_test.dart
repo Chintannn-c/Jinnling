@@ -251,7 +251,9 @@ void main() {
       chatId: 'chat_deep_1',
       messageId: 'ai_deep_1',
     ));
-    await Future<void>.delayed(const Duration(milliseconds: 220));
+    for (var i = 0; i < 40 && cp.isStreaming; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
 
     expect(cp.isStreaming, isFalse);
     expect(cp.messages.last.content, 'Deep CNN answer');

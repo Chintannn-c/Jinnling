@@ -305,9 +305,9 @@ void main() {
       );
       await tester.pump();
 
-      // Empty state shows calm greeting (suggestion chips removed)
-      expect(find.text('Hello from Jinnling'), findsOneWidget);
-      expect(find.byType(ActionChip), findsNothing);
+      // Empty state shows calm greeting and starter prompt chips
+      expect(find.text('What are you building?'), findsOneWidget);
+      expect(find.byType(ActionChip), findsWidgets);
 
       // Enter text in composer TextField and submit
       final composerField = find.descendant(
@@ -323,15 +323,15 @@ void main() {
       expect(find.text('Thinking'), findsOneWidget);
       expect(find.bySemanticsLabel('Stop generating'), findsOneWidget);
 
-      // Stream unclosed bold + unclosed code fence chunks (reveals ~1 word / 35ms)
+      // Stream unclosed bold + unclosed code fence chunks (reveals ~1 word / 90ms)
       streamService.controller!.add(StreamChunk(text: 'Here is **bold', done: false));
-      await tester.pump(const Duration(milliseconds: 110));
+      await tester.pump(const Duration(milliseconds: 220));
       expect(find.textContaining('Here is'), findsOneWidget);
 
       streamService.controller!.add(
         StreamChunk(text: ' guide**\n\n```dart\nvoid hi() {', done: false),
       );
-      await tester.pump(const Duration(milliseconds: 450));
+      await tester.pump(const Duration(milliseconds: 900));
       expect(find.text('dart'), findsOneWidget);
 
       // Finish stream
@@ -341,7 +341,9 @@ void main() {
       streamService.controller!.add(
         StreamChunk(text: '', done: true, messageId: 'ai-1', modelName: 'Gemini'),
       );
-      await tester.pump(const Duration(milliseconds: 250));
+      for (var tick = 0; tick < 40 && chatProvider.isStreaming; tick++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
 
       // Post-stream action bar is now visible
       expect(find.byTooltip('Copy response'), findsOneWidget);
@@ -390,13 +392,13 @@ void main() {
           )
           .widget;
 
-      // Send multiple chunks into second turn (paced ~1 word / 55ms)
+      // Send multiple chunks into second turn (paced ~1 word / 90ms)
       streamService.controller!.add(StreamChunk(text: 'Chunk 1 ', done: false));
-      await tester.pump(const Duration(milliseconds: 120));
+      await tester.pump(const Duration(milliseconds: 220));
       streamService.controller!.add(StreamChunk(text: 'Chunk 2 ', done: false));
-      await tester.pump(const Duration(milliseconds: 120));
+      await tester.pump(const Duration(milliseconds: 220));
       streamService.controller!.add(StreamChunk(text: 'Chunk 3', done: false));
-      await tester.pump(const Duration(milliseconds: 120));
+      await tester.pump(const Duration(milliseconds: 220));
 
       // Neither ListView nor completed MessageBubbles rebuilt per chunk
       final listAfterChunks = tester.widget<ListView>(find.byType(ListView));
@@ -412,7 +414,9 @@ void main() {
       expect(find.textContaining('Chunk 1 Chunk 2 '), findsOneWidget);
 
       streamService.controller!.add(StreamChunk(text: '', done: true, messageId: 'ai-done-2'));
-      await tester.pump(const Duration(milliseconds: 50));
+      for (var tick = 0; tick < 40 && chatProvider.isStreaming; tick++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
       expect(find.textContaining('Chunk 1 Chunk 2 Chunk 3'), findsOneWidget);
     });
 
@@ -447,7 +451,7 @@ void main() {
       streamService.controller!.add(
         StreamChunk(text: 'Partial explanation kept cleanly.', done: false),
       );
-      await tester.pump(const Duration(milliseconds: 120));
+      await tester.pump(const Duration(milliseconds: 180));
 
       // Tap Stop mid-stream: keeps only already-revealed text and discards unshown buffer
       await tester.tap(find.bySemanticsLabel('Stop generating'));

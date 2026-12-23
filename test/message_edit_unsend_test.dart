@@ -105,13 +105,17 @@ void main() {
     await cp.sendMessage(prompt: 'First Q');
     stream.controllers.last.add(StreamChunk(text: 'First A', done: false));
     stream.controllers.last.add(StreamChunk(text: '', done: true, messageId: 'a1'));
-    await Future<void>.delayed(const Duration(milliseconds: 150));
+    for (var i = 0; i < 40 && cp.isStreaming; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
 
     // Send 2nd turn
     await cp.sendMessage(prompt: 'Second Q');
     stream.controllers.last.add(StreamChunk(text: 'Second A', done: false));
     stream.controllers.last.add(StreamChunk(text: '', done: true, messageId: 'a2'));
-    await Future<void>.delayed(const Duration(milliseconds: 150));
+    for (var i = 0; i < 40 && cp.isStreaming; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
 
     expect(cp.messages.length, 4);
     final firstId = cp.messages.first.messageId;
@@ -133,7 +137,9 @@ void main() {
 
     stream.controllers.last.add(StreamChunk(text: 'New A', done: false));
     stream.controllers.last.add(StreamChunk(text: '', done: true, messageId: 'a1_new'));
-    await Future<void>.delayed(const Duration(milliseconds: 150));
+    for (var i = 0; i < 40 && cp.isStreaming; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
     expect(cp.messages.last.content, 'New A');
     cp.dispose();
   });

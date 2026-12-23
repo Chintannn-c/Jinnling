@@ -252,7 +252,7 @@ void main() {
 
     // Complete stream and confirm all buffered content is flushed.
     streamService.controller!.add(StreamChunk(text: '', done: true, messageId: 'done-2'));
-    for (var tick = 0; tick < 100 && chatProvider.isStreaming; tick++) {
+    for (var tick = 0; tick < 600 && chatProvider.isStreaming; tick++) {
       await tester.pump(const Duration(milliseconds: 50));
     }
 
