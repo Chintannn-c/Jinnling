@@ -1,7 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
+import '../../config/api_config.dart';
+import '../../providers/auth_provider.dart';
 import '../../providers/session_provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../services/notification_service.dart';
@@ -18,6 +22,12 @@ class PrivacySecurityPage extends StatefulWidget {
 
 class _PrivacySecurityPageState extends State<PrivacySecurityPage> {
   StreamSubscription? _rawMessageSub;
+  String _postureGrade = '—';
+  String _postureSummary = 'Checking server security settings...';
+  bool _promptInjectionProtection = true;
+  bool _auditTrailLogging = true;
+  bool _sandboxedExecution = true;
+  bool _endToEndEncryption = false;
 
   @override
   void initState() {
@@ -25,6 +35,7 @@ class _PrivacySecurityPageState extends State<PrivacySecurityPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         context.read<SessionProvider>().fetchSessions();
+        _fetchSecuritySettings();
       }
     });
 
@@ -33,9 +44,82 @@ class _PrivacySecurityPageState extends State<PrivacySecurityPage> {
           event['type'] == 'all_sessions_revoked_event') {
         if (mounted) {
           context.read<SessionProvider>().fetchSessions();
+          _fetchSecuritySettings();
         }
       }
     });
+  }
+
+  Future<void> _fetchSecuritySettings() async {
+    final token = context.read<AuthProvider>().user?.token;
+    if (token == null || token.isEmpty) return;
+    try {
+      final resp = await http.get(
+        Uri.parse('${ApiConfig.baseUrl}/api/security/settings'),
+        headers: {'Authorization': 'Bearer $token'},
+      );
+      if (resp.statusCode != 200) return;
+      final data = jsonDecode(resp.body) as Map<String, dynamic>;
+      final sec = (data['security_settings'] as Map?) ?? {};
+      if (!mounted) return;
+      setState(() {
+        _promptInjectionProtection = sec['prompt_injection_protection'] ?? true;
+        _auditTrailLogging = sec['audit_trail_logging'] ?? true;
+        _sandboxedExecution = sec['sandboxed_execution'] ?? true;
+        _endToEndEncryption = sec['end_to_end_encryption'] ?? false;
+        _postureGrade = (data['posture_grade'] ?? '—').toString();
+        _postureSummary = (data['posture_summary'] ?? '').toString();
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() => _postureSummary = 'Could not reach security endpoint.');
+      }
+    }
+  }
+
+  Future<void> _updateFlag({
+    bool? promptInjectionProtection,
+    bool? auditTrailLogging,
+  }) async {
+    final prevPrompt = _promptInjectionProtection;
+    final prevAudit = _auditTrailLogging;
+    setState(() {
+      if (promptInjectionProtection != null) {
+        _promptInjectionProtection = promptInjectionProtection;
+      }
+      if (auditTrailLogging != null) {
+        _auditTrailLogging = auditTrailLogging;
+      }
+    });
+
+    final token = context.read<AuthProvider>().user?.token;
+    if (token == null) return;
+    try {
+      final resp = await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/api/security/settings'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $token',
+        },
+        body: jsonEncode({
+          'prompt_injection_protection': ?promptInjectionProtection,
+          'audit_trail_logging': ?auditTrailLogging,
+        }),
+      );
+      if (resp.statusCode != 200) throw Exception('HTTP ${resp.statusCode}');
+      if (!mounted) return;
+      context.read<SettingsProvider>().updateSecuritySettings(
+            promptInjectionProtection: promptInjectionProtection,
+            auditTrailLogging: auditTrailLogging,
+          );
+      await _fetchSecuritySettings();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _promptInjectionProtection = prevPrompt;
+        _auditTrailLogging = prevAudit;
+      });
+    }
   }
 
   @override
@@ -47,7 +131,6 @@ class _PrivacySecurityPageState extends State<PrivacySecurityPage> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final sp = context.watch<SettingsProvider>();
     final sessionProvider = context.watch<SessionProvider>();
     final sessions = sessionProvider.sessions;
 
@@ -72,11 +155,11 @@ class _PrivacySecurityPageState extends State<PrivacySecurityPage> {
                   ),
                   alignment: Alignment.center,
                   child: Text(
-                    'A+',
+                    _postureGrade,
                     style: GoogleFonts.inter(
                       fontSize: 20,
                       fontWeight: FontWeight.w700,
-                      color: palette.success,
+                      color: _postureGrade == 'C' ? palette.danger : palette.success,
                     ),
                   ),
                 ),
@@ -95,7 +178,7 @@ class _PrivacySecurityPageState extends State<PrivacySecurityPage> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Core protections and session controls are active.',
+                        _postureSummary,
                         style: GoogleFonts.inter(
                           fontSize: 13,
                           color: palette.muted,
@@ -117,36 +200,56 @@ class _PrivacySecurityPageState extends State<PrivacySecurityPage> {
           const AppSectionLabel('Controls'),
           SettingsToggle(
             label: 'Prompt injection protection',
-            subtitle: 'Block malicious prompt patterns',
+            subtitle: 'Block malicious prompt patterns (synced to server)',
             icon: Icons.shield_outlined,
-            value: sp.promptInjectionProtection,
-            onChanged: (v) =>
-                sp.updateSecuritySettings(promptInjectionProtection: v),
-            accentColor: palette.accent,
-          ),
-          SettingsToggle(
-            label: 'Sandboxed execution',
-            subtitle: 'Run untrusted code inside isolated containers',
-            icon: Icons.view_in_ar_outlined,
-            value: sp.sandboxedExecution,
-            onChanged: (v) => sp.updateSecuritySettings(sandboxedExecution: v),
-            accentColor: palette.accent,
-          ),
-          SettingsToggle(
-            label: 'End-to-end encryption',
-            subtitle: 'Protect session payloads in transit and at rest',
-            icon: Icons.lock_outline_rounded,
-            value: sp.endToEndEncryption,
-            onChanged: (v) => sp.updateSecuritySettings(endToEndEncryption: v),
+            value: _promptInjectionProtection,
+            onChanged: (v) => _updateFlag(promptInjectionProtection: v),
             accentColor: palette.accent,
           ),
           SettingsToggle(
             label: 'Audit trail logging',
-            subtitle: 'Record agent and tool execution events',
+            subtitle: 'Record agent and tool execution events (synced to server)',
             icon: Icons.history_rounded,
-            value: sp.auditTrailLogging,
-            onChanged: (v) => sp.updateSecuritySettings(auditTrailLogging: v),
+            value: _auditTrailLogging,
+            onChanged: (v) => _updateFlag(auditTrailLogging: v),
             accentColor: palette.accent,
+          ),
+          const AppSectionLabel('Server capabilities (read-only)'),
+          AppCard(
+            padding: EdgeInsets.zero,
+            child: Column(
+              children: [
+                ListTile(
+                  leading: Icon(Icons.view_in_ar_outlined, size: 18, color: palette.accent),
+                  title: Text('Sandboxed execution', style: GoogleFonts.inter(fontSize: 14, color: palette.text)),
+                  subtitle: Text(
+                    _sandboxedExecution
+                        ? 'Native host execution disabled on server'
+                        : 'Native host execution enabled on server',
+                    style: GoogleFonts.inter(fontSize: 12, color: palette.muted),
+                  ),
+                  trailing: AppPill(
+                    label: _sandboxedExecution ? 'Protected' : 'Native',
+                    color: _sandboxedExecution ? palette.success : palette.warning,
+                  ),
+                ),
+                Divider(height: 1, thickness: 1, color: palette.border),
+                ListTile(
+                  leading: Icon(Icons.lock_outline_rounded, size: 18, color: palette.accent),
+                  title: Text('Transport & key encryption', style: GoogleFonts.inter(fontSize: 14, color: palette.text)),
+                  subtitle: Text(
+                    _endToEndEncryption
+                        ? 'End-to-end encrypted'
+                        : 'AES at rest for API keys (not full E2E)',
+                    style: GoogleFonts.inter(fontSize: 12, color: palette.muted),
+                  ),
+                  trailing: AppPill(
+                    label: _endToEndEncryption ? 'E2E' : 'At rest',
+                    color: palette.muted,
+                  ),
+                ),
+              ],
+            ),
           ),
         ],
       ),

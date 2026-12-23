@@ -27,6 +27,7 @@ class UserCreate(UserBase):
 class UserLogin(BaseModel):
     email: EmailStr
     password: str = Field(..., min_length=1, max_length=72)
+    otp_code: Optional[str] = None
 
     @field_validator("email", mode="before")
     @classmethod

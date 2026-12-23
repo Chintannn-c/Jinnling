@@ -3,6 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../theme/app_palette.dart';
 import '../../widgets/design/app_primitives.dart';
+import '../../widgets/floating_mascot.dart';
 
 class AboutPage extends StatelessWidget {
   const AboutPage({super.key});
@@ -21,21 +22,8 @@ class AboutPage extends StatelessWidget {
             padding: const EdgeInsets.all(24),
             child: Column(
               children: [
-                Container(
-                  width: 64,
-                  height: 64,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: palette.chipSurface,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: palette.border),
-                  ),
-                  child: Image.asset(
-                    'assets/icon/jinnling_icon.png',
-                    fit: BoxFit.contain,
-                  ),
-                ),
-                const SizedBox(height: 16),
+                const FloatingMascot(size: 120),
+                const SizedBox(height: 12),
                 Text(
                   'Jinnling',
                   style: GoogleFonts.sourceSerif4(

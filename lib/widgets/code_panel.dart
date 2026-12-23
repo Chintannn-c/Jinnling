@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'code_editor.dart';
 import 'code_execution_panel.dart';
 import '../providers/chat_provider.dart';
 import '../theme/app_palette.dart';
@@ -176,19 +177,11 @@ class _CodePanelState extends State<CodePanel> {
   }
 
   Widget _buildCodeArea(AppPalette palette) {
-    return Container(
-      color: palette.background,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: SelectableText(
-          widget.code,
-          style: GoogleFonts.jetBrainsMono(
-            fontSize: 13,
-            height: 1.5,
-            color: palette.text,
-          ),
-        ),
-      ),
+    return CodeEditor(
+      code: widget.code,
+      language: widget.language,
+      isDark: widget.isDark,
+      draftKey: 'code_panel_${widget.language}',
     );
   }
 

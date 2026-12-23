@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/message.dart';
 import '../providers/chat_provider.dart';
+import '../services/tts_service.dart';
 import '../theme/app_palette.dart';
 import '../utils/code_parser.dart';
 import 'code_block.dart';
@@ -37,7 +38,6 @@ class _MessageBubbleState extends State<MessageBubble>
     with SingleTickerProviderStateMixin {
   AnimationController? _entranceController;
   Animation<double>? _fadeAnimation;
-  Animation<Offset>? _slideAnimation;
 
   bool get _isUser => widget.message.role == 'user';
 
@@ -49,15 +49,10 @@ class _MessageBubbleState extends State<MessageBubble>
         vsync: this,
         duration: const Duration(milliseconds: 200),
       );
-      final curved = CurvedAnimation(
+      _fadeAnimation = CurvedAnimation(
         parent: _entranceController!,
         curve: Curves.easeOutCubic,
       );
-      _fadeAnimation = curved;
-      _slideAnimation = Tween<Offset>(
-        begin: const Offset(0, 8),
-        end: Offset.zero,
-      ).animate(curved);
       _entranceController!.forward();
     }
   }
@@ -83,18 +78,15 @@ class _MessageBubbleState extends State<MessageBubble>
         return RepaintBoundary(child: bubble);
       }
       return RepaintBoundary(
-        child: AnimatedBuilder(
-          animation: _entranceController!,
-          builder: (context, child) {
-            return Opacity(
-              opacity: _fadeAnimation!.value,
-              child: Transform.translate(
-                offset: _slideAnimation!.value,
-                child: child,
-              ),
-            );
-          },
-          child: bubble,
+        child: FadeTransition(
+          opacity: _fadeAnimation!,
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0, 0.08),
+              end: Offset.zero,
+            ).animate(_fadeAnimation!),
+            child: bubble,
+          ),
         ),
       );
     }
@@ -140,6 +132,121 @@ class _UserMessageBubble extends StatelessWidget {
     required this.palette,
   });
 
+  Future<void> _showEditDialog(BuildContext context) async {
+    final cp = context.read<ChatProvider>();
+    final msgIdx = cp.messages.indexWhere((m) => m.messageId == message.messageId);
+    final hasLaterMessages = msgIdx != -1 &&
+        cp.messages.sublist(msgIdx + 1).any((m) => m.role == 'user');
+
+    final ctrl = TextEditingController(text: message.content);
+    final updated = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: palette.surface,
+        title: Text(
+          'Edit message',
+          style: GoogleFonts.inter(
+            fontSize: 16,
+            fontWeight: FontWeight.w600,
+            color: palette.text,
+          ),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (hasLaterMessages) ...[
+              Text(
+                'Editing this message will remove its reply and all later messages.',
+                style: GoogleFonts.inter(fontSize: 12.5, color: palette.danger),
+              ),
+              const SizedBox(height: 10),
+            ],
+            TextField(
+              controller: ctrl,
+              autofocus: true,
+              minLines: 1,
+              maxLines: 6,
+              style: GoogleFonts.inter(color: palette.text, fontSize: 14),
+              decoration: InputDecoration(
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text('Cancel', style: GoogleFonts.inter(color: palette.muted)),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: palette.buttonBg,
+              foregroundColor: palette.buttonFg,
+            ),
+            child: const Text('Save & Regenerate'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (updated != null &&
+        updated.isNotEmpty &&
+        updated != message.content.trim() &&
+        context.mounted) {
+      final ok = await context.read<ChatProvider>().editUserMessage(message.messageId, updated);
+      if (!ok && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not update message')),
+        );
+      }
+    }
+  }
+
+  Future<void> _confirmUnsend(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: palette.surface,
+        title: Text(
+          'Unsend message?',
+          style: GoogleFonts.inter(
+            fontSize: 16,
+            fontWeight: FontWeight.w600,
+            color: palette.text,
+          ),
+        ),
+        content: Text(
+          'This will remove this message, its AI reply, and every later message in the conversation.',
+          style: GoogleFonts.inter(fontSize: 13.5, color: palette.muted),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text('Cancel', style: GoogleFonts.inter(color: palette.muted)),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: palette.danger,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Unsend'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && context.mounted) {
+      final ok = await context.read<ChatProvider>().unsendMessage(message.messageId);
+      if (!ok && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not unsend message')),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
@@ -147,40 +254,90 @@ class _UserMessageBubble extends StatelessWidget {
         final maxBubbleWidth = constraints.maxWidth * 0.80;
         return Align(
           alignment: Alignment.centerRight,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: maxBubbleWidth),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              decoration: BoxDecoration(
-                color: palette.userBubble,
-                borderRadius: BorderRadius.circular(18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: maxBubbleWidth),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  decoration: BoxDecoration(
+                    color: palette.userBubble,
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (message.fileId != null) ...[
+                        FilePreviewRenderer(
+                          fileId: message.fileId!,
+                          isDark: isDark,
+                        ),
+                        if (message.content.trim().isNotEmpty)
+                          const SizedBox(height: 10),
+                      ],
+                      if (message.content.trim().isNotEmpty)
+                        SelectionArea(
+                          child: Text(
+                            message.content,
+                            style: GoogleFonts.inter(
+                              fontSize: 15,
+                              height: 1.5,
+                              color: palette.text,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              const SizedBox(height: 2),
+              Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (message.fileId != null) ...[
-                    FilePreviewRenderer(
-                      fileId: message.fileId!,
-                      isDark: isDark,
-                    ),
-                    if (message.content.trim().isNotEmpty)
-                      const SizedBox(height: 10),
-                  ],
-                  if (message.content.trim().isNotEmpty)
-                    SelectionArea(
-                      child: Text(
-                        message.content,
-                        style: GoogleFonts.inter(
-                          fontSize: 15,
-                          height: 1.5,
-                          color: palette.text,
-                        ),
+                  if (message.edited) ...[
+                    Text(
+                      'Edited',
+                      style: GoogleFonts.inter(
+                        fontSize: 11,
+                        fontStyle: FontStyle.italic,
+                        color: palette.muted,
                       ),
                     ),
+                    const SizedBox(width: 6),
+                  ],
+                  IconButton(
+                    tooltip: 'Copy',
+                    icon: Icon(Icons.copy_rounded, size: 15, color: palette.muted),
+                    padding: const EdgeInsets.all(6),
+                    constraints: const BoxConstraints(),
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: message.content));
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Copied to clipboard')),
+                      );
+                    },
+                  ),
+                  if (message.content.trim().isNotEmpty)
+                    IconButton(
+                      tooltip: 'Edit',
+                      icon: Icon(Icons.edit_outlined, size: 15, color: palette.muted),
+                      padding: const EdgeInsets.all(6),
+                      constraints: const BoxConstraints(),
+                      onPressed: () => _showEditDialog(context),
+                    ),
+                  IconButton(
+                    tooltip: 'Unsend',
+                    icon: Icon(Icons.delete_outline_rounded, size: 15, color: palette.muted),
+                    padding: const EdgeInsets.all(6),
+                    constraints: const BoxConstraints(),
+                    onPressed: () => _confirmUnsend(context),
+                  ),
                 ],
               ),
-            ),
+            ],
           ),
         );
       },
@@ -207,7 +364,7 @@ class _AssistantTurn extends StatefulWidget {
 
 class _AssistantTurnState extends State<_AssistantTurn> {
   String _bufferedText = '';
-  Timer? _flushTimer;
+  final Map<String, Widget> _segmentCache = {};
 
   @override
   void initState() {
@@ -218,31 +375,13 @@ class _AssistantTurnState extends State<_AssistantTurn> {
   @override
   void didUpdateWidget(covariant _AssistantTurn oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final incoming = widget.message.content;
-    if (!widget.isStreaming ||
-        MediaQuery.disableAnimationsOf(context) ||
-        incoming.isEmpty) {
-      _flushTimer?.cancel();
-      _bufferedText = incoming;
-      return;
-    }
-
-    if (incoming != _bufferedText) {
-      // Short coalesce buffer prevents layout thrash when tiny deltas burst in.
-      _flushTimer ??= Timer(const Duration(milliseconds: 24), () {
-        _flushTimer = null;
-        if (mounted && _bufferedText != widget.message.content) {
-          setState(() {
-            _bufferedText = widget.message.content;
-          });
-        }
-      });
-    }
+    // ChatProvider already batches streamingText every 50ms — apply immediately
+    // here to avoid double-buffering lag.
+    _bufferedText = widget.message.content;
   }
 
   @override
   void dispose() {
-    _flushTimer?.cancel();
     super.dispose();
   }
 
@@ -402,17 +541,27 @@ class _AssistantTurnState extends State<_AssistantTurn> {
             child: _BrandMark(palette: palette),
           ),
           const SizedBox(height: 10),
-          SelectionArea(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: _buildSegments(
-                context,
-                displayText,
-                palette,
-                disableAnimations,
-              ),
-            ),
-          ),
+          widget.isStreaming
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: _buildSegments(
+                    context,
+                    displayText,
+                    palette,
+                    disableAnimations,
+                  ),
+                )
+              : SelectionArea(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: _buildSegments(
+                      context,
+                      displayText,
+                      palette,
+                      disableAnimations,
+                    ),
+                  ),
+                ),
           if (widget.message.isError && !widget.isStreaming)
             Padding(
               padding: const EdgeInsets.only(top: 10),
@@ -471,9 +620,13 @@ class _AssistantTurnState extends State<_AssistantTurn> {
     for (int i = 0; i < segments.length; i++) {
       final segment = segments[i];
       final isTrailing = i == segments.length - 1;
+      final cacheKey =
+          '${widget.message.messageId}_${i}_${segment.isCode}_${segment.isDiagram}_${segment.language}_${segment.content.length}_${widget.isDark}';
       Widget child;
 
-      if (segment.isDiagram && !kIsWeb && !widget.isStreaming) {
+      if (!isTrailing && _segmentCache.containsKey(cacheKey)) {
+        child = _segmentCache[cacheKey]!;
+      } else if (segment.isDiagram && !kIsWeb && !widget.isStreaming) {
         child = Padding(
           padding: const EdgeInsets.symmetric(vertical: 8),
           child: DiagramRenderer(
@@ -488,7 +641,9 @@ class _AssistantTurnState extends State<_AssistantTurn> {
           code: segment.content,
           language: segment.isDiagram ? 'mermaid' : segment.language,
           isDark: widget.isDark,
+          isStreaming: widget.isStreaming && isTrailing,
         );
+        if (!isTrailing) _segmentCache[cacheKey] = child;
       } else {
         final safeMarkdown = (widget.isStreaming && isTrailing)
             ? _sanitizeInlineMarkdown(segment.content)
@@ -509,6 +664,7 @@ class _AssistantTurnState extends State<_AssistantTurn> {
             },
           ),
         );
+        if (!isTrailing) _segmentCache[cacheKey] = child;
       }
 
       widgets.add(child);
@@ -569,23 +725,17 @@ class _BrandMark extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: 22,
-      height: 22,
-      decoration: BoxDecoration(
-        color: palette.surface,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: palette.border),
-      ),
-      padding: const EdgeInsets.all(3),
-      child: Image.asset(
-        'assets/icon/jinnling_icon.png',
-        fit: BoxFit.contain,
-        errorBuilder: (_, _, _) => Icon(
-          Icons.auto_awesome_rounded,
-          size: 14,
-          color: palette.accent,
-        ),
+    return Image.asset(
+      'assets/icon/jinnling_adaptive_foreground.png',
+      width: 24,
+      height: 24,
+      cacheWidth: 72,
+      cacheHeight: 72,
+      fit: BoxFit.contain,
+      errorBuilder: (_, _, _) => Icon(
+        Icons.auto_awesome_rounded,
+        size: 14,
+        color: palette.accent,
       ),
     );
   }
@@ -646,6 +796,36 @@ class _PostStreamActionBarState extends State<_PostStreamActionBar> {
               tooltip: _copied ? 'Copied' : 'Copy response',
               color: _copied ? palette.accent : palette.muted,
               onPressed: _copyMessage,
+            ),
+            _ActionButton(
+              icon: Icons.share_outlined,
+              tooltip: 'Share response',
+              color: palette.muted,
+              onPressed: () {
+                Clipboard.setData(
+                  ClipboardData(text: '${widget.message.content}\n\n— Shared from Jinnling'),
+                );
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Copied response for sharing')),
+                );
+              },
+            ),
+            ValueListenableBuilder<String?>(
+              valueListenable: TtsService.instance.speakingMessageId,
+              builder: (context, speakingId, _) {
+                final isSpeaking = speakingId == widget.message.messageId;
+                return _ActionButton(
+                  icon: isSpeaking
+                      ? Icons.stop_circle_outlined
+                      : Icons.volume_up_outlined,
+                  tooltip: isSpeaking ? 'Stop reading' : 'Read aloud',
+                  color: isSpeaking ? palette.accent : palette.muted,
+                  onPressed: () => TtsService.instance.toggleSpeak(
+                    widget.message.messageId,
+                    widget.message.content,
+                  ),
+                );
+              },
             ),
             _ActionButton(
               icon: Icons.refresh_rounded,

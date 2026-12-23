@@ -19,6 +19,7 @@ class Chat {
   final DateTime updatedAt;
   final int messageCount;
   final String? lastMessageSnippet;
+  final String? folder;
 
   Chat({
     required this.chatId,
@@ -27,6 +28,7 @@ class Chat {
     required this.updatedAt,
     required this.messageCount,
     this.lastMessageSnippet,
+    this.folder,
   });
 
   factory Chat.fromJson(Map<String, dynamic> json) {
@@ -37,6 +39,7 @@ class Chat {
       updatedAt: parseServerTimestamp(json['updated_at']),
       messageCount: json['message_count'] ?? 0,
       lastMessageSnippet: json['last_message_snippet'],
+      folder: json['folder'],
     );
   }
 
@@ -48,6 +51,7 @@ class Chat {
       'updated_at': updatedAt.toIso8601String(),
       'message_count': messageCount,
       'last_message_snippet': lastMessageSnippet,
+      if (folder != null) 'folder': folder,
     };
   }
 }

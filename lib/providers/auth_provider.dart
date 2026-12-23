@@ -37,13 +37,13 @@ class AuthProvider extends ChangeNotifier {
     return msg;
   }
 
-  Future<bool> login(String email, String password) async {
+  Future<bool> login(String email, String password, {String? otpCode}) async {
     _status = AuthStatus.authenticating;
     _error = null;
     notifyListeners();
 
     try {
-      _user = await _authService.login(email, password);
+      _user = await _authService.login(email, password, otpCode: otpCode);
       _status = AuthStatus.authenticated;
       notifyListeners();
       return true;
@@ -115,5 +115,20 @@ class AuthProvider extends ChangeNotifier {
     _error = null;
     _status = AuthStatus.unauthenticated;
     notifyListeners();
+  }
+
+  Future<bool> deleteAccount() async {
+    try {
+      await _authService.deleteAccount();
+      _user = null;
+      _error = null;
+      _status = AuthStatus.unauthenticated;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      _error = formatError(e);
+      notifyListeners();
+      return false;
+    }
   }
 }

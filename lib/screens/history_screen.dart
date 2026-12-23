@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
@@ -20,8 +21,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
   final ScrollController _scrollController = ScrollController();
 
   String _searchQuery = '';
+  Timer? _searchDebounce;
   bool _isFetchingMore = false;
   bool _hasMore = true;
+  String? _loadMoreError;
   int _page = 1;
   static const int _limit = 20;
 
@@ -39,6 +42,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _searchController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -55,6 +59,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
   Future<void> _refresh() async {
     _page = 1;
     _hasMore = true;
+    _loadMoreError = null;
     await context.read<ChatProvider>().loadChats();
   }
 
@@ -62,7 +67,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
     final userId = context.read<AuthProvider>().user?.userId;
     if (userId == null) return;
 
-    setState(() => _isFetchingMore = true);
+    setState(() {
+      _isFetchingMore = true;
+      _loadMoreError = null;
+    });
     try {
       final nextPage = _page + 1;
       final chats = await context.read<ChatProvider>().getChatsFromApi(
@@ -81,7 +89,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
         });
       }
     } catch (_) {
-      // Keep cached items visible on transient errors.
+      if (mounted) {
+        setState(() => _loadMoreError = 'Could not load more conversations.');
+      }
     } finally {
       if (mounted) {
         setState(() => _isFetchingMore = false);
@@ -178,8 +188,14 @@ class _HistoryScreenState extends State<HistoryScreen> {
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
             child: TextField(
               controller: _searchController,
-              onChanged: (value) =>
-                  setState(() => _searchQuery = value.trim().toLowerCase()),
+              onChanged: (value) {
+                _searchDebounce?.cancel();
+                _searchDebounce = Timer(const Duration(milliseconds: 400), () {
+                  if (mounted) {
+                    setState(() => _searchQuery = value.trim().toLowerCase());
+                  }
+                });
+              },
               style: GoogleFonts.inter(fontSize: 14, color: palette.text),
               decoration: InputDecoration(
                 hintText: 'Search conversations...',
@@ -191,6 +207,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     ? IconButton(
                         tooltip: 'Clear search',
                         onPressed: () {
+                          _searchDebounce?.cancel();
                           _searchController.clear();
                           setState(() => _searchQuery = '');
                         },
@@ -289,9 +306,39 @@ class _HistoryScreenState extends State<HistoryScreen> {
                   child: ListView.builder(
                     controller: _scrollController,
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-                    itemCount: items.length + (_isFetchingMore ? 1 : 0),
+                    itemCount: items.length +
+                        ((_isFetchingMore || _loadMoreError != null) ? 1 : 0),
                     itemBuilder: (context, index) {
                       if (index == items.length) {
+                        if (_loadMoreError != null && !_isFetchingMore) {
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Text(
+                                  _loadMoreError!,
+                                  style: GoogleFonts.inter(
+                                    fontSize: 12.5,
+                                    color: palette.danger,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                TextButton(
+                                  onPressed: _loadNextPage,
+                                  child: Text(
+                                    'Retry',
+                                    style: GoogleFonts.inter(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: palette.accent,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }
                         return Padding(
                           padding: const EdgeInsets.symmetric(vertical: 16),
                           child: Center(

@@ -41,11 +41,11 @@ class AttachmentButton extends StatelessWidget {
           ),
       ];
 
-  void _handleSelection(String id) {
+  void _handleSelection(BuildContext context, String id) {
     if (id == 'photo') {
-      _pickFiles(isImage: true);
+      _pickFiles(context, isImage: true);
     } else if (id == 'file') {
-      _pickFiles(isImage: false);
+      _pickFiles(context, isImage: false);
     } else if (id == 'scan') {
       onScanWorkspace?.call();
     }
@@ -143,8 +143,8 @@ class AttachmentButton extends StatelessWidget {
       },
     );
 
-    if (selected != null) {
-      _handleSelection(selected);
+    if (selected != null && context.mounted) {
+      _handleSelection(context, selected);
     }
   }
 
@@ -195,7 +195,7 @@ class AttachmentButton extends StatelessWidget {
         side: BorderSide(color: palette.border),
       ),
       elevation: 4,
-      onSelected: _handleSelection,
+      onSelected: (id) => _handleSelection(context, id),
       itemBuilder: (_) => options.map((opt) {
         return PopupMenuItem<String>(
           value: opt.id,
@@ -234,7 +234,7 @@ class AttachmentButton extends StatelessWidget {
     );
   }
 
-  Future<void> _pickFiles({required bool isImage}) async {
+  Future<void> _pickFiles(BuildContext context, {required bool isImage}) async {
     try {
       final result = await fp.FilePicker.platform.pickFiles(
         allowMultiple: true,
@@ -247,6 +247,11 @@ class AttachmentButton extends StatelessWidget {
       }
     } catch (e) {
       debugPrint('Error picking files: $e');
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not open file picker: $e')),
+        );
+      }
     }
   }
 }

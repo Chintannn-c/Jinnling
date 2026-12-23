@@ -60,7 +60,7 @@ class FakeAuthProvider extends ChangeNotifier implements AuthProvider {
   }
 
   @override
-  Future<bool> login(String email, String password) async {
+  Future<bool> login(String email, String password, {String? otpCode}) async {
     loginCalls++;
     _status = AuthStatus.authenticating;
     _error = null;
@@ -102,6 +102,12 @@ class FakeAuthProvider extends ChangeNotifier implements AuthProvider {
     _user = null;
     _status = AuthStatus.unauthenticated;
     notifyListeners();
+  }
+
+  @override
+  Future<bool> deleteAccount() async {
+    await signOut();
+    return true;
   }
 
   void failWith(String msg) {

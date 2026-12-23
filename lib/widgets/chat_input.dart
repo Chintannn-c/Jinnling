@@ -1,11 +1,14 @@
 import 'dart:math' as math;
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
+import 'package:record/record.dart';
 import '../providers/chat_provider.dart';
 import '../providers/planning_provider.dart';
+import '../services/audio_recorder_helper.dart';
 import '../theme/app_palette.dart';
 import 'file_upload_bar.dart';
 
@@ -83,8 +86,10 @@ class _ChatInputState extends State<ChatInput>
   final _promptCtrl = TextEditingController();
   final _focus = FocusNode();
   bool _isVoiceRecording = false;
+  bool _isTranscribing = false;
   bool _isButtonPressed = false;
   late AnimationController _voiceController;
+  final AudioRecorder _audioRecorder = AudioRecorder();
 
   @override
   void initState() {
@@ -125,6 +130,7 @@ class _ChatInputState extends State<ChatInput>
     _promptCtrl.dispose();
     _focus.dispose();
     _voiceController.dispose();
+    _audioRecorder.dispose();
     super.dispose();
   }
 
@@ -160,16 +166,86 @@ class _ChatInputState extends State<ChatInput>
     _focus.requestFocus();
   }
 
-  void _toggleVoice() {
+  void _showVoiceError(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  Future<void> _toggleVoice() async {
+    if (_isTranscribing) return;
     HapticFeedback.selectionClick();
-    setState(() {
-      _isVoiceRecording = !_isVoiceRecording;
-      if (_isVoiceRecording && !MediaQuery.disableAnimationsOf(context)) {
-        _voiceController.repeat();
-      } else {
-        _voiceController.stop();
+
+    if (!_isVoiceRecording) {
+      try {
+        final allowed = await _audioRecorder.hasPermission();
+        if (!allowed) {
+          _showVoiceError('Microphone permission is required for voice input.');
+          return;
+        }
+        final encoder = kIsWeb ? AudioEncoder.opus : AudioEncoder.aacLc;
+        final path = tempRecordingPath(kIsWeb ? 'webm' : 'm4a');
+        await _audioRecorder.start(RecordConfig(encoder: encoder), path: path);
+        if (!mounted) return;
+        setState(() {
+          _isVoiceRecording = true;
+          if (!MediaQuery.disableAnimationsOf(context)) {
+            _voiceController.repeat();
+          }
+        });
+      } catch (e) {
+        _showVoiceError('Could not start recording: $e');
       }
+      return;
+    }
+
+    setState(() {
+      _isVoiceRecording = false;
+      _isTranscribing = true;
+      _voiceController.stop();
     });
+
+    String? recordedPath;
+    try {
+      recordedPath = await _audioRecorder.stop();
+      if (recordedPath == null || recordedPath.isEmpty) {
+        _showVoiceError('No audio was captured.');
+        return;
+      }
+      final bytes = await readRecordedAudioBytes(recordedPath);
+      if (bytes.isEmpty) {
+        _showVoiceError('Recorded audio is empty.');
+        return;
+      }
+      if (!mounted) return;
+      final cp = context.read<ChatProvider>();
+      final transcript = await cp.apiService.transcribeAudio(
+        bytes,
+        filename: recordingFilename(),
+      );
+      if (!mounted) return;
+      if (transcript.isEmpty) {
+        _showVoiceError('No speech detected. Please try again.');
+        return;
+      }
+      final current = _promptCtrl.text.trim();
+      final combined = current.isEmpty ? transcript : '$current $transcript';
+      _promptCtrl.value = TextEditingValue(
+        text: combined,
+        selection: TextSelection.collapsed(offset: combined.length),
+      );
+      _focus.requestFocus();
+    } catch (e) {
+      _showVoiceError(e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (recordedPath != null && recordedPath.isNotEmpty) {
+        await deleteRecordedAudioFile(recordedPath);
+      }
+      if (mounted) {
+        setState(() => _isTranscribing = false);
+      }
+    }
   }
 
   @override
@@ -180,7 +256,10 @@ class _ChatInputState extends State<ChatInput>
 
     return SafeArea(
       top: false,
-      child: AnimatedContainer(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AnimatedContainer(
         duration: disableAnimations
             ? Duration.zero
             : const Duration(milliseconds: 150),
@@ -235,7 +314,7 @@ class _ChatInputState extends State<ChatInput>
                 decoration: InputDecoration(
                   hintText: cp.isRateLimited
                       ? 'Rate limit reached. Wait ${cp.rateLimitRemainingSeconds}s...'
-                      : 'Ask Jinnling anything...',
+                      : 'Chat with Jinnling',
                   hintStyle: GoogleFonts.inter(
                     fontSize: 15,
                     color: palette.muted,
@@ -299,19 +378,46 @@ class _ChatInputState extends State<ChatInput>
                       cp.toggleParallelOrchestration();
                     },
                   ),
+                  const SizedBox(width: 4),
+                  _ModeToggleChip(
+                    label: 'Web',
+                    icon: Icons.public_rounded,
+                    isActive: cp.webSearchEnabled,
+                    enabled: !cp.isSessionExpired,
+                    palette: palette,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      cp.toggleWebSearch();
+                    },
+                  ),
                   const SizedBox(width: 2),
                   IconButton(
-                    onPressed: cp.isSessionExpired ? null : _toggleVoice,
-                    tooltip: _isVoiceRecording
-                        ? 'Stop voice input'
-                        : 'Voice input',
-                    icon: Icon(
-                      _isVoiceRecording
-                          ? Icons.mic_rounded
-                          : Icons.mic_none_rounded,
-                      size: 20,
-                      color: _isVoiceRecording ? palette.accent : palette.muted,
-                    ),
+                    onPressed: (cp.isSessionExpired || _isTranscribing)
+                        ? null
+                        : _toggleVoice,
+                    tooltip: _isTranscribing
+                        ? 'Transcribing...'
+                        : (_isVoiceRecording
+                            ? 'Stop voice input'
+                            : 'Voice input'),
+                    icon: _isTranscribing
+                        ? SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: palette.accent,
+                            ),
+                          )
+                        : Icon(
+                            _isVoiceRecording
+                                ? Icons.stop_circle_outlined
+                                : Icons.mic_none_rounded,
+                            size: 20,
+                            color: _isVoiceRecording
+                                ? palette.accent
+                                : palette.muted,
+                          ),
                     constraints: const BoxConstraints(
                       minWidth: 36,
                       minHeight: 36,
@@ -325,6 +431,19 @@ class _ChatInputState extends State<ChatInput>
             ),
           ],
         ),
+      ),
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              'Jinnling is AI and can make mistakes. Please double-check responses.',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.inter(
+                fontSize: 11.5,
+                color: palette.muted,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -36,6 +36,8 @@ from .security_gateway import security_gateway
 from .synthesis_engine import synthesis_engine
 from .audit_logger import audit_logger
 from .agent_tools_service import agent_tools
+from .context_manager import context_manager
+from .tool_registry import fence_untrusted_data
 from .indexer_service import indexer
 from .redis_service import redis_service
 from .tracing_service import trace_span
@@ -120,12 +122,28 @@ class AIOrchestrator:
                                {"agents": selected_agents, "confidence": analysis["confidence"]},
                                user_id=user_id, workflow_id=workflow_id)
 
-        # ── Step 3: RAG Context Retrieval ──
+        # ── Step 3: Route simple vs complex + Context Manager optimization ──
+        if analysis.get("route") == "direct":
+            await socket_manager.broadcast_to_user(user_id, {"type": "orchestration_state", "message": "Generating direct response..."})
+            direct_answer = await self._emergency_fallback(clean_prompt, history)
+            total_latency = round(time.time() - start_time, 2)
+            direct_response = {
+                "answer": direct_answer,
+                "strategy": "direct_single_model",
+                "models_participated": ["gemini-direct"],
+                "task_type": task_type,
+                "security_verdict": security_result["verdict"],
+                "workflow_id": workflow_id,
+                "latency": total_latency,
+                "parallel_execution": False,
+            }
+            await redis_service.set(cache_key, direct_response, expire_seconds=21600)
+            return direct_response
+
         await socket_manager.broadcast_to_user(user_id, {"type": "orchestration_state", "message": "Searching vector memory for context..."})
         context_snippets = await indexer.search_context(clean_prompt, user_id=user_id)
-        context_str = "\n".join(
-            [f"--- FILE: {c['path']} ---\n{c['content']}" for c in context_snippets]
-        ) if context_snippets else ""
+        raw_context = context_manager.optimize_context(context_snippets or [], clean_prompt, history)
+        context_str = fence_untrusted_data("workspace_rag", raw_context) if raw_context else ""
 
         # ── Step 4: Parallel Agent Execution ──
         agent_tasks = []
@@ -154,7 +172,7 @@ class AIOrchestrator:
                 elif isinstance(result, Exception):
                     logger.warning(f"⚠️ Agent failed: {result}")
         except asyncio.TimeoutError:
-            logger.error("🛑 Agent parallel execution timed out after 25s.")
+            logger.error("🛑 Agent parallel execution timed out after 7.0s.")
             await audit_logger.log("ERROR", "orchestrator", "parallel_timeout",
                                    workflow_id=workflow_id)
 
@@ -488,45 +506,68 @@ class AIOrchestrator:
     # ============================================================
 
     async def run_autonomous_plan(self, user_id: str, plan_id: str, plan_data: Dict[str, Any]):
-        """Iteratively executes a multi-step plan using real-world tools."""
+        """Executes a validated multi-step DAG plan using DAGExecutor and ToolRegistry."""
         from app.services.socket_manager import manager as socket_manager
         from app.database import get_db
+        from app.services.dag_executor import AgentInput, AgentOutput, DAGExecutor, PlanStep, WorkflowPlan
+        from app.services.tool_registry import fence_untrusted_data
 
         workflow_id = f"auto_{plan_id}"
         await audit_logger.log("ACT", "orchestrator", "autonomous_plan_started",
                                {"plan_id": plan_id}, user_id=user_id, workflow_id=workflow_id)
 
-        steps = plan_data.get("steps", [])
+        raw_steps = plan_data.get("steps", [])
+        raw_by_id = {str(s.get("id")): s for s in raw_steps if isinstance(s, dict) and s.get("id")}
+        dag_steps = [
+            PlanStep(
+                id=str(s.get("id") or f"step_{i + 1}"),
+                title=str(s.get("title") or s.get("name") or f"Step {i + 1}"),
+                description=str(s.get("description") or ""),
+                role=str(s.get("role") or "coder"),
+                tool=s.get("tool"),
+                depends_on=list(s.get("depends_on") or []),
+            )
+            for i, s in enumerate(raw_steps)
+            if isinstance(s, dict)
+        ]
+        workflow_plan = WorkflowPlan(
+            goal=str(plan_data.get("goal") or plan_data.get("title") or plan_id),
+            steps=dag_steps,
+        )
 
         # Sync initial state to MongoDB
+        db = None
         try:
             db = await get_db()
             await db.plans.update_one(
                 {"id": plan_id},
-                {"$set": {"status": "running", "is_approved": True, "steps": steps}},
+                {"$set": {"status": "running", "is_approved": True, "steps": raw_steps}},
                 upsert=True
             )
         except Exception as e:
             logger.error(f"Failed to save initial plan state: {e}")
 
-        for step in steps:
-            step_id = step["id"]
-
+        async def _on_progress(event: Dict[str, Any]):
+            step_id = event.get("step_id")
+            status = event.get("status", "running")
+            if not step_id:
+                return
             await socket_manager.broadcast_to_user(user_id, {
                 "type": "plan_step_update",
                 "step_id": step_id,
-                "status": "running",
+                "status": status,
             })
-            
-            # Sync running status to MongoDB
-            try:
-                await db.plans.update_one(
-                    {"id": plan_id, "steps.id": step_id},
-                    {"$set": {"steps.$.status": "running"}}
-                )
-            except Exception as e:
-                logger.error(f"Failed to update step running status: {e}")
+            if db is not None:
+                try:
+                    await db.plans.update_one(
+                        {"id": plan_id, "steps.id": step_id},
+                        {"$set": {"steps.$.status": status}},
+                    )
+                except Exception as e:
+                    logger.error(f"Failed to update step status ({status}): {e}")
 
+        async def _run_step(agent_in: AgentInput) -> AgentOutput:
+            step = raw_by_id.get(agent_in.step_id, {})
             tool_call = step.get("tool_call")
             output = ""
             diff = None
@@ -540,12 +581,13 @@ class AIOrchestrator:
                         diff = res.get("diff")
                     elif action == "run_command":
                         res = await agent_tools.run_command(tool_call.get("command", ""))
-                        output = res.get("stdout", "") + res.get("stderr", "")
-                        if not output and res["status"] == "success":
-                            output = f"✅ Command finished (Code: {res['exit_code']})"
+                        raw_out = (res.get("stdout", "") + res.get("stderr", ""))
+                        output = fence_untrusted_data("command_output", raw_out) if raw_out else (
+                            f"✅ Command finished (Code: {res['exit_code']})" if res["status"] == "success" else f"❌ Error: {res.get('message')}"
+                        )
                     elif action == "read_file":
                         res = await agent_tools.read_file(tool_call.get("path"))
-                        output = res.get("content", f"❌ Error: {res.get('message')}")
+                        output = fence_untrusted_data("file_content", res["content"]) if "content" in res else f"❌ Error: {res.get('message')}"
                     elif action == "list_files":
                         res = await agent_tools.list_files(tool_call.get("path", "."))
                         output = str(res.get("items", f"❌ Error: {res.get('message')}"))
@@ -554,50 +596,53 @@ class AIOrchestrator:
 
                 await socket_manager.broadcast_to_user(user_id, {
                     "type": "execution_log",
-                    "step_id": step_id,
+                    "step_id": agent_in.step_id,
                     "output": output,
                 })
-                
-                # Sync logs to MongoDB
+
+            if db is not None:
                 try:
                     await db.plans.update_one(
-                        {"id": plan_id, "steps.id": step_id},
-                        {"$set": {"steps.$.output": output, "steps.$.logs": [output]}}
+                        {"id": plan_id, "steps.id": agent_in.step_id},
+                        {"$set": {
+                            "steps.$.status": "completed",
+                            "steps.$.output": output,
+                            "steps.$.diff": diff,
+                            "steps.$.logs": [output] if output else [],
+                        }},
                     )
                 except Exception as e:
-                    logger.error(f"Failed to save step logs: {e}")
-
-            await asyncio.sleep(2)
-
-            # Sync completed status to MongoDB
-            try:
-                await db.plans.update_one(
-                    {"id": plan_id, "steps.id": step_id},
-                    {"$set": {
-                        "steps.$.status": "completed",
-                        "steps.$.output": output,
-                        "steps.$.diff": diff
-                    }}
-                )
-            except Exception as e:
-                logger.error(f"Failed to update step completed status: {e}")
+                    logger.error(f"Failed to save step result: {e}")
 
             await socket_manager.broadcast_to_user(user_id, {
                 "type": "plan_step_update",
-                "step_id": step_id,
+                "step_id": agent_in.step_id,
                 "status": "completed",
                 "output": output,
                 "diff": diff,
             })
+            return AgentOutput(step_id=agent_in.step_id, role=agent_in.role, content=output)
+
+        executor = DAGExecutor()
+        result = await executor.run(
+            workflow_plan,
+            _run_step,
+            db=db,
+            user_id=user_id,
+            run_id=workflow_id,
+            on_progress=_on_progress,
+        )
+        final_status = result.get("status", "completed")
 
         # Sync final plan status to MongoDB
-        try:
-            await db.plans.update_one(
-                {"id": plan_id},
-                {"$set": {"status": "completed"}}
-            )
-        except Exception as e:
-            logger.error(f"Failed to update final plan completed status: {e}")
+        if db is not None:
+            try:
+                await db.plans.update_one(
+                    {"id": plan_id},
+                    {"$set": {"status": final_status}}
+                )
+            except Exception as e:
+                logger.error(f"Failed to update final plan status: {e}")
 
         await audit_logger.log("COMPLETE", "orchestrator", "autonomous_plan_finished",
                                {"plan_id": plan_id}, user_id=user_id, workflow_id=workflow_id)

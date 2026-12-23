@@ -38,7 +38,7 @@ class AuthService {
   
   static final GoogleSignIn _googleSignIn = kIsWeb
       ? GoogleSignIn(
-          clientId: '782488713921-bbvrh956b8pb8vdb978uflg0tsmsk4g3.apps.googleusercontent.com',
+          clientId: '725571310802-jtfme5sq1spjpr3ae28voaffdtihsc67.apps.googleusercontent.com',
           scopes: <String>[
             'email',
             'https://www.googleapis.com/auth/userinfo.profile',
@@ -47,7 +47,7 @@ class AuthService {
         )
       : GoogleSignIn(
           // serverClientId MUST be the Web Client ID for backend verification to work on Android
-          serverClientId: '782488713921-bbvrh956b8pb8vdb978uflg0tsmsk4g3.apps.googleusercontent.com',
+          serverClientId: '725571310802-jtfme5sq1spjpr3ae28voaffdtihsc67.apps.googleusercontent.com',
         );
 
   AuthService();
@@ -168,14 +168,18 @@ class AuthService {
     }
   }
 
-  /// Login with email and password
-  Future<User> login(String email, String password) async {
+  /// Login with email and password (and optional 2FA OTP code)
+  Future<User> login(String email, String password, {String? otpCode}) async {
     final normalizedEmail = email.trim().toLowerCase();
     final response = await _client
         .post(
           Uri.parse('${ApiConfig.baseUrl}${ApiConfig.login}'),
           headers: _authHeaders,
-          body: jsonEncode({'email': normalizedEmail, 'password': password}),
+          body: jsonEncode({
+            'email': normalizedEmail,
+            'password': password,
+            if (otpCode != null && otpCode.trim().isNotEmpty) 'otp_code': otpCode.trim(),
+          }),
         )
         .timeout(const Duration(seconds: 15));
 
@@ -265,6 +269,31 @@ class AuthService {
       }
     }
 
+    await _clearLocalSession();
+  }
+
+  /// Permanently delete the authenticated user's account on the server, then clear local storage.
+  Future<void> deleteAccount() async {
+    final token = await _secureStorage.read(key: 'token');
+    if (token == null || token.isEmpty) {
+      throw Exception('Not authenticated');
+    }
+    final response = await _client
+        .delete(
+          Uri.parse('${ApiConfig.baseUrl}${ApiConfig.deleteAccount}'),
+          headers: {
+            ..._authHeaders,
+            'Authorization': 'Bearer $token',
+          },
+        )
+        .timeout(const Duration(seconds: 20));
+    if (response.statusCode != 200) {
+      throw Exception(_extractErrorMessage(response, 'Failed to delete account'));
+    }
+    await _clearLocalSession();
+  }
+
+  Future<void> _clearLocalSession() async {
     await _secureStorage.delete(key: 'token');
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('user_id');

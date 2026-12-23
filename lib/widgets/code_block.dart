@@ -11,17 +11,19 @@ import '../theme/app_palette.dart';
 import 'code_execution_panel.dart';
 import 'critic_card.dart';
 
-/// Syntax-highlighted code block widget with copy and AI Critique functionality.
+/// Lightweight syntax-highlighted chat code block (Monaco is reserved for editable views).
 class CodeBlock extends StatefulWidget {
   final String code;
   final String language;
   final bool isDark;
+  final bool isStreaming;
 
   const CodeBlock({
     super.key,
     required this.code,
     required this.language,
     this.isDark = true,
+    this.isStreaming = false,
   });
 
   @override
@@ -51,16 +53,17 @@ class _CodeBlockState extends State<CodeBlock> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final baseTheme = widget.isDark ? atomOneDarkTheme : atomOneLightTheme;
     final bgColor = palette.codeSurface;
-
-    final theme = Map<String, TextStyle>.from(baseTheme);
-    if (theme['root'] != null) {
-      theme['root'] = theme['root']!.copyWith(backgroundColor: Colors.transparent);
-    }
-
     final langDisplay =
         widget.language.isNotEmpty ? widget.language.toLowerCase() : 'code';
+    final displayCode = widget.code.trimRight();
+    final highlightTheme = Map<String, TextStyle>.from(
+      widget.isDark ? atomOneDarkTheme : atomOneLightTheme,
+    );
+    highlightTheme['root'] = TextStyle(
+      backgroundColor: Colors.transparent,
+      color: palette.text,
+    );
 
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 12),
@@ -69,7 +72,7 @@ class _CodeBlockState extends State<CodeBlock> {
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: palette.border),
       ),
-      clipBehavior: Clip.antiAlias,
+      clipBehavior: Clip.hardEdge,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -181,23 +184,30 @@ class _CodeBlockState extends State<CodeBlock> {
               ],
             ),
           ),
-          // Code content with scrollable horizontal area
-          Container(
-            width: double.infinity,
-            color: bgColor,
+          // Lightweight code view: plain text while streaming, highlighted once closed.
+          RepaintBoundary(
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
-              physics: const BouncingScrollPhysics(),
-              child: HighlightView(
-                widget.code.trimRight(), // Clean up trailing newlines
-                language: _mapLanguage(widget.language),
-                theme: theme,
-                padding: const EdgeInsets.all(16),
-                textStyle: GoogleFonts.jetBrainsMono(
-                  fontSize: 13,
-                  height: 1.5,
-                ),
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              child: widget.isStreaming
+                  ? Text(
+                      displayCode,
+                      style: GoogleFonts.jetBrainsMono(
+                        fontSize: 13,
+                        height: 1.5,
+                        color: palette.text,
+                      ),
+                    )
+                  : HighlightView(
+                      displayCode,
+                      language: _mapLanguage(widget.language),
+                      theme: highlightTheme,
+                      padding: EdgeInsets.zero,
+                      textStyle: GoogleFonts.jetBrainsMono(
+                        fontSize: 13,
+                        height: 1.5,
+                      ),
+                    ),
             ),
           ),
           // Critique Card section

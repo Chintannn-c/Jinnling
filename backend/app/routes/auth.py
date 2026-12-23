@@ -1,8 +1,12 @@
+import asyncio
 import logging
 import hashlib
 import hmac
+import os
 import secrets
+import smtplib
 import time
+from email.message import EmailMessage
 from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, HTTPException, status, Depends, Request
 from pymongo.errors import DuplicateKeyError
@@ -101,6 +105,82 @@ def _hash_otp(code: str) -> str:
     settings = get_settings()
     return hashlib.sha256(f"{settings.JWT_SECRET}:{code}".encode("utf-8")).hexdigest()
 
+
+def _send_smtp_sync(to_email: str, code: str) -> None:
+    settings = get_settings()
+    msg = EmailMessage()
+    msg["Subject"] = "Your Jinnling verification code"
+    msg["From"] = settings.SMTP_FROM_EMAIL or settings.SMTP_USERNAME
+    msg["To"] = to_email
+    msg.set_content(
+        f"Your Jinnling 2FA verification code is: {code}\n\n"
+        "This code expires in 10 minutes. If you did not request it, ignore this email."
+    )
+    with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10) as smtp:
+        if settings.SMTP_USE_TLS:
+            smtp.starttls()
+        if settings.SMTP_USERNAME and settings.SMTP_PASSWORD:
+            smtp.login(settings.SMTP_USERNAME, settings.SMTP_PASSWORD)
+        smtp.send_message(msg)
+
+
+async def _send_otp_email(to_email: str, code: str) -> None:
+    settings = get_settings()
+    if not settings.SMTP_HOST:
+        if settings.is_production:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Email delivery is not configured on the server.",
+            )
+        logger.warning(
+            "[DEV 2FA] SMTP_HOST not set. Verification code for %s: %s",
+            to_email,
+            code,
+        )
+        return
+    try:
+        await asyncio.to_thread(_send_smtp_sync, to_email, code)
+    except Exception as e:
+        logger.error("Failed to send 2FA email to %s: %s", to_email, e)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Failed to send verification email. Please try again later.",
+        )
+
+
+def _is_otp_valid(user: dict, supplied_code: str | None) -> bool:
+    if not supplied_code:
+        return False
+    expires_at = user.get("pending_2fa_expires_at")
+    if not expires_at:
+        return False
+    if isinstance(expires_at, str):
+        return False
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at < datetime.now(timezone.utc):
+        return False
+    expected_hash = user.get("pending_2fa_code_hash")
+    if not expected_hash:
+        return False
+    return hmac.compare_digest(_hash_otp(supplied_code.strip()), expected_hash)
+
+
+async def _issue_2fa_otp(db, user: dict) -> None:
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=10)
+    await db.users.update_one(
+        {"_id": user["_id"]},
+        {
+            "$set": {
+                "pending_2fa_code_hash": _hash_otp(code),
+                "pending_2fa_expires_at": expires_at,
+            },
+            "$unset": {"pending_2fa_code": ""},
+        },
+    )
+    await _send_otp_email(user["email"], code)
+
 @router.post("/register", response_model=Token)
 @limiter.limit("5/hour")
 async def register(request: Request, user_in: UserCreate):
@@ -174,6 +254,31 @@ async def login(request: Request, user_in: UserLogin):
         )
 
     await _clear_login_failures(email)
+
+    if user.get("two_factor"):
+        if not user_in.otp_code:
+            await _issue_2fa_otp(db, user)
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="2FA_REQUIRED",
+            )
+        if not _is_otp_valid(user, user_in.otp_code):
+            await _record_login_failure(email)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or expired verification code.",
+            )
+        await db.users.update_one(
+            {"_id": user["_id"]},
+            {
+                "$unset": {
+                    "pending_2fa_code_hash": "",
+                    "pending_2fa_expires_at": "",
+                    "pending_2fa_code": "",
+                }
+            },
+        )
+
     access_token = auth_service.create_access_token(subject=user["_id"])
     await register_session(db, request, user["_id"], access_token)
 
@@ -283,36 +388,6 @@ class SecurityUpdateRequest(BaseModel):
 class SendCodeRequest(BaseModel):
     email: str
 
-class AiSettingsUpdateRequest(BaseModel):
-    temperature: float = None
-    max_tokens: float = None
-    creativity: float = None
-    streaming: bool = None
-    autonomous_mode: bool = None
-    debate_mode: bool = None
-    rag_context: bool = None
-    memory_persist: bool = None
-    memories: list = None
-
-class NotificationSettingsUpdateRequest(BaseModel):
-    push: bool = None
-    ai_alerts: bool = None
-    security_alerts: bool = None
-    model_failure: bool = None
-    deployment: bool = None
-    collaboration: bool = None
-    email: bool = None
-    sound: bool = None
-    history_retention_days: int = None
-    ai_alert_filtering: str = None
-    quiet_hours_enabled: bool = None
-    quiet_hours_start: str = None
-    quiet_hours_end: str = None
-    custom_webhook_url: str = None
-    slack_webhook_url: str = None
-    discord_webhook_url: str = None
-    teams_webhook_url: str = None
-
 @router.get("/profile")
 async def get_profile(current_user_id: str = Depends(get_current_user_id)):
     """Fetch user profile metadata, active sessions, AI usage, and security configurations."""
@@ -323,7 +398,7 @@ async def get_profile(current_user_id: str = Depends(get_current_user_id)):
 
     return {
         "status": "success",
-        "full_name": user.get("full_name", "Code Genie User"),
+        "full_name": user.get("full_name", "Jinnling User"),
         "email": user.get("email"),
         "picture_url": user.get("picture_url"),
         "two_factor": user.get("two_factor", False),
@@ -396,31 +471,17 @@ async def send_verification_code(request: Request, body_req: SendCodeRequest, cu
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     
-    code = f"{secrets.randbelow(1_000_000):06d}"
-    expires_at = datetime.now(timezone.utc) + timedelta(minutes=10)
-    
-    # Store only a peppered hash. The delivery integration can read the code from this scope.
-    await db.users.update_one(
-        {"_id": current_user_id},
-        {
-            "$set": {
-                "pending_2fa_code_hash": _hash_otp(code),
-                "pending_2fa_expires_at": expires_at,
-            },
-            "$unset": {"pending_2fa_code": ""}
-        }
-    )
-    
-    logger.info("Generated 2FA validation code for user %s", current_user_id)
-    
+    await _issue_2fa_otp(db, user)
+    logger.info("Sent 2FA validation code for user %s", current_user_id)
+
     return {
         "status": "success",
-        "message": f"Verification code sent to {body_req.email}"
+        "message": f"Verification code sent to {user['email']}"
     }
 
 @router.post("/security/update")
 async def update_security(request: SecurityUpdateRequest, current_user_id: str = Depends(get_current_user_id)):
-    """Configure MFA or biometric keystore logs and verify Gmail code if enabling 2FA."""
+    """Configure MFA or biometric keystore logs and verify email code if enabling 2FA."""
     db = await get_db()
     user = await db.users.find_one({"_id": current_user_id})
     if not user:
@@ -428,14 +489,8 @@ async def update_security(request: SecurityUpdateRequest, current_user_id: str =
         
     # If enabling two_factor, check code
     if request.two_factor and not user.get("two_factor"):
-        expires_at = user.get("pending_2fa_expires_at")
-        if expires_at and expires_at.tzinfo is None:
-            expires_at = expires_at.replace(tzinfo=timezone.utc)
-        is_expired = not expires_at or expires_at < datetime.now(timezone.utc)
-        expected_hash = user.get("pending_2fa_code_hash")
-        supplied_hash = _hash_otp(request.code) if request.code else ""
-        if is_expired or not expected_hash or not hmac.compare_digest(supplied_hash, expected_hash):
-            raise HTTPException(status_code=400, detail="Invalid Gmail verification code.")
+        if not _is_otp_valid(user, request.code):
+            raise HTTPException(status_code=400, detail="Invalid or expired verification code.")
 
     # Log anomaly updates dynamically
     log_text = f"MFA toggled to {request.two_factor} via Gmail • Just now"
@@ -463,185 +518,6 @@ async def update_security(request: SecurityUpdateRequest, current_user_id: str =
     
     return {"status": "success", "message": "Security settings synchronized"}
 
-@router.get("/ai-settings")
-async def get_ai_settings(current_user_id: str = Depends(get_current_user_id)):
-    """Fetch user's AI orchestration settings from the SQL store."""
-    from app.services.pg_settings import settings_store
-    try:
-        ai_settings = await settings_store.get_user_preferences(current_user_id)
-        return {"status": "success", "ai_settings": ai_settings}
-    except Exception as e:
-        logger.error(f"Failed to fetch user preferences: {e}")
-        # Fallback to local MongoDB if SQL is failing or uninitialized
-        db = await get_db()
-        user = await db.users.find_one({"_id": current_user_id})
-        if not user:
-            raise HTTPException(status_code=404, detail="User not found")
-        ai_settings = user.get("ai_settings", {
-            "temperature": 0.7,
-            "max_tokens": 4096.0,
-            "creativity": 0.6,
-            "streaming": True,
-            "autonomous_mode": False,
-            "debate_mode": False,
-            "rag_context": True,
-            "memory_persist": False
-        })
-        return {"status": "success", "ai_settings": ai_settings}
-
-@router.post("/ai-settings/update")
-async def update_ai_settings(
-    request: AiSettingsUpdateRequest, 
-    req: Request,
-    current_user_id: str = Depends(get_current_user_id)
-):
-    """Update user's AI orchestration settings globally with distributed sync and real-time alerts."""
-    from app.services.pg_settings import settings_store
-    from app.services.socket_manager import manager as socket_manager
-    from app.services.redis_service import redis_service
-    
-    db = await get_db()
-    
-    # 1. Fetch current settings as base
-    current_settings = await settings_store.get_user_preferences(current_user_id)
-    
-    # 2. Extract updates
-    prefs_update = {}
-    mongo_update = {}
-    if request.temperature is not None:
-        prefs_update["temperature"] = request.temperature
-        mongo_update["ai_settings.temperature"] = request.temperature
-    if request.max_tokens is not None:
-        prefs_update["max_tokens"] = int(request.max_tokens)
-        mongo_update["ai_settings.max_tokens"] = request.max_tokens
-    if request.creativity is not None:
-        prefs_update["creativity"] = request.creativity
-        mongo_update["ai_settings.creativity"] = request.creativity
-    if request.streaming is not None:
-        prefs_update["streaming"] = request.streaming
-        mongo_update["ai_settings.streaming"] = request.streaming
-    if request.autonomous_mode is not None:
-        prefs_update["autonomous_mode"] = request.autonomous_mode
-        mongo_update["ai_settings.autonomous_mode"] = request.autonomous_mode
-    if request.debate_mode is not None:
-        prefs_update["debate_mode"] = request.debate_mode
-        mongo_update["ai_settings.debate_mode"] = request.debate_mode
-    if request.rag_context is not None:
-        prefs_update["rag_context"] = request.rag_context
-        mongo_update["ai_settings.rag_context"] = request.rag_context
-    if request.memory_persist is not None:
-        prefs_update["memory_persist"] = request.memory_persist
-        mongo_update["ai_settings.memory_persist"] = request.memory_persist
-    if request.memories is not None:
-        prefs_update["memories"] = request.memories
-        mongo_update["ai_settings.memories"] = request.memories
-
-    if not prefs_update:
-        return {"status": "success", "message": "No settings to update"}
-
-    # Merge preferences
-    merged_prefs = {**current_settings, **prefs_update}
-    
-    # Extract client metadata for audit logs
-    device_id = req.headers.get("User-Agent", "Web client")
-    
-    # 3. Persist to PostgreSQL Store with structured versioned audit logging
-    version = await settings_store.save_user_preferences(current_user_id, merged_prefs, device_id=device_id)
-    
-    # 4. Sync MongoDB
-    mongo_update["updated_at"] = datetime.now(timezone.utc)
-    await db.users.update_one({"_id": current_user_id}, {"$set": mongo_update})
-    
-    # 5. Dynamic distributed propagation
-    ws_payload = {
-        "type": "settings_update",
-        "ai_settings": merged_prefs,
-        "version": version,
-        "timestamp": datetime.now(timezone.utc).isoformat()
-    }
-    
-    # Broadcast through WebSockets to all connected client devices immediately
-    await socket_manager.broadcast_to_user(current_user_id, ws_payload)
-    
-    # Publish to Redis Pub/Sub so that other server processes can reconfigure active pipelines in real time
-    await redis_service.publish(f"settings:user:{current_user_id}", ws_payload)
-    
-    return {
-        "status": "success", 
-        "message": "AI Settings persisted and synchronized successfully",
-        "version": version,
-        "ai_settings": merged_prefs
-    }
-
-@router.get("/ai-settings/audit")
-async def get_settings_audit(current_user_id: str = Depends(get_current_user_id)):
-    """Fetch complete historical log changes list for observability and audits."""
-    from app.services.pg_settings import settings_store
-    logs = await settings_store.get_audit_trail(current_user_id)
-    return {"status": "success", "audit_logs": logs}
-
-class RollbackRequest(BaseModel):
-    version: int
-
-@router.post("/ai-settings/rollback")
-async def rollback_ai_settings(
-    request: RollbackRequest, 
-    current_user_id: str = Depends(get_current_user_id)
-):
-    """Rollback AI settings to a specific historical version."""
-    from app.services.pg_settings import settings_store
-    from app.services.socket_manager import manager as socket_manager
-    from app.services.redis_service import redis_service
-    
-    audit_logs = await settings_store.get_audit_trail(current_user_id)
-    target_snapshot = None
-    for log in audit_logs:
-        if log["version"] == request.version:
-            target_snapshot = log["config"]
-            break
-            
-    if not target_snapshot:
-        raise HTTPException(
-            status_code=404, 
-            detail=f"Settings version {request.version} not found in audit logs"
-        )
-        
-    # Save target snapshot as the active configuration
-    version = await settings_store.save_user_preferences(
-        current_user_id, 
-        target_snapshot, 
-        device_id="rollback_event"
-    )
-    
-    # Sync with MongoDB
-    db = await get_db()
-    await db.users.update_one(
-        {"_id": current_user_id},
-        {
-            "$set": {
-                "ai_settings": target_snapshot,
-                "updated_at": datetime.now(timezone.utc)
-            }
-        }
-    )
-    
-    # Broadcast rollback dynamically
-    ws_payload = {
-        "type": "settings_update",
-        "ai_settings": target_snapshot,
-        "version": version,
-        "timestamp": datetime.now(timezone.utc).isoformat()
-    }
-    await socket_manager.broadcast_to_user(current_user_id, ws_payload)
-    await redis_service.publish(f"settings:user:{current_user_id}", ws_payload)
-    
-    return {
-        "status": "success", 
-        "message": f"Successfully rolled back configuration to version {request.version}", 
-        "ai_settings": target_snapshot,
-        "version": version
-    }
-
 @router.post("/privacy/export")
 async def export_data(current_user_id: str = Depends(get_current_user_id)):
     """Export GDPR historical logs and conversation history for this user."""
@@ -654,7 +530,7 @@ async def export_data(current_user_id: str = Depends(get_current_user_id)):
     chats_cursor = db.chats.find({"user_id": current_user_id})
     chats_list = []
     async for chat in chats_cursor:
-        messages_cursor = db.messages.find({"chat_id": chat["chat_id"]})
+        messages_cursor = db.messages.find({"chat_id": chat["chat_id"], "deleted": {"$ne": True}})
         messages = []
         async for msg in messages_cursor:
             messages.append({
@@ -672,6 +548,8 @@ async def export_data(current_user_id: str = Depends(get_current_user_id)):
         "export_metadata": {
             "user_id": current_user_id,
             "email": user.get("email"),
+            "full_name": user.get("full_name"),
+            "created_at": str(user.get("created_at", "")),
             "exported_at": str(datetime.now(timezone.utc))
         },
         "conversations": chats_list
@@ -696,11 +574,22 @@ async def clear_memory(request: Request, current_user_id: str = Depends(get_curr
                 logger.error(f"Failed to delete file {file_path}: {e}")
     await db.files.delete_many({"user_id": current_user_id})
 
-    # 1. Clear all conversations
+    # 1. Clear all conversations and collect chat_ids for vector cleanup
+    chat_ids: list[str] = []
     chats_cursor = db.chats.find({"user_id": current_user_id})
     async for chat in chats_cursor:
+        chat_ids.append(chat["chat_id"])
         await db.messages.delete_many({"chat_id": chat["chat_id"]})
     await db.chats.delete_many({"user_id": current_user_id})
+
+    # 1b. Purge ChromaDB vectors for user's files and conversations
+    try:
+        from app.services.indexer_service import indexer
+        from app.services.vector_service import vector_service
+        await indexer.delete_user_file_vectors(current_user_id)
+        await vector_service.delete_user_vectors(chat_ids)
+    except Exception as exc:
+        logger.warning("Vector cleanup failed during clear-memory for %s: %s", current_user_id, exc)
     
     # 2. Reset usage statistics
     await db.users.update_one(
@@ -715,92 +604,64 @@ async def clear_memory(request: Request, current_user_id: str = Depends(get_curr
     
     return {"status": "success", "message": "All database histories, files, and model context keys cleared"}
 
-@router.get("/notification-settings")
-async def get_notification_settings(current_user_id: str = Depends(get_current_user_id)):
-    """Fetch user's notification orchestration settings."""
-    db = await get_db()
-    user = await db.users.find_one({"_id": current_user_id})
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-    
-    settings = user.get("notification_settings", {
-        "push": True,
-        "ai_alerts": True,
-        "security_alerts": True,
-        "model_failure": True,
-        "deployment": True,
-        "collaboration": True,
-        "email": False,
-        "sound": True,
-        "history_retention_days": 30,
-        "ai_alert_filtering": "ALL",
-        "quiet_hours_enabled": False,
-        "quiet_hours_start": "22:00",
-        "quiet_hours_end": "08:00",
-        "custom_webhook_url": "",
-        "slack_webhook_url": "",
-        "discord_webhook_url": "",
-        "teams_webhook_url": ""
-    })
-    return {"status": "success", "notification_settings": settings}
 
-@router.post("/notification-settings/update")
-async def update_notification_settings(
-    request: NotificationSettingsUpdateRequest,
-    current_user_id: str = Depends(get_current_user_id)
+@router.delete("/account")
+@limiter.limit("3/hour")
+async def delete_account(
+    request: Request,
+    current_user_id: str = Depends(get_current_user_id),
 ):
-    """Update user's notification channels and webhook configurations globally."""
-    from app.services.socket_manager import manager as socket_manager
-    from app.services.redis_service import redis_service
-    
+    """Permanently delete the authenticated user's account and all associated data."""
     db = await get_db()
     user = await db.users.find_one({"_id": current_user_id})
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
-        
-    current_settings = user.get("notification_settings", {
-        "push": True,
-        "ai_alerts": True,
-        "security_alerts": True,
-        "model_failure": True,
-        "deployment": True,
-        "collaboration": True,
-        "email": False,
-        "sound": True,
-        "history_retention_days": 30,
-        "ai_alert_filtering": "ALL",
-        "quiet_hours_enabled": False,
-        "quiet_hours_start": "22:00",
-        "quiet_hours_end": "08:00",
-        "custom_webhook_url": "",
-        "slack_webhook_url": "",
-        "discord_webhook_url": "",
-        "teams_webhook_url": ""
-    })
-    
-    # Merge updates
-    updates = {}
-    for field, val in request.model_dump(exclude_unset=True).items():
-        if val is not None:
-            updates[field] = val
-            
-    merged = {**current_settings, **updates}
-    
-    # Save to MongoDB
-    await db.users.update_one(
-        {"_id": current_user_id},
-        {"$set": {"notification_settings": merged, "updated_at": datetime.now(timezone.utc)}}
-    )
-    
-    # Broadcast through WebSockets to all connected client devices immediately
-    ws_payload = {
-        "type": "notification_settings_update",
-        "notification_settings": merged,
-        "timestamp": datetime.now(timezone.utc).isoformat()
-    }
-    await socket_manager.broadcast_to_user(current_user_id, ws_payload)
-    
-    # Publish to Redis Pub/Sub for horizontal scaling/other nodes
-    await redis_service.publish(f"notifications:user:{current_user_id}", ws_payload)
-    
-    return {"status": "success", "message": "Notification preferences synchronized", "notification_settings": merged}
+
+    # 1. Remove uploaded files from disk + DB
+    if hasattr(db, "files"):
+        async for f in db.files.find({"user_id": current_user_id}):
+            file_path = f.get("file_path")
+            if file_path and os.path.exists(file_path):
+                try:
+                    os.remove(file_path)
+                except Exception as e:
+                    logger.error(f"Failed to delete file {file_path}: {e}")
+        await db.files.delete_many({"user_id": current_user_id})
+
+    # 2. Delete chats and their messages
+    deleted_chat_ids: list[str] = []
+    if hasattr(db, "chats"):
+        async for chat in db.chats.find({"user_id": current_user_id}):
+            deleted_chat_ids.append(chat["chat_id"])
+            if hasattr(db, "messages"):
+                await db.messages.delete_many({"chat_id": chat["chat_id"]})
+        await db.chats.delete_many({"user_id": current_user_id})
+
+    # 2b. Purge ChromaDB vectors for user's files and conversations
+    try:
+        from app.services.indexer_service import indexer
+        from app.services.vector_service import vector_service
+        await indexer.delete_user_file_vectors(current_user_id)
+        await vector_service.delete_user_vectors(deleted_chat_ids)
+    except Exception as exc:
+        logger.warning("Vector cleanup failed during delete-account for %s: %s", current_user_id, exc)
+
+    # 3. Delete sessions, plans, notifications (if present)
+    if hasattr(db, "user_sessions"):
+        await db.user_sessions.delete_many({"user_id": current_user_id})
+    if hasattr(db, "plans"):
+        await db.plans.delete_many({"user_id": current_user_id})
+    if hasattr(db, "notifications"):
+        await db.notifications.delete_many({"user_id": current_user_id})
+
+    # 4. Best-effort cleanup of SQL-backed settings
+    try:
+        from app.services.pg_settings import settings_store
+        await settings_store.delete_user_data(current_user_id)
+    except Exception as e:
+        logger.warning("SQL settings cleanup failed for %s: %s", current_user_id, e)
+
+    # 5. Delete user document
+    await db.users.delete_one({"_id": current_user_id})
+
+    return {"status": "success", "message": "Account permanently deleted"}

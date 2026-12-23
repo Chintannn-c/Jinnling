@@ -55,21 +55,39 @@ async def connect_to_mongo() -> None:
 
     # Create indexes for uniqueness, lookup performance, and session TTL cleanup
     await _database.users.create_index([("email", ASCENDING)], unique=True)
+    await _database.chats.create_index([("chat_id", ASCENDING)], unique=True)
     await _database.chats.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)])
+    await _database.chats.create_index([("user_id", ASCENDING), ("updated_at", DESCENDING)])
+    await _database.messages.create_index([("message_id", ASCENDING)], unique=True)
     await _database.messages.create_index([("chat_id", ASCENDING), ("timestamp", ASCENDING)])
+    await _database.messages.create_index(
+        [("chat_id", ASCENDING), ("deleted", ASCENDING), ("timestamp", ASCENDING)]
+    )
+    await _database.notifications.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)])
     await _database.files.create_index([("file_id", ASCENDING)], unique=True)
     await _database.files.create_index([("user_id", ASCENDING)])
+    await _database.files.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)])
     await _database.plans.create_index([("id", ASCENDING)], unique=True)
     await _database.plans.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)])
+    await _database.sync_logs.create_index(
+        [("user_id", ASCENDING), ("device_id", ASCENDING), ("vector_clock", ASCENDING)]
+    )
     await _database.security_logs.create_index([("timestamp", DESCENDING)])
     await _database.audit_logs.create_index([("timestamp", DESCENDING)])
     await _database.orchestration_events.create_index([("workflow_id", ASCENDING)])
+    await _database.orchestration_logs.create_index([("timestamp", DESCENDING)])
+    await _database.workflows.create_index([("workflow_id", ASCENDING)], unique=True)
+    await _database.workflow_runs.create_index([("user_id", ASCENDING), ("run_id", ASCENDING)])
     await _database.user_sessions.create_index([("user_id", ASCENDING)])
+    await _database.user_sessions.create_index([("user_id", ASCENDING), ("revoked", ASCENDING)])
     await _database.user_sessions.create_index([("session_token_hash", ASCENDING)])
     await _database.user_sessions.create_index(
         [("created_at", ASCENDING)],
         expireAfterSeconds=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
     )
+    await _database.support_tickets.create_index([("ticket_id", ASCENDING)], unique=True)
+    await _database.support_tickets.create_index([("user_id", ASCENDING), ("updated_at", DESCENDING)])
+    await _database.support_tickets.create_index([("status", ASCENDING), ("updated_at", DESCENDING)])
 
     logger.info(f"Connected to MongoDB database: {settings.DB_NAME}")
 

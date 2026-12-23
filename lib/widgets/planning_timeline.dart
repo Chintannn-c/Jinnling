@@ -198,12 +198,12 @@ class PlanningTimeline extends StatelessWidget {
     );
   }
 
-  void _showAddStepDialog(BuildContext context, PlanningProvider pp) {
+  Future<void> _showAddStepDialog(BuildContext context, PlanningProvider pp) async {
     final titleController = TextEditingController();
     final descController = TextEditingController();
     final palette = AppPalette.of(context);
 
-    showDialog(
+    await showDialog(
       context: context,
       builder: (ctx) => AppModalCard(
         maxWidth: 420,
@@ -283,6 +283,8 @@ class PlanningTimeline extends StatelessWidget {
         ),
       ),
     );
+    titleController.dispose();
+    descController.dispose();
   }
 
   Widget _buildMobileSummaryPill(
@@ -660,16 +662,16 @@ class _StepItemState extends State<_StepItem> {
     );
   }
 
-  void _showEditStepDialog(
+  Future<void> _showEditStepDialog(
     BuildContext context,
     AppPalette palette,
     PlanningProvider pp,
     PlanStep step,
-  ) {
+  ) async {
     final titleController = TextEditingController(text: step.title);
     final descController = TextEditingController(text: step.description);
 
-    showDialog(
+    await showDialog(
       context: context,
       builder: (ctx) => AppModalCard(
         maxWidth: 420,
@@ -745,6 +747,8 @@ class _StepItemState extends State<_StepItem> {
         ),
       ),
     );
+    titleController.dispose();
+    descController.dispose();
   }
 
   Widget _buildStatusIcon(AppPalette palette, PlanStep step) {

@@ -104,7 +104,7 @@ class _StubAuthProvider extends ChangeNotifier implements AuthProvider {
   @override
   User? get user => User(
         userId: 'user-1',
-        email: 'dev@codegenie.app',
+        email: 'dev@jinnling.app',
         fullName: 'Dev User',
         token: 'token-1',
       );

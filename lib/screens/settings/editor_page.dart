@@ -3,45 +3,54 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../theme/app_palette.dart';
+import '../../widgets/code_editor.dart';
 import '../../widgets/design/app_primitives.dart';
 import '../../widgets/settings/settings_slider.dart';
 import '../../widgets/settings/settings_toggle.dart';
 
-class EditorPage extends StatelessWidget {
+class EditorPage extends StatefulWidget {
   const EditorPage({super.key});
 
-  static const _fonts = [
-    'JetBrains Mono',
-    'Fira Code',
-    'Cascadia Code',
-    'SF Mono',
-    'Source Code Pro',
-  ];
+  @override
+  State<EditorPage> createState() => _EditorPageState();
+}
 
-  static const _codePreview = '''void main() {
-  final genie = CodeGenie();
-  genie.initialize();
+class _EditorPageState extends State<EditorPage> {
+  static const _fonts = SettingsProvider.editorFonts;
+  static const _previewLanguages = ['dart', 'python', 'javascript', 'json', 'bash'];
+
+  static const _samples = {
+    'dart': '''void main() {
+  final jinn = Jinnling();
+  jinn.initialize();
 
   for (var i = 0; i < 3; i++) {
-    genie.generate(prompt: i);
+    jinn.generate(prompt: i);
   }
-}''';
+}''',
+    'python': '''def greet(name: str) -> str:
+    return f"Hello, {name}!"
 
-  TextStyle _previewStyle(String fontName, double fontSize, Color color) {
-    try {
-      return GoogleFonts.getFont(
-        fontName,
-        fontSize: fontSize,
-        height: 1.6,
-        color: color,
-      );
-    } catch (_) {
-      return GoogleFonts.jetBrainsMono(
-        fontSize: fontSize,
-        height: 1.6,
-        color: color,
-      );
-    }
+if __name__ == "__main__":
+    print(greet("Jinnling"))''',
+    'javascript': r'''function greet(name) {
+  return `Hello, ${name}!`;
+}
+
+console.log(greet('Jinnling'));''',
+    'json': '{\n  "name": "jinnling",\n  "version": "1.0.0"\n}',
+    'bash': '#!/usr/bin/env bash\necho "Hello from Jinnling"',
+  };
+
+  String _previewLang = 'dart';
+  String _previewCode = _samples['dart']!;
+  final ValueNotifier<({int line, int col})> _cursor =
+      ValueNotifier((line: 1, col: 1));
+
+  @override
+  void dispose() {
+    _cursor.dispose();
+    super.dispose();
   }
 
   @override
@@ -49,6 +58,10 @@ class EditorPage extends StatelessWidget {
     final palette = AppPalette.of(context);
     final sp = context.watch<SettingsProvider>();
     final fontIndex = sp.selectedFont.clamp(0, _fonts.length - 1);
+    final lintSupported = CodeEditor.supportsLinting(_previewLang);
+    final formatSupported = CodeEditor.supportsFormatting(_previewLang);
+    final lintReason = CodeEditor.lintUnsupportedReason(_previewLang);
+    final formatReason = CodeEditor.formatUnsupportedReason(_previewLang);
 
     return AppScaffold(
       title: 'Code Editor',
@@ -63,47 +76,60 @@ class EditorPage extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                   decoration: BoxDecoration(
                     color: palette.chipSurface,
-                    borderRadius:
-                        const BorderRadius.vertical(top: Radius.circular(12)),
-                    border: Border(
-                      bottom: BorderSide(color: palette.border),
-                    ),
+                    borderRadius: const BorderRadius.vertical(top: Radius.circular(12)),
+                    border: Border(bottom: BorderSide(color: palette.border)),
                   ),
                   child: Row(
                     children: [
-                      Text(
-                        'main.dart',
-                        style: GoogleFonts.jetBrainsMono(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                          color: palette.muted,
+                      DropdownButtonHideUnderline(
+                        child: DropdownButton<String>(
+                          value: _previewLang,
+                          isDense: true,
+                          dropdownColor: palette.surface,
+                          style: GoogleFonts.jetBrainsMono(fontSize: 12, color: palette.text),
+                          items: _previewLanguages
+                              .map((l) => DropdownMenuItem(value: l, child: Text('preview.$l')))
+                              .toList(),
+                          onChanged: (next) {
+                            if (next == null) return;
+                            setState(() {
+                              _previewLang = next;
+                              _previewCode = _samples[next] ?? '';
+                            });
+                          },
                         ),
                       ),
                       const Spacer(),
-                      Text(
-                        _fonts[fontIndex],
-                        style: GoogleFonts.inter(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w500,
-                          color: palette.accent,
+                      ValueListenableBuilder<({int line, int col})>(
+                        valueListenable: _cursor,
+                        builder: (context, pos, _) => Text(
+                          'Ln ${pos.line}, Col ${pos.col} · ${_fonts[fontIndex]}',
+                          style: GoogleFonts.inter(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w500,
+                            color: palette.accent,
+                          ),
                         ),
                       ),
                     ],
                   ),
                 ),
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Text(
-                    _codePreview,
-                    style: _previewStyle(
-                      _fonts[fontIndex],
-                      sp.fontSize,
-                      palette.text,
-                    ),
+                ClipRect(
+                  child: CodeEditor(
+                    code: _previewCode,
+                    language: _previewLang,
+                    height: 240,
+                    draftKey: 'editor_preview_$_previewLang',
+                    onChanged: (v) => _previewCode = v,
+                    onCursorChanged: (ln, col) {
+                      final cur = _cursor.value;
+                      if (ln != cur.line || col != cur.col) {
+                        _cursor.value = (line: ln, col: col);
+                      }
+                    },
                   ),
                 ),
               ],
@@ -123,10 +149,7 @@ class EditorPage extends StatelessWidget {
                   onTap: () => sp.updateEditorSettings(selectedFont: index),
                   borderRadius: BorderRadius.circular(12),
                   child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 8,
-                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                     decoration: BoxDecoration(
                       color: active ? palette.accentSoft : palette.surface,
                       borderRadius: BorderRadius.circular(12),
@@ -174,7 +197,7 @@ class EditorPage extends StatelessWidget {
           ),
           SettingsToggle(
             label: 'Auto save',
-            subtitle: 'Save files automatically',
+            subtitle: 'Save 1s after typing stops, on leave, or when backgrounded',
             icon: Icons.save_outlined,
             value: sp.autoSave,
             onChanged: (v) => sp.updateEditorSettings(autoSave: v),
@@ -198,7 +221,7 @@ class EditorPage extends StatelessWidget {
           ),
           SettingsToggle(
             label: 'Vim mode',
-            subtitle: 'Enable vim keybindings',
+            subtitle: 'Enable monaco-vim keybindings with status bar',
             icon: Icons.terminal_rounded,
             value: sp.vimMode,
             onChanged: (v) => sp.updateEditorSettings(vimMode: v),
@@ -206,27 +229,43 @@ class EditorPage extends StatelessWidget {
           ),
           SettingsToggle(
             label: 'Inline suggestions',
-            subtitle: 'AI code completions as you type',
+            subtitle: 'Ghost-text completions from server AI (Tab to accept)',
             icon: Icons.auto_fix_high_outlined,
             value: sp.aiSuggestions,
             onChanged: (v) => sp.updateEditorSettings(aiSuggestions: v),
             accentColor: palette.accent,
           ),
-          SettingsToggle(
-            label: 'Live linting',
-            subtitle: 'Real-time analyzer diagnostics',
-            icon: Icons.bug_report_outlined,
-            value: sp.linting,
-            onChanged: (v) => sp.updateEditorSettings(linting: v),
-            accentColor: palette.accent,
+          Opacity(
+            opacity: lintSupported ? 1.0 : 0.55,
+            child: IgnorePointer(
+              ignoring: !lintSupported,
+              child: SettingsToggle(
+                label: 'Live linting',
+                subtitle: lintSupported
+                    ? 'Monaco diagnostics (JS/TS/JSON/HTML/CSS) & backend (Python/Dart)'
+                    : lintReason!,
+                icon: Icons.bug_report_outlined,
+                value: lintSupported && sp.linting,
+                onChanged: (v) => sp.updateEditorSettings(linting: v),
+                accentColor: palette.accent,
+              ),
+            ),
           ),
-          SettingsToggle(
-            label: 'Format on save',
-            subtitle: 'Run formatter automatically when saving',
-            icon: Icons.auto_fix_normal_outlined,
-            value: sp.formatOnSave,
-            onChanged: (v) => sp.updateEditorSettings(formatOnSave: v),
-            accentColor: palette.accent,
+          Opacity(
+            opacity: formatSupported ? 1.0 : 0.55,
+            child: IgnorePointer(
+              ignoring: !formatSupported,
+              child: SettingsToggle(
+                label: 'Format on save',
+                subtitle: formatSupported
+                    ? 'Format via Monaco or backend before saving'
+                    : formatReason!,
+                icon: Icons.auto_fix_normal_outlined,
+                value: formatSupported && sp.formatOnSave,
+                onChanged: (v) => sp.updateEditorSettings(formatOnSave: v),
+                accentColor: palette.accent,
+              ),
+            ),
           ),
         ],
       ),

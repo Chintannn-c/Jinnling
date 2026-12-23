@@ -86,6 +86,13 @@ brain/
 *.jks
 *.keystore
 key.properties
+firebase-service-account.json
+serviceAccountKey.json
+*-firebase-adminsdk-*.json
+backend/firebase-service-account.json
+backend/serviceAccountKey.json
+android/app/google-services.json
+ios/Runner/GoogleService-Info.plist
 android/.gradle/
 android/local.properties
 android/app/build/

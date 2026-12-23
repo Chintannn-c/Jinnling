@@ -199,6 +199,7 @@ class PlanningProvider extends ChangeNotifier {
 
   void _startPollingFallback(String planId, String? token) {
     _pollTimer?.cancel();
+    var inFlight = false;
     _pollTimer = Timer.periodic(const Duration(seconds: 3), (timer) async {
       if (_currentPlan == null || !_currentPlan!.isApproved) {
         timer.cancel();
@@ -214,7 +215,13 @@ class PlanningProvider extends ChangeNotifier {
         return;
       }
       
-      await fetchPlanStatus(planId, token: token);
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        await fetchPlanStatus(planId, token: token);
+      } finally {
+        inFlight = false;
+      }
     });
   }
 

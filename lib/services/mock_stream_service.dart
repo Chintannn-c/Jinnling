@@ -46,6 +46,9 @@ class MockStreamService implements AiStreamService {
     Map<String, String>? customApiKeys,
     bool planMode = false,
     bool deepMode = false,
+    bool webSearch = false,
+    String? requestId,
+    bool skipSaveUserMessage = false,
   }) async* {
     _cancelled = false;
     lastPlanMode = planMode;

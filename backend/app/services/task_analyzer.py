@@ -101,7 +101,23 @@ class TaskAnalyzer:
             task_type = "general"
             confidence = 0.3
 
-        # Phase 3: Select the expert team
+        # Phase 3: Decide simple (direct single model call) vs complex (planner / multi-agent)
+        word_count = len(prompt_lower.split())
+        distinct_categories = sum(1 for v in scores.values() if v > 0)
+        complex_markers = (
+            "architect", "design", "refactor", "migrate", "audit", "security",
+            "deploy", "pipeline", "step by step", "and test", "end-to-end", "multi-",
+        )
+        is_complex = (
+            distinct_categories >= 2
+            or word_count >= 25
+            or any(m in prompt_lower for m in complex_markers)
+            or task_type in {"architecture", "security", "deployment"}
+        )
+        route = "planner" if is_complex else "direct"
+        complexity = "complex" if is_complex else "simple"
+
+        # Phase 4: Select the expert team (keep existing 11 roles for dashboard compatibility)
         selected_agents = get_agents_for_task(task_type)
 
         # Always include the Synthesizer at the end
@@ -112,6 +128,8 @@ class TaskAnalyzer:
 
         result = {
             "task_type": task_type,
+            "complexity": complexity,
+            "route": route,
             "confidence": round(confidence, 3),
             "selected_agents": [a.value for a in selected_agents],
             "all_scores": {k: round(v, 3) for k, v in sorted(scores.items(), key=lambda x: x[1], reverse=True)},
@@ -119,7 +137,7 @@ class TaskAnalyzer:
         }
 
         logger.info(
-            f"🧠 [TASK ANALYZER] Type: {task_type} | Confidence: {confidence:.2f} | "
+            f"🧠 [TASK ANALYZER] Route: {route} ({complexity}) | Type: {task_type} | Confidence: {confidence:.2f} | "
             f"Team: {[a.value for a in selected_agents]} | Latency: {latency_ms}ms"
         )
 

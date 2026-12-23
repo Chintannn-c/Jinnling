@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import '../providers/chat_provider.dart';
 import '../config/api_config.dart';
 import '../theme/app_palette.dart';
+import 'code_editor.dart';
 
 class CodeExecutionPanel extends StatefulWidget {
   final String initialCode;
@@ -230,12 +231,21 @@ class _CodeExecutionPanelState extends State<CodeExecutionPanel> {
     }
   }
 
-  /// Decode a base64 data URI to bytes for Image.memory
+  final Map<String, Uint8List> _decodedImageCache = {};
+
+  /// Decode a base64 data URI to bytes for Image.memory (cached per URI)
   Uint8List? _decodeBase64Image(String dataUri) {
+    final cached = _decodedImageCache[dataUri];
+    if (cached != null) return cached;
     try {
       final parts = dataUri.split(',');
       if (parts.length == 2) {
-        return base64Decode(parts[1]);
+        final bytes = base64Decode(parts[1]);
+        if (_decodedImageCache.length >= 16) {
+          _decodedImageCache.remove(_decodedImageCache.keys.first);
+        }
+        _decodedImageCache[dataUri] = bytes;
+        return bytes;
       }
     } catch (_) {}
     return null;
@@ -405,28 +415,16 @@ class _CodeExecutionPanelState extends State<CodeExecutionPanel> {
           ),
           Expanded(
             flex: 6,
-            child: Container(
-              color: palette.background,
-              child: GestureDetector(
-                onTap: () => _focusNode.requestFocus(),
-                child: TextField(
-                  controller: _codeController,
-                  focusNode: _focusNode,
-                  autofocus: true,
-                  maxLines: null,
-                  expands: true,
-                  cursorColor: palette.accent,
-                  style: GoogleFonts.jetBrainsMono(
-                    fontSize: 13.5,
-                    height: 1.5,
-                    color: palette.text,
-                  ),
-                  decoration: const InputDecoration(
-                    contentPadding: EdgeInsets.all(16),
-                    border: InputBorder.none,
-                  ),
-                ),
-              ),
+            child: CodeEditor(
+              code: _codeController.text,
+              language: widget.language,
+              draftKey: widget.sourceFilePath ?? 'exec_${widget.language}',
+              sourceFilePath: widget.sourceFilePath,
+              onChanged: (v) {
+                if (_codeController.text != v) {
+                  _codeController.text = v;
+                }
+              },
             ),
           ),
           Divider(height: 1, color: palette.border),
@@ -635,6 +633,7 @@ class _CodeExecutionPanelState extends State<CodeExecutionPanel> {
           ),
           Image.memory(
             bytes,
+            cacheWidth: 1080,
             fit: BoxFit.contain,
             errorBuilder: (_, _, _) => Padding(
               padding: const EdgeInsets.all(16),

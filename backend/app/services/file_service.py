@@ -1,4 +1,7 @@
+import asyncio
 import os
+import xml.etree.ElementTree as ET
+import zipfile
 import aiofiles
 from uuid import uuid4
 from fastapi import UploadFile
@@ -39,16 +42,130 @@ async def save_upload(user_id: str, file: UploadFile) -> str:
 
 from app.services.ocr_service import OCRService
 
+MAX_DOC_EXTRACTED_CHARS = 250_000
+
+
+def _extract_pdf_text_sync(file_path: str) -> str:
+    """Extract readable text from a PDF using pypdf (runs in a worker thread)."""
+    from pypdf import PdfReader
+
+    parts: list[str] = []
+    total = 0
+    reader = PdfReader(file_path)
+    for page in reader.pages:
+        page_text = (page.extract_text() or "").strip()
+        if not page_text:
+            continue
+        parts.append(page_text)
+        total += len(page_text)
+        if total >= MAX_DOC_EXTRACTED_CHARS:
+            break
+    text = "\n\n".join(parts)
+    if not text.strip():
+        return "[PDF contains no extractable text — it may be scanned or image-only.]"
+    return text[:MAX_DOC_EXTRACTED_CHARS]
+
+
+def _extract_docx_text_sync(file_path: str) -> str:
+    """Extract readable paragraph/table text from a .docx archive using stdlib XML."""
+    w_ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    parts: list[str] = []
+    total = 0
+    with zipfile.ZipFile(file_path, "r") as zf:
+        if "word/document.xml" not in zf.namelist():
+            return "[DOCX archive is missing word/document.xml.]"
+        raw_xml = zf.read("word/document.xml")
+    root = ET.fromstring(raw_xml)
+    for para in root.iter(f"{w_ns}p"):
+        runs = [t.text for t in para.iter(f"{w_ns}t") if t.text]
+        line = "".join(runs).strip()
+        if line:
+            parts.append(line)
+            total += len(line)
+            if total >= MAX_DOC_EXTRACTED_CHARS:
+                break
+    text = "\n".join(parts)
+    if not text.strip():
+        return "[DOCX document contains no extractable text.]"
+    return text[:MAX_DOC_EXTRACTED_CHARS]
+
+
+def _extract_xlsx_text_sync(file_path: str) -> str:
+    """Extract readable rows from an .xlsx workbook using stdlib zipfile + XML."""
+    s_ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    shared_strings: list[str] = []
+    parts: list[str] = []
+    total = 0
+
+    with zipfile.ZipFile(file_path, "r") as zf:
+        names = set(zf.namelist())
+        if "xl/sharedStrings.xml" in names:
+            ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            for si in ss_root.iter(f"{s_ns}si"):
+                shared_strings.append("".join(t.text or "" for t in si.iter(f"{s_ns}t")))
+
+        sheet_names = sorted(
+            n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")
+        )
+        if not sheet_names:
+            return "[XLSX workbook contains no worksheets.]"
+
+        for idx, sname in enumerate(sheet_names, start=1):
+            ws_root = ET.fromstring(zf.read(sname))
+            sheet_rows: list[str] = []
+            for row in ws_root.iter(f"{s_ns}row"):
+                cells: list[str] = []
+                for c in row.iter(f"{s_ns}c"):
+                    ctype = c.attrib.get("t")
+                    if ctype == "inlineStr":
+                        val = "".join(t.text or "" for t in c.iter(f"{s_ns}t"))
+                    else:
+                        v = c.find(f"{s_ns}v")
+                        raw = v.text if v is not None and v.text is not None else ""
+                        if ctype == "s" and raw.isdigit():
+                            pos = int(raw)
+                            val = shared_strings[pos] if pos < len(shared_strings) else raw
+                        else:
+                            val = raw
+                    cells.append(val.strip())
+                if any(cells):
+                    line = "\t".join(cells)
+                    sheet_rows.append(line)
+                    total += len(line)
+                    if total >= MAX_DOC_EXTRACTED_CHARS:
+                        break
+            if sheet_rows:
+                parts.append(f"[Sheet {idx}]\n" + "\n".join(sheet_rows))
+            if total >= MAX_DOC_EXTRACTED_CHARS:
+                break
+
+    text = "\n\n".join(parts)
+    if not text.strip():
+        return "[XLSX workbook contains no extractable cell values.]"
+    return text[:MAX_DOC_EXTRACTED_CHARS]
+
+
 async def read_file_content(file_path: str) -> str:
-    """Read content of a stored file, with OCR support for images."""
+    """Read readable text from text/code files, PDFs, DOCX, XLSX, and images (OCR)."""
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File not found at {file_path}")
-        
+
+    ext = os.path.splitext(file_path)[1].lower()
+
+    if ext == ".pdf":
+        return await asyncio.to_thread(_extract_pdf_text_sync, file_path)
+
+    if ext == ".docx":
+        return await asyncio.to_thread(_extract_docx_text_sync, file_path)
+
+    if ext == ".xlsx":
+        return await asyncio.to_thread(_extract_xlsx_text_sync, file_path)
+
     # Check if it's an image
     if OCRService.is_image(file_path):
         async with aiofiles.open(file_path, 'rb') as f:
             content = await f.read()
-            return OCRService.extract_text(content)
+        return await asyncio.to_thread(OCRService.extract_text, content)
 
     async with aiofiles.open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
         return await f.read()
@@ -130,6 +247,10 @@ def get_language_from_ext(filename: str) -> str:
         '.markdown': 'markdown',
         '.tex': 'latex',
         '.rst': 'restructuredtext',
+        '.pdf': 'pdf',
+        '.docx': 'docx',
+        '.xlsx': 'xlsx',
+        '.csv': 'csv',
 
         # 🎮 / Low-level
         '.asm': 'assembly',

@@ -73,23 +73,31 @@ class DiffViewer extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: palette.border),
       ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(12),
-        child: SingleChildScrollView(
+      clipBehavior: Clip.hardEdge,
+      child: SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: ConstrainedBox(
             constraints: BoxConstraints(
               minWidth: MediaQuery.of(context).size.width - 64,
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: parsedLines
-                  .map((pLine) => _buildDiffRow(palette, pLine))
-                  .toList(),
-            ),
+            child: parsedLines.length > 40
+                ? SizedBox(
+                    height: 420,
+                    width: MediaQuery.of(context).size.width - 64,
+                    child: ListView.builder(
+                      itemCount: parsedLines.length,
+                      itemBuilder: (context, index) =>
+                          _buildDiffRow(palette, parsedLines[index]),
+                    ),
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: parsedLines
+                        .map((pLine) => _buildDiffRow(palette, pLine))
+                        .toList(),
+                  ),
           ),
         ),
-      ),
     );
   }
 

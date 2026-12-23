@@ -3,13 +3,13 @@ import logging
 import asyncio
 from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
 from sse_starlette.sse import EventSourceResponse, ServerSentEvent
-from app.models.requests import GenerateRequest, DebugRequest, ExplainRequest, StreamRequest, StopGenerationRequest, SearchRequest
+from app.models.requests import GenerateRequest, DebugRequest, ExplainRequest, StreamRequest, StopGenerationRequest, SearchRequest, TransformRequest
 from app.models.responses import ChatResponse
 from app.services import chat_service, file_service, ai_service as gemini_service, groq_service, orchestrator_service
 from app.services.socket_manager import manager as socket_manager
 from app.prompts.templates import build_prompt
 from app.routes.deps import get_current_user_id
-from app.services.llm_gateway import active_streams
+from app.services.llm_gateway import cancel_stream
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["chat"])
@@ -28,11 +28,11 @@ async def stop_generation(request: Request, body_req: StopGenerationRequest, cur
         logger.warning(f"IDOR Attempt: User {current_user_id} tried to stop chat {chat_id}")
         raise HTTPException(status_code=403, detail="Not authorized to stop this chat")
         
-    if chat_id in active_streams:
-        active_streams[chat_id].set()
+    cancelled_local = await cancel_stream(chat_id)
+    if cancelled_local:
         logger.info(f"🛑 [STREAM CONTROL] Stop event triggered for chat {chat_id} by user {current_user_id}")
         return {"status": "success", "message": "Termination signal sent to inference pipeline."}
-    return {"status": "success", "message": "No active stream found to terminate."}
+    return {"status": "success", "message": "No local active stream found; stop signal broadcast if multi-worker."}
 
 @router.post("/search")
 @limiter.limit("30/minute")
@@ -70,17 +70,29 @@ async def _build_file_context(file_ids: list[str] | None, current_user_id: str, 
                     file_context += f"\n\n--- SCREENSHOT ATTACHED: {meta['file_name']} ---\n[Image will be processed by vision model]\n"
                     continue
 
-                # Use semantic search if we have a prompt and the file is large, otherwise fallback to full text
-                from app.services.indexer_service import indexer
-                if prompt_text and indexer.collection and meta.get("size", 0) > 10000:
-                    logger.info(f"🔍 [FILE INJECTION] Using semantic retrieval for large file '{meta['file_name']}'")
-                    # Ideally we'd filter by file_id, but for now we search globally and filter client side or just append.
-                    # As a safe fallback, we'll read the first 10000 chars
-                    content = await file_service.read_file_content(meta["file_path"])
-                    content = content[:10000] + "\n...[Content truncated for token limits]..."
-                else:
-                    content = await file_service.read_file_content(meta["file_path"])
-                    
+                # Always extract readable text first (handles PDF, DOCX, OCR, and code/text)
+                content = await file_service.read_file_content(meta["file_path"])
+                MAX_DIRECT_CHARS = 12000
+
+                # For long documents, retrieve the most relevant indexed chunks for the user's prompt
+                if prompt_text and len(content) > MAX_DIRECT_CHARS:
+                    from app.services.indexer_service import indexer
+                    chunks = await indexer.search_file_context(
+                        query=prompt_text,
+                        user_id=current_user_id,
+                        file_id=fid,
+                        limit=6,
+                    )
+                    if chunks:
+                        logger.info(
+                            f"🔍 [FILE INJECTION] Injected {len(chunks)} semantic chunks from '{meta['file_name']}'"
+                        )
+                        content = "\n\n---\n\n".join(c["content"] for c in chunks)
+                        if len(content) > MAX_DIRECT_CHARS:
+                            content = content[:MAX_DIRECT_CHARS] + "\n...[Content truncated for token limits]..."
+                    else:
+                        content = content[:MAX_DIRECT_CHARS] + "\n...[Content truncated for token limits]..."
+
                 file_context += f"\n\n--- FILE ATTACHED: {meta['file_name']} ---\n{content}\n"
                 logger.info(f"✅ [FILE INJECTION] Appended {len(content)} chars from '{meta['file_name']}'")
             except Exception as fe:
@@ -151,7 +163,14 @@ async def generate_code(request: GenerateRequest, current_user_id: str = Depends
         )
 
         file_context = await _build_file_context(request.file_ids, current_user_id, request.prompt)
-        prompt_text = build_prompt(prompt=request.prompt + file_context, language=request.language, difficulty=request.difficulty, type="generate")
+        prompt_text = build_prompt(
+            prompt=request.prompt + file_context,
+            language=request.language,
+            difficulty=request.difficulty,
+            type="generate",
+            tone=request.tone,
+            response_language=request.response_language,
+        )
         prompt_text, temperature, max_tokens = await _apply_user_settings(prompt_text, current_user_id, chat_id)
         contents = [{"role": "user", "parts": [{"text": prompt_text}]}]
         content = await gemini_service.generate(contents, temperature=temperature, max_output_tokens=max_tokens, deep_mode=request.deep_mode)
@@ -353,27 +372,57 @@ async def stream_response(request: StreamRequest, current_user_id: str = Depends
         else:
             user_content = f"```{request.language}\n{request.code}\n```"
 
-        # SECURITY FIX: Pass current_user_id
+        # SECURITY FIX: Pass current_user_id (skip duplicate save when regenerating after an edit)
         fid = request.file_ids[0] if request.file_ids else None
-        await chat_service.save_message(
-            chat_id=chat_id, role="user", content=user_content,
-            current_user_id=current_user_id,
-            msg_type=request.type, language=request.language,
-            file_id=fid,
-        )
+        if not request.skip_save_user_message:
+            await chat_service.save_message(
+                chat_id=chat_id, role="user", content=user_content,
+                current_user_id=current_user_id,
+                msg_type=request.type, language=request.language,
+                file_id=fid,
+                skip_ownership_check=True,
+            )
 
         history = await chat_service.get_chat_context(chat_id, max_messages=10)
         
         # FILE CONTEXT INJECTION: Fetch and append file contents if provided
         file_context = await _build_file_context(request.file_ids, current_user_id, request.prompt)
 
+        # OPTIONAL WEB SEARCH (Tavily): Fail-open if key is missing or provider times out
+        web_context = ""
+        if request.web_search and request.prompt.strip():
+            try:
+                from app.services.web_search_service import (
+                    WebSearchNotConfiguredError,
+                    format_web_context,
+                    search_web,
+                )
+                web_results = await search_web(request.prompt, max_results=5)
+                if web_results:
+                    web_context = "\n\n" + format_web_context(web_results)
+            except WebSearchNotConfiguredError:
+                web_context = (
+                    "\n\n[Note: Live web search was requested, but TAVILY_API_KEY is not configured on the server. "
+                    "Answer using general knowledge and note that live search is unavailable.]"
+                )
+            except Exception as wex:
+                logger.warning("Tavily web search skipped for chat %s: %s", chat_id, wex)
+                web_context = (
+                    "\n\n[Note: Live web search failed or timed out. "
+                    "Answer using general knowledge and clearly note that live results could not be fetched.]"
+                )
+
         prompt_text = build_prompt(
-            prompt=(request.prompt if request.prompt else f"Process this {request.type} request") + file_context,
+            prompt=(request.prompt if request.prompt else f"Process this {request.type} request")
+            + file_context
+            + web_context,
             language=request.language,
             difficulty=request.difficulty,
             type=request.type,
             code=request.code,
             error=request.error,
+            tone=request.tone,
+            response_language=request.response_language,
         )
 
         from app.services import openrouter_service, groq_service
@@ -406,6 +455,58 @@ async def stream_response(request: StreamRequest, current_user_id: str = Depends
     except Exception as e:
         logger.error(f"Stream setup error: {e}")
         raise HTTPException(status_code=500, detail="Stream setup failed due to a server error.")
+
+@router.post("/transform")
+@limiter.limit("30/minute")
+async def transform_content(
+    request: Request,
+    body_req: TransformRequest,
+    current_user_id: str = Depends(get_current_user_id),
+):
+    """Writing, extraction, classification, translation, test, and doc generation endpoint."""
+    from app.services.llm_gateway import generate_with_failover
+
+    extra = ""
+    if body_req.schema_hint:
+        extra += f"\n\nTarget JSON schema:\n{body_req.schema_hint}"
+    if body_req.categories:
+        extra += f"\n\nAllowed categories: {', '.join(body_req.categories)}"
+
+    prompt_text = build_prompt(
+        prompt=body_req.text + extra,
+        language=body_req.language,
+        type=body_req.task,
+        tone=body_req.tone,
+        response_language=body_req.response_language,
+    )
+    try:
+        output = await generate_with_failover(prompt_text, preferred_provider="gemini")
+        parsed_json = None
+        if body_req.task in {"extract_json", "classify"}:
+            import re as _re
+            cleaned = output.strip()
+            if cleaned.startswith("```"):
+                cleaned = _re.sub(r"^```(?:json)?", "", cleaned)
+                cleaned = _re.sub(r"```$", "", cleaned).strip()
+            try:
+                parsed_json = json.loads(cleaned)
+            except Exception:
+                match = _re.search(r"\{.*\}", output, _re.DOTALL)
+                if match:
+                    try:
+                        parsed_json = json.loads(match.group(0))
+                    except Exception:
+                        parsed_json = None
+        return {
+            "status": "success",
+            "task": body_req.task,
+            "result": output,
+            "json": parsed_json,
+        }
+    except Exception as exc:
+        logger.error("Transform failed (%s) for user %s: %s", body_req.task, current_user_id, exc)
+        raise HTTPException(status_code=500, detail="Content transform failed due to a server error.")
+
 
 @router.get("/resume-stream")
 async def resume_stream(chat_id: str, current_user_id: str = Depends(get_current_user_id)):

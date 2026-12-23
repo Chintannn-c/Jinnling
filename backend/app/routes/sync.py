@@ -74,18 +74,26 @@ async def sync_deltas(
             elif op == "DELETE":
                 if existing:
                     await db.chats.delete_one({"chat_id": entity_id})
-                    await db.messages.delete_many({"chat_id": entity_id})
+                    await db.messages.update_many(
+                        {"chat_id": entity_id},
+                        {"$set": {"deleted": True, "deleted_at": _now()}},
+                    )
 
         elif entity_type == "messages":
             existing = await db.messages.find_one({"message_id": entity_id})
-            # Verify chat belongs to this user
-            chat_id = delta.get("chat_id")
-            if chat_id:
-                chat = await db.chats.find_one({"chat_id": chat_id})
-                if chat and chat["user_id"] != current_user_id:
-                    logger.warning(f"Unauthorized sync: Message {entity_id} in Chat {chat_id}")
-                    continue
-            
+            # Verify chat exists and belongs to this user on every operation
+            chat_id = delta.get("chat_id") or (existing.get("chat_id") if existing else None)
+            if not chat_id:
+                logger.warning(f"Rejected sync without chat_id: Message {entity_id} by user {current_user_id}")
+                continue
+            chat = await db.chats.find_one({"chat_id": chat_id})
+            if not chat or chat.get("user_id") != current_user_id:
+                logger.warning(f"Unauthorized sync: Message {entity_id} in Chat {chat_id} by user {current_user_id}")
+                continue
+            if existing and existing.get("chat_id") and existing.get("chat_id") != chat_id:
+                logger.warning(f"Cross-chat sync attempt: Message {entity_id} by user {current_user_id}")
+                continue
+
             if op == "INSERT":
                 if not existing:
                     await db.messages.insert_one({
@@ -98,15 +106,16 @@ async def sync_deltas(
                         "file_id": delta.get("file_id"),
                         "is_image": delta.get("is_image", False),
                         "model_name": delta.get("model_name"),
+                        "deleted": False,
                         "vector_clock": change.vector_clock,
                         "timestamp": _now(),
                     })
             elif op == "UPDATE":
-                if existing:
+                if existing and not existing.get("deleted"):
                     existing_clock = existing.get("vector_clock", 0)
                     if change.vector_clock > existing_clock:
                         await db.messages.update_one(
-                            {"message_id": entity_id},
+                            {"message_id": entity_id, "chat_id": chat_id},
                             {
                                 "$set": {
                                     "content": delta.get("content", existing["content"]),
@@ -116,7 +125,17 @@ async def sync_deltas(
                         )
             elif op == "DELETE":
                 if existing:
-                    await db.messages.delete_one({"message_id": entity_id})
+                    # Soft delete to stay consistent with edit/unsend and RAG exclusion
+                    await db.messages.update_one(
+                        {"message_id": entity_id, "chat_id": chat_id},
+                        {
+                            "$set": {
+                                "deleted": True,
+                                "deleted_at": _now(),
+                                "vector_clock": change.vector_clock,
+                            }
+                        }
+                    )
 
         # Log operation in persistent sync trail
         server_global_clock += 1

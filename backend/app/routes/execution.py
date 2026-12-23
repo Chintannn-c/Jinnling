@@ -34,8 +34,9 @@ class ExecutionResponse(BaseModel):
     notice: Optional[str] = None             # informational notice (e.g. auto-healed modules)
     auto_installed: Optional[List[str]] = None  # list of auto-installed packages
 
-# Initialize Docker client (Skip in cloud/remote environments)
+# Lazy-initialized Docker client (avoids blocking module import and startup)
 docker_client = None
+_docker_init_attempted = False
 # Robust cloud detection
 is_cloud = any([
     os.getenv("RAILWAY_ENVIRONMENT"),
@@ -45,14 +46,18 @@ is_cloud = any([
     os.environ.get("PORT") and not os.environ.get("LOCAL_DEV") # General cloud heuristic
 ])
 
-if not is_cloud:
+
+def _get_docker_client():
+    global docker_client, _docker_init_attempted
+    if _docker_init_attempted or is_cloud:
+        return docker_client
+    _docker_init_attempted = True
     try:
         docker_client = docker.from_env()
         logger.info("✅ [EXECUTION] Docker client initialized for secure sandbox.")
     except Exception as e:
-        logger.warning(f"⚠️ [EXECUTION] Docker not found: {e}. Falling back to insecure mode (DEV ONLY).")
-else:
-    logger.info("[EXECUTION] Remote/Cloud environment detected: Docker initialization skipped.")
+        logger.warning(f"⚠️ [EXECUTION] Docker not found: {e}. Falling back to sandbox policy.")
+    return docker_client
 
 
 # ─────────────────────────────────────────────────────
@@ -307,9 +312,22 @@ async def execute_code(
     # Python executions are securely sandboxed inside Docker (locally) or Piston (cloud),
     # so we do not need to restrict standard library imports like 'os' or 'sys'.
 
-    if not docker_client:
+    import asyncio
+
+    client = await asyncio.to_thread(_get_docker_client)
+    if not client:
         if is_cloud or not settings.ALLOW_NATIVE_CODE_EXECUTION:
-            logger.info("[EXECUTION] Docker unavailable; using remote Piston sandbox.")
+            if not settings.ALLOW_REMOTE_PISTON_FALLBACK:
+                return ExecutionResponse(
+                    output="",
+                    error=(
+                        "Code execution sandbox is unavailable on this server. "
+                        "Docker is required, or enable ALLOW_REMOTE_PISTON_FALLBACK=true "
+                        "to allow sending code to the external Piston service (emkc.org)."
+                    ),
+                    execution_time=round(time.time() - start_time, 3),
+                )
+            logger.info("[EXECUTION] Docker unavailable; using remote Piston sandbox (opt-in enabled).")
             import httpx
 
             piston_lang = "javascript" if lang in ["js", "javascript"] else lang
@@ -349,7 +367,7 @@ async def execute_code(
 
         logger.warning("[EXECUTION] Using local subprocess execution because ALLOW_NATIVE_CODE_EXECUTION=true.")
         retries = 1 if settings.ALLOW_EXECUTION_AUTO_INSTALL else 0
-        return _run_in_tmpdir(code, lang, start_time, max_retries=retries)
+        return await asyncio.to_thread(_run_in_tmpdir, code, lang, start_time, max_retries=retries)
 
     # Map languages to Docker images and commands
     config = {
@@ -376,7 +394,7 @@ async def execute_code(
 
     try:
         # Create and run container with strict resource limits
-        container = docker_client.containers.run(
+        container = client.containers.run(
             image=config[lang]["image"],
             command=config[lang]["command"],
             network_disabled=True,      # No internet access
@@ -425,7 +443,7 @@ async def execute_code(
         logger.error(f"Docker Execution failed for user {current_user_id}: {e}")
         return ExecutionResponse(
             output="",
-            error=f"Infrastructure Error: {str(e)}",
+            error="Code execution infrastructure error. Please try again later.",
             execution_time=round(time.time() - start_time, 3)
         )
 
@@ -504,5 +522,5 @@ async def hotpatch_file(
         logger.error(f"❌ [HOT-PATCH] Failed for user {current_user_id}: {e}")
         raise HTTPException(
             status_code=500,
-            detail=f"Hot-patch failed: {str(e)}"
+            detail="Hot-patch failed due to a server error."
         )

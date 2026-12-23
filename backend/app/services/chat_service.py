@@ -49,22 +49,25 @@ async def save_message(
     file_id: str | None = None,
     is_image: bool = False,
     model_name: str | None = None,
+    skip_ownership_check: bool = False,
+    usage: dict | None = None,
 ) -> str:
     """Save a message to the database. Returns message_id."""
     db = get_database()
     
-    # SECURITY FIX: Verify ownership before saving to prevent IDOR attacks
-    chat = await db.chats.find_one({"chat_id": chat_id}, {"user_id": 1})
-    if not chat:
-        logger.warning(f"Attempted to save message to non-existent chat: {chat_id}")
-        return ""
-    
-    if chat["user_id"] != current_user_id:
-        logger.error(f"IDOR ATTEMPT: User {current_user_id} tried to save message to chat {chat_id} owned by {chat['user_id']}")
-        return ""
+    if not skip_ownership_check:
+        # SECURITY FIX: Verify ownership before saving to prevent IDOR attacks
+        chat = await db.chats.find_one({"chat_id": chat_id}, {"user_id": 1})
+        if not chat:
+            logger.warning(f"Attempted to save message to non-existent chat: {chat_id}")
+            return ""
+        
+        if chat["user_id"] != current_user_id:
+            logger.error(f"IDOR ATTEMPT: User {current_user_id} tried to save message to chat {chat_id} owned by {chat['user_id']}")
+            return ""
 
     message_id = _uuid()
-    await db.messages.insert_one({
+    message_doc = {
         "message_id": message_id,
         "chat_id": chat_id,
         "role": role,
@@ -74,8 +77,12 @@ async def save_message(
         "file_id": file_id,
         "is_image": is_image,
         "model_name": model_name,
+        "feedback": 0,
         "timestamp": _now(),
-    })
+    }
+    if usage:
+        message_doc["usage"] = usage
+    await db.messages.insert_one(message_doc)
 
     await db.chats.update_one(
         {"chat_id": chat_id},
@@ -116,7 +123,8 @@ async def get_chats(user_id: str, page: int = 1, limit: int = 20) -> dict:
                 "title": 1,
                 "created_at": 1,
                 "updated_at": 1,
-                "message_count": 1
+                "message_count": 1,
+                "folder": 1,
             }
         }
     ]
@@ -134,13 +142,14 @@ async def get_chats(user_id: str, page: int = 1, limit: int = 20) -> dict:
 
 
 async def get_messages(chat_id: str, page: int = 1, limit: int = 50) -> dict:
-    """Get paginated messages for a chat."""
+    """Get paginated non-deleted messages for a chat."""
     db = get_database()
     skip = (page - 1) * limit
-    total = await db.messages.count_documents({"chat_id": chat_id})
+    query = {"chat_id": chat_id, "deleted": {"$ne": True}}
+    total = await db.messages.count_documents(query)
 
     cursor = db.messages.find(
-        {"chat_id": chat_id},
+        query,
         {"_id": 0}
     ).sort("timestamp", 1).skip(skip).limit(limit)
 
@@ -155,6 +164,10 @@ async def get_messages(chat_id: str, page: int = 1, limit: int = 50) -> dict:
             "file_id": msg.get("file_id"),
             "is_image": msg.get("is_image", False),
             "model_name": msg.get("model_name"),
+            "edited": bool(msg.get("edited", False)),
+            "edited_at": msg.get("edited_at"),
+            "feedback": int(msg.get("feedback", 0) or 0),
+            "usage": msg.get("usage"),
             "timestamp": msg["timestamp"],
         })
 
@@ -168,12 +181,248 @@ async def get_messages(chat_id: str, page: int = 1, limit: int = 50) -> dict:
 
 
 async def delete_chat(chat_id: str) -> bool:
-    """Delete a chat and all its messages."""
+    """Delete a chat, soft-delete its messages (matching edit/unsend/sync), and purge its vectors."""
     db = get_database()
     chat_result = await db.chats.delete_one({"chat_id": chat_id})
-    await db.messages.delete_many({"chat_id": chat_id})
+    await db.messages.update_many(
+        {"chat_id": chat_id, "deleted": {"$ne": True}},
+        {"$set": {"deleted": True, "deleted_at": _now()}},
+    )
     deleted = chat_result.deleted_count > 0
+    if deleted:
+        try:
+            from app.services.vector_service import vector_service
+            await vector_service.delete_chat_vectors(chat_id)
+        except Exception as exc:
+            logger.warning("Failed to delete ChromaDB vectors for chat %s: %s", chat_id, exc)
     return deleted
+
+
+async def _run_in_tx_if_supported(db, op):
+    """Run op(session) in a MongoDB multi-doc transaction when replica set supports it."""
+    client = getattr(db, "client", None)
+    if client is not None and hasattr(client, "start_session"):
+        try:
+            async with await client.start_session() as session:
+                async with session.start_transaction():
+                    return await op(session)
+        except Exception as exc:
+            # Standalone dev MongoDB raises OperationFailure on transactions.
+            if "replica set" not in str(exc).lower() and "transaction" not in str(exc).lower():
+                raise
+            logger.warning("MongoDB transactions unavailable (%s); applying without transaction.", exc)
+    return await op(None)
+
+
+async def _cancel_active_stream(chat_id: str) -> bool:
+    try:
+        from app.services.llm_gateway import cancel_stream
+        return await cancel_stream(chat_id)
+    except Exception:
+        return False
+
+
+async def edit_and_truncate(
+    chat_id: str,
+    message_id: str,
+    new_content: str,
+    current_user_id: str,
+) -> dict:
+    """Edit a user message, cancel active stream, and soft-delete its reply + all later messages."""
+    db = get_database()
+    if not await is_chat_owner(chat_id, current_user_id):
+        return {"error": "forbidden"}
+
+    target = await db.messages.find_one(
+        {"chat_id": chat_id, "message_id": message_id, "role": "user", "deleted": {"$ne": True}}
+    )
+    if not target:
+        return {"error": "not_found"}
+
+    trimmed = new_content.strip()
+    if trimmed == (target.get("content") or "").strip():
+        return {"changed": False, "deleted_count": 0, "message_id": message_id, "content": target["content"]}
+
+    cancelled_stream = await _cancel_active_stream(chat_id)
+    now = _now()
+    cutoff_ts = target["timestamp"]
+
+    # Collect IDs that will be removed/replaced so stale vectors are purged cleanly
+    stale_ids: list[str] = [message_id]
+    async for doc in db.messages.find(
+        {"chat_id": chat_id, "timestamp": {"$gt": cutoff_ts}, "deleted": {"$ne": True}},
+        {"message_id": 1},
+    ):
+        if doc.get("message_id"):
+            stale_ids.append(doc["message_id"])
+
+    async def _op(session):
+        kw = {"session": session} if session is not None else {}
+        await db.messages.update_one(
+            {"chat_id": chat_id, "message_id": message_id},
+            {"$set": {"content": trimmed, "edited": True, "edited_at": now}},
+            **kw,
+        )
+        res = await db.messages.update_many(
+            {
+                "chat_id": chat_id,
+                "timestamp": {"$gt": cutoff_ts},
+                "deleted": {"$ne": True},
+            },
+            {"$set": {"deleted": True, "deleted_at": now}},
+            **kw,
+        )
+        remaining = await db.messages.count_documents(
+            {"chat_id": chat_id, "deleted": {"$ne": True}}, **kw
+        )
+        await db.chats.update_one(
+            {"chat_id": chat_id},
+            {
+                "$set": {"message_count": remaining, "updated_at": now},
+                "$unset": {"summary": "", "summary_updated_at": ""},
+            },
+            **kw,
+        )
+        return getattr(res, "modified_count", 0)
+
+    deleted_count = await _run_in_tx_if_supported(db, _op)
+    try:
+        from app.services.vector_service import vector_service
+        await vector_service.delete_message_vectors(chat_id, stale_ids)
+    except Exception as exc:
+        logger.warning("Failed to purge vectors after edit in chat %s: %s", chat_id, exc)
+    return {
+        "changed": True,
+        "message_id": message_id,
+        "content": trimmed,
+        "edited": True,
+        "edited_at": now,
+        "deleted_count": deleted_count,
+        "cancelled_stream": cancelled_stream,
+    }
+
+
+async def unsend_and_truncate(
+    chat_id: str,
+    message_id: str,
+    current_user_id: str,
+) -> dict:
+    """Soft-delete a user message, its reply, and every later message; cancel active stream."""
+    db = get_database()
+    if not await is_chat_owner(chat_id, current_user_id):
+        return {"error": "forbidden"}
+
+    target = await db.messages.find_one(
+        {"chat_id": chat_id, "message_id": message_id, "role": "user", "deleted": {"$ne": True}}
+    )
+    if not target:
+        return {"error": "not_found"}
+
+    cancelled_stream = await _cancel_active_stream(chat_id)
+    now = _now()
+    cutoff_ts = target["timestamp"]
+
+    stale_ids: list[str] = []
+    async for doc in db.messages.find(
+        {"chat_id": chat_id, "timestamp": {"$gte": cutoff_ts}, "deleted": {"$ne": True}},
+        {"message_id": 1},
+    ):
+        if doc.get("message_id"):
+            stale_ids.append(doc["message_id"])
+
+    async def _op(session):
+        kw = {"session": session} if session is not None else {}
+        res = await db.messages.update_many(
+            {
+                "chat_id": chat_id,
+                "timestamp": {"$gte": cutoff_ts},
+                "deleted": {"$ne": True},
+            },
+            {"$set": {"deleted": True, "deleted_at": now}},
+            **kw,
+        )
+        remaining = await db.messages.count_documents(
+            {"chat_id": chat_id, "deleted": {"$ne": True}}, **kw
+        )
+        await db.chats.update_one(
+            {"chat_id": chat_id},
+            {
+                "$set": {"message_count": remaining, "updated_at": now},
+                "$unset": {"summary": "", "summary_updated_at": ""},
+            },
+            **kw,
+        )
+        return getattr(res, "modified_count", 0)
+
+    deleted_count = await _run_in_tx_if_supported(db, _op)
+    try:
+        from app.services.vector_service import vector_service
+        await vector_service.delete_message_vectors(chat_id, stale_ids)
+    except Exception as exc:
+        logger.warning("Failed to purge vectors after unsend in chat %s: %s", chat_id, exc)
+    return {
+        "deleted": True,
+        "message_id": message_id,
+        "deleted_count": deleted_count,
+        "cancelled_stream": cancelled_stream,
+    }
+
+
+async def update_message(chat_id: str, message_id: str, content: str) -> bool:
+    """Legacy single-message update (kept for compatibility)."""
+    db = get_database()
+    result = await db.messages.update_one(
+        {"chat_id": chat_id, "message_id": message_id, "role": "user", "deleted": {"$ne": True}},
+        {"$set": {"content": content, "edited": True, "edited_at": _now()}},
+    )
+    return result.matched_count > 0
+
+
+async def delete_message(chat_id: str, message_id: str) -> bool:
+    """Soft-delete a user message within a chat."""
+    db = get_database()
+    result = await db.messages.update_one(
+        {"chat_id": chat_id, "message_id": message_id, "role": "user"},
+        {"$set": {"deleted": True, "deleted_at": _now()}},
+    )
+    return result.matched_count > 0
+
+
+async def set_message_feedback(
+    chat_id: str,
+    message_id: str,
+    feedback: int,
+    current_user_id: str,
+) -> dict:
+    """Persist thumbs up/down feedback (-1, 0, 1) for a message after ownership check."""
+    db = get_database()
+    if not await is_chat_owner(chat_id, current_user_id):
+        return {"error": "forbidden"}
+    res = await db.messages.update_one(
+        {"chat_id": chat_id, "message_id": message_id, "deleted": {"$ne": True}},
+        {"$set": {"feedback": feedback, "feedback_at": _now()}},
+    )
+    if getattr(res, "matched_count", 0) == 0:
+        return {"error": "not_found"}
+    return {"status": "saved", "message_id": message_id, "feedback": feedback}
+
+
+async def set_chat_folder(
+    chat_id: str,
+    folder: str | None,
+    current_user_id: str,
+) -> dict:
+    """Assign or clear a folder label on a user-owned chat."""
+    db = get_database()
+    if not await is_chat_owner(chat_id, current_user_id):
+        return {"error": "forbidden"}
+    cleaned = folder.strip()[:60] if isinstance(folder, str) and folder.strip() else None
+    update_doc = {"$set": {"folder": cleaned, "updated_at": _now()}} if cleaned else {
+        "$unset": {"folder": ""},
+        "$set": {"updated_at": _now()},
+    }
+    await db.chats.update_one({"chat_id": chat_id}, update_doc)
+    return {"status": "updated", "chat_id": chat_id, "folder": cleaned}
 
 
 async def is_chat_owner(chat_id: str, user_id: str) -> bool:
@@ -191,10 +440,10 @@ async def get_user_id_by_chat(chat_id: str) -> str | None:
 
 
 async def get_chat_context(chat_id: str, max_messages: int = 10) -> list[dict]:
-    """Get recent messages for conversation context."""
+    """Get recent non-deleted messages for conversation context."""
     db = get_database()
     cursor = db.messages.find(
-        {"chat_id": chat_id},
+        {"chat_id": chat_id, "deleted": {"$ne": True}},
         {"_id": 0, "role": 1, "content": 1}
     ).sort("timestamp", -1).limit(max_messages)
     messages = []

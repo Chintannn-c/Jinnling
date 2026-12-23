@@ -19,19 +19,23 @@ class Settings(BaseSettings):
     GEMINI_API_KEY_1: str = ""
     GEMINI_API_KEY_2: str = ""
     GROQ_API_KEY: str = ""
+    GROQ_WHISPER_MODEL: str = "whisper-large-v3-turbo"
+    TAVILY_API_KEY: str = ""
     OPENROUTER_API_KEY: str = ""
     HUGGINGFACE_API_KEY: str = ""
     GITHUB_API_KEY: str = ""
     MISTRAL_API_KEY: str = ""
+    SUPPORT_ADMIN_EMAILS: str = ""
     
     @property
     def gemini_keys(self) -> list[str]:
         """Returns the list of configured Gemini keys."""
         return [k for k in [self.GEMINI_API_KEY_1, self.GEMINI_API_KEY_2] if k]
     
-    # Google Auth
+    # Google Auth & Firebase Admin
     GOOGLE_CLIENT_ID: Optional[str] = None
     GOOGLE_CLIENT_ID_WEB: Optional[str] = None
+    FIREBASE_SERVICE_ACCOUNT_PATH: str = ""
 
     # Database & Memory
     MONGO_URI: str = "mongodb://localhost:27017"
@@ -70,6 +74,7 @@ class Settings(BaseSettings):
     HOTPATCH_WORKSPACE: str = "."
     ALLOW_NATIVE_CODE_EXECUTION: bool = False
     ALLOW_EXECUTION_AUTO_INSTALL: bool = False
+    ALLOW_REMOTE_PISTON_FALLBACK: bool = False
     
     # Paths (Safe defaults that work in any environment)
     ARTIFACTS_PATH: str = "data/artifacts"
@@ -80,6 +85,14 @@ class Settings(BaseSettings):
     JWT_SECRET: str = DEFAULT_JWT_SECRET
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7
+
+    # Optional SMTP settings for 2FA email OTP delivery (stdlib smtplib)
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM_EMAIL: str = ""
+    SMTP_USE_TLS: bool = True
 
     # Rate Limiting Settings
     RATE_LIMIT_FREE: int = 20

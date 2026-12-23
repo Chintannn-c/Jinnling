@@ -35,6 +35,7 @@ class ChatProvider extends ChangeNotifier {
   static const String noAiFallbackMessage = AiStreamService.fallbackMessage;
 
   final ApiService _apiService;
+  ApiService get apiService => _apiService;
   final AiStreamService _streamService;
   final WebSocketService _wsService;
   final Duration _aiTimeout;
@@ -85,6 +86,8 @@ class ChatProvider extends ChangeNotifier {
   VoidCallback? _onSessionExpiredCallback;
   String? _errorMessage;
   StreamSubscription? _streamSubscription;
+  int _activeRequestId = 0;
+  VoidCallback? _flushActiveStream;
 
   // Rate Limiting visual state & countdown controls
   bool _isRateLimited = false;
@@ -495,46 +498,43 @@ class ChatProvider extends ChangeNotifier {
 
   void _startLocalExpiryCheck(String token) {
     _localExpiryTimer?.cancel();
-    
-    // Check immediately
-    if (_isJwtExpired(token)) {
+
+    final expiry = _jwtExpiry(token);
+    if (expiry == null) {
       handleSessionExpired();
       return;
     }
-    
-    // Check every 10 seconds
-    _localExpiryTimer = Timer.periodic(const Duration(seconds: 10), (timer) {
-      if (_userId == null || _isSessionExpired) {
-        timer.cancel();
-        return;
-      }
-      if (_isJwtExpired(token)) {
-        timer.cancel();
+
+    final remaining = expiry.difference(DateTime.now().add(const Duration(seconds: 5)));
+    if (remaining <= Duration.zero) {
+      handleSessionExpired();
+      return;
+    }
+
+    // One-shot timer instead of polling every 10 seconds
+    _localExpiryTimer = Timer(remaining, () {
+      if (_userId != null && !_isSessionExpired) {
         handleSessionExpired();
       }
     });
   }
 
-  bool _isJwtExpired(String token) {
+  DateTime? _jwtExpiry(String token) {
     try {
       final parts = token.split('.');
-      if (parts.length != 3) return true;
-      final payload = parts[1];
-      
-      // Base64 padding normalization
-      var normalized = base64Url.normalize(payload);
+      if (parts.length != 3) return null;
+      final normalized = base64Url.normalize(parts[1]);
       final resp = utf8.decode(base64Url.decode(normalized));
       final map = jsonDecode(resp) as Map<String, dynamic>;
       if (map.containsKey('exp')) {
-        final exp = map['exp'] as int;
-        final expDateTime = DateTime.fromMillisecondsSinceEpoch(exp * 1000);
-        return DateTime.now().add(const Duration(seconds: 5)).isAfter(expDateTime);
+        return DateTime.fromMillisecondsSinceEpoch((map['exp'] as int) * 1000);
       }
+      // Valid JWT without explicit exp claim: schedule far future check
+      return DateTime.now().add(const Duration(days: 30));
     } catch (e) {
       debugPrint('Error decoding JWT token: $e');
-      return true;
+      return null;
     }
-    return false;
   }
 
   Future<void> loadChats() async {
@@ -688,6 +688,11 @@ class ChatProvider extends ChangeNotifier {
     final next = current == feedback ? 0 : feedback;
     _messages[idx] = _messages[idx].copyWith(feedback: next);
     notifyListeners();
+
+    final chatId = _currentChatId;
+    if (chatId != null && chatId.isNotEmpty) {
+      unawaited(_apiService.saveMessageFeedback(chatId, messageId, next));
+    }
   }
 
   bool _looksLikeOfflineError(Object error) {
@@ -703,10 +708,12 @@ class ChatProvider extends ChangeNotifier {
   bool _useParallelOrchestration = false;
   bool _isMissionMode = false;
   bool _isWebMode = false;
+  bool _webSearchEnabled = false;
 
   bool get useParallelOrchestration => _useParallelOrchestration;
   bool get isMissionMode => _isMissionMode;
   bool get isWebMode => _isWebMode;
+  bool get webSearchEnabled => _webSearchEnabled;
 
   final Map<String, ({bool plan, bool deep})> _chatModeCache = {};
 
@@ -801,6 +808,11 @@ class ChatProvider extends ChangeNotifier {
       setParallelOrchestration(!_useParallelOrchestration);
 
   void toggleMissionMode() => setMissionMode(!_isMissionMode);
+
+  void toggleWebSearch() {
+    _webSearchEnabled = !_webSearchEnabled;
+    notifyListeners();
+  }
 
   void setWebMode(bool active) {
     _isWebMode = active;
@@ -961,7 +973,9 @@ class ChatProvider extends ChangeNotifier {
     double? temperature,
     int? maxTokens,
     Map<String, String>? customApiKeys,
+    bool skipSaveUserMessage = false,
   }) async {
+    final requestId = ++_activeRequestId;
     final aiMessage = Message.aiStreaming(
       type: _selectedMode,
       language: _selectedLanguage,
@@ -977,7 +991,26 @@ class ChatProvider extends ChangeNotifier {
         'Streaming from ${_providerDisplayName(_selectedProvider)}';
     _resetHeartbeat();
     notifyListeners();
-    String fullResponse = '';
+    final fullBuffer = StringBuffer();
+    Timer? flushTimer;
+    void flushStreamingText() {
+      flushTimer?.cancel();
+      flushTimer = null;
+      final snap = fullBuffer.toString();
+      if (streamingText.value != snap) {
+        streamingText.value = snap;
+      }
+    }
+    _flushActiveStream = flushStreamingText;
+    bool emittedFirst = false;
+    void scheduleFlush() {
+      if (!emittedFirst) {
+        emittedFirst = true;
+        flushStreamingText();
+        return;
+      }
+      flushTimer ??= Timer(const Duration(milliseconds: 50), flushStreamingText);
+    }
 
     if (fileIds != null && fileIds.isNotEmpty) {
       _documentReadingStage = "Initializing indexer...";
@@ -1010,6 +1043,9 @@ class ChatProvider extends ChangeNotifier {
                 customApiKeys: customApiKeys,
                 planMode: _isMissionMode,
                 deepMode: _useParallelOrchestration,
+                webSearch: _webSearchEnabled,
+                requestId: requestId.toString(),
+                skipSaveUserMessage: skipSaveUserMessage,
               )
             : const Stream<StreamChunk>.empty(),
         onAbort: _streamService.cancel,
@@ -1019,6 +1055,8 @@ class ChatProvider extends ChangeNotifier {
 
       _streamSubscription = stream.listen(
             (chunk) async {
+              // Discard late chunks from cancelled/superseded requests (e.g. edit/unsend).
+              if (requestId != _activeRequestId) return;
               // Parse live context awareness status badges
               if (chunk.status != null && chunk.status!.isNotEmpty) {
                 _currentContextStatus = chunk.status;
@@ -1061,7 +1099,8 @@ class ChatProvider extends ChangeNotifier {
                 }
                 _errorMessage = errStr == noAiFallbackMessage ? null : chunk.error;
                 _isOffline = _looksLikeOfflineError(errStr);
-                final partial = fullResponse.trim();
+                flushTimer?.cancel();
+                final partial = fullBuffer.toString().trim();
                 final errorText =
                     partial.isNotEmpty ? partial : noAiFallbackMessage;
                 if (_messages.isNotEmpty && _messages.last.role == 'ai') {
@@ -1093,10 +1132,12 @@ class ChatProvider extends ChangeNotifier {
                     _promoteDraftModePrefs(chunk.chatId!);
                   }
                 }
-                final isEmptyAnswer = fullResponse.trim().isEmpty;
+                flushTimer?.cancel();
+                final finalText = fullBuffer.toString();
+                final isEmptyAnswer = finalText.trim().isEmpty;
                 if (_messages.isNotEmpty && _messages.last.role == 'ai') {
                   _messages[_messages.length - 1] = _messages.last.copyWith(
-                    content: isEmptyAnswer ? noAiFallbackMessage : fullResponse,
+                    content: isEmptyAnswer ? noAiFallbackMessage : finalText,
                     messageId: chunk.messageId,
                     modelName: chunk.modelName,
                     isError: isEmptyAnswer,
@@ -1119,20 +1160,12 @@ class ChatProvider extends ChangeNotifier {
               }
 
               _isOffline = false;
-              fullResponse += chunk.text;
-              if (_messages.isNotEmpty && _messages.last.role == 'ai') {
-                _messages[_messages.length - 1] = _messages.last.copyWith(
-                  content: fullResponse,
-                );
-              }
-              streamingText.value = fullResponse;
-
-              if (fullResponse.contains('```') &&
-                  fullResponse.endsWith('```')) {
-                await _updateLatestCode();
-              }
+              fullBuffer.write(chunk.text);
+              scheduleFlush();
             },
             onError: (e) async {
+              if (requestId != _activeRequestId) return;
+              flushStreamingText();
               _cancelHeartbeat();
               _currentContextStatus = null;
               _isOffline = _looksLikeOfflineError(e);
@@ -1149,15 +1182,17 @@ class ChatProvider extends ChangeNotifier {
                   final recoveryStream = _streamService.resumeStream(chatId: _currentChatId!);
                   _streamSubscription = recoveryStream.listen((chunk) {
                      if (chunk.text.isNotEmpty) {
-                        fullResponse += chunk.text;
-                        if (_messages.isNotEmpty && _messages.last.role == 'ai') {
-                          _messages[_messages.length - 1] = _messages.last.copyWith(
-                            content: fullResponse,
-                          );
-                        }
-                        streamingText.value = fullResponse;
+                        fullBuffer.write(chunk.text);
+                        scheduleFlush();
                      }
                      if (chunk.done) {
+                        flushTimer?.cancel();
+                        final recovered = fullBuffer.toString();
+                        if (_messages.isNotEmpty && _messages.last.role == 'ai') {
+                          _messages[_messages.length - 1] = _messages.last.copyWith(
+                            content: recovered,
+                          );
+                        }
                         _streamingMessageId = null;
                         streamingText.value = '';
                         _isStreaming = false;
@@ -1170,9 +1205,15 @@ class ChatProvider extends ChangeNotifier {
                         }
                      }
                   }, onError: (e) {
-                     _handleFinalError(partial: fullResponse, prompt: prompt);
+                     flushTimer?.cancel();
+                     _handleFinalError(partial: fullBuffer.toString(), prompt: prompt);
                   }, onDone: () {
+                     flushTimer?.cancel();
                      if (_isStreaming) {
+                       final partial = fullBuffer.toString();
+                       if (partial.isNotEmpty && _messages.isNotEmpty && _messages.last.role == 'ai') {
+                         _messages[_messages.length - 1] = _messages.last.copyWith(content: partial);
+                       }
                        _streamingMessageId = null;
                        streamingText.value = '';
                        _isStreaming = false;
@@ -1185,15 +1226,17 @@ class ChatProvider extends ChangeNotifier {
                   // Fallthrough to final error
                 }
               }
-              _handleFinalError(partial: fullResponse, prompt: prompt);
+              _handleFinalError(partial: fullBuffer.toString(), prompt: prompt);
             },
             onDone: () {
+              flushTimer?.cancel();
               _cancelHeartbeat();
               _currentContextStatus = null;
               _streamingMessageId = null;
               streamingText.value = '';
               if (_isStreaming) {
-                if (fullResponse.trim().isEmpty &&
+                final doneText = fullBuffer.toString();
+                if (doneText.trim().isEmpty &&
                     _messages.isNotEmpty &&
                     _messages.last.role == 'ai') {
                   _messages[_messages.length - 1] = _messages.last.copyWith(
@@ -1222,6 +1265,9 @@ class ChatProvider extends ChangeNotifier {
   }
 
   void _handleFinalError({String partial = '', String? prompt}) {
+    _activeRequestId++;
+    _flushActiveStream?.call();
+    _flushActiveStream = null;
     _cancelHeartbeat();
     _currentContextStatus = null;
     stopDocumentAnalysisStages();
@@ -1246,6 +1292,9 @@ class ChatProvider extends ChangeNotifier {
   Future<void> stopGenerating() async {
     if (!_isStreaming) return;
 
+    _activeRequestId++;
+    _flushActiveStream?.call();
+    _flushActiveStream = null;
     _cancelHeartbeat();
     _currentContextStatus = null;
     stopDocumentAnalysisStages();
@@ -1455,15 +1504,17 @@ class ChatProvider extends ChangeNotifier {
         throw Exception('Server rejected the attachment file content.');
       }
 
-      // Hand off to the Live WebSocket pipeline status tracking
+      // Hand off to the Live WebSocket pipeline status tracking (+ polling fallback)
       if (index >= _selectedFiles.length) return;
+      final uploadedId = uploadedList.first.fileId;
       _selectedFiles[index] = _selectedFiles[index].copyWith(
-        fileId: uploadedList.first.fileId,
+        fileId: uploadedId,
         language: uploadedList.first.language,
         status: FileUploadStatus.validating,
         progress: 0.4,
       );
       notifyListeners();
+      unawaited(_pollFileStatus(uploadedId));
 
     } catch (e) {
       if (index < _selectedFiles.length && index != -1) {
@@ -1475,6 +1526,146 @@ class ChatProvider extends ChangeNotifier {
         notifyListeners();
       }
     }
+  }
+
+  /// Fallback poll in case WebSocket misses file_status_updated events.
+  Future<void> _pollFileStatus(String fileId) async {
+    for (var i = 0; i < 30; i++) {
+      await Future.delayed(const Duration(seconds: 1));
+      final idx = _selectedFiles.indexWhere((f) => f.fileId == fileId);
+      if (idx == -1) return;
+      final cur = _selectedFiles[idx];
+      if (cur.status == FileUploadStatus.ready ||
+          cur.status == FileUploadStatus.failed ||
+          cur.status == FileUploadStatus.quarantined) {
+        return;
+      }
+      try {
+        final meta = await _apiService.getFileMetadata(fileId);
+        final updatedIdx = _selectedFiles.indexWhere((f) => f.fileId == fileId);
+        if (updatedIdx == -1) return;
+        final done = meta.status == FileUploadStatus.ready ||
+            meta.status == FileUploadStatus.failed ||
+            meta.status == FileUploadStatus.quarantined;
+        _selectedFiles[updatedIdx] = _selectedFiles[updatedIdx].copyWith(
+          status: meta.status,
+          progress: done
+              ? (meta.status == FileUploadStatus.failed ? 0.0 : 1.0)
+              : (meta.status == FileUploadStatus.parsing
+                  ? 0.9
+                  : (meta.status == FileUploadStatus.scanning ? 0.75 : 0.5)),
+          errorMessage: meta.errorMessage,
+        );
+        notifyListeners();
+        if (done) return;
+      } catch (_) {}
+    }
+    final idx = _selectedFiles.indexWhere((f) => f.fileId == fileId);
+    if (idx != -1 &&
+        _selectedFiles[idx].status != FileUploadStatus.ready &&
+        _selectedFiles[idx].status != FileUploadStatus.quarantined) {
+      _selectedFiles[idx] = _selectedFiles[idx].copyWith(
+        status: FileUploadStatus.failed,
+        progress: 0.0,
+        errorMessage: 'Security scan timed out. Please retry.',
+      );
+      notifyListeners();
+    }
+  }
+
+  Future<bool> editUserMessage(
+    String messageId,
+    String newContent, {
+    bool regenerate = true,
+  }) async {
+    final trimmed = newContent.trim();
+    if (trimmed.isEmpty) return false;
+    final idx = _messages.indexWhere((m) => m.messageId == messageId);
+    if (idx == -1 || _messages[idx].role != 'user') return false;
+    final old = _messages[idx];
+    if (trimmed == old.content.trim()) return false;
+
+    if (_isStreaming) {
+      await stopGenerating();
+    } else {
+      _activeRequestId++;
+    }
+
+    final backup = List<Message>.from(_messages);
+    _messages[idx] = old.copyWith(
+      content: trimmed,
+      edited: true,
+      editedAt: DateTime.now(),
+    );
+    if (idx + 1 < _messages.length) {
+      _messages.removeRange(idx + 1, _messages.length);
+    }
+    notifyListeners();
+
+    if (_currentChatId != null && !messageId.startsWith('temp_')) {
+      try {
+        await _apiService.editMessage(_currentChatId!, messageId, trimmed);
+      } catch (_) {
+        _messages = backup;
+        notifyListeners();
+        return false;
+      }
+    }
+
+    if (regenerate) {
+      try {
+        await _streamMessage(
+          trimmed,
+          '',
+          '',
+          skipSaveUserMessage: true,
+        );
+      } catch (_) {
+        // Keep the edited message and expose Retry via error bubble.
+        _isStreaming = false;
+        _streamingMessageId = null;
+        _messages.add(
+          Message(
+            messageId: 'err_${DateTime.now().millisecondsSinceEpoch}',
+            role: 'ai',
+            content: noAiFallbackMessage,
+            timestamp: DateTime.now(),
+            type: _selectedMode,
+            language: _selectedLanguage,
+            isError: true,
+            retryPrompt: trimmed,
+          ),
+        );
+        notifyListeners();
+      }
+    }
+    return true;
+  }
+
+  Future<bool> unsendMessage(String messageId) async {
+    final idx = _messages.indexWhere((m) => m.messageId == messageId);
+    if (idx == -1 || _messages[idx].role != 'user') return false;
+
+    if (_isStreaming) {
+      await stopGenerating();
+    } else {
+      _activeRequestId++;
+    }
+
+    final backup = List<Message>.from(_messages);
+    _messages.removeRange(idx, _messages.length);
+    notifyListeners();
+
+    if (_currentChatId != null && !messageId.startsWith('temp_')) {
+      try {
+        await _apiService.deleteMessage(_currentChatId!, messageId);
+      } catch (_) {
+        _messages = backup;
+        notifyListeners();
+        return false;
+      }
+    }
+    return true;
   }
 
   void pauseUpload(String fileId) {
@@ -1620,6 +1811,8 @@ class ChatProvider extends ChangeNotifier {
 
   @override
   void dispose() {
+    _flushActiveStream?.call();
+    _flushActiveStream = null;
     streamingText.dispose();
     _localExpiryTimer?.cancel();
     _rateLimitTimer?.cancel();
@@ -1645,8 +1838,9 @@ class ChatProvider extends ChangeNotifier {
 
     final String msgId = lastMessage.messageId;
 
-    if (_codeCache.containsKey(msgId)) {
-      final cachedBlocks = _codeCache[msgId]!;
+    final cacheKey = '${msgId}_${content.length}';
+    if (_codeCache.containsKey(cacheKey)) {
+      final cachedBlocks = _codeCache[cacheKey]!;
       if (cachedBlocks.isNotEmpty) {
         _latestLanguage = cachedBlocks.last['language'] ?? 'python';
         _latestCode = cachedBlocks.last['code'] ?? '';
@@ -1659,10 +1853,9 @@ class ChatProvider extends ChangeNotifier {
       _codeCache.remove(_codeCache.keys.first);
     }
 
-    final List<Map<String, String>> blocks = content.length < 2000
-        ? _parseCodeBlocks(content)
-        : await compute(_parseCodeBlocks, content);
-    _codeCache[msgId] = blocks;
+    // Plain inline regex (compute() does not spawn isolates on Flutter Web)
+    final List<Map<String, String>> blocks = _parseCodeBlocks(content);
+    _codeCache[cacheKey] = blocks;
 
     if (blocks.isNotEmpty) {
       _latestLanguage = blocks.last['language'] ?? 'python';

@@ -29,6 +29,27 @@ active_streams: Dict[str, asyncio.Event] = {}
 # Stores the ongoing generation so a dropped connection can resume
 stream_buffers: Dict[str, List[str]] = {}
 
+STREAM_CANCEL_CHANNEL = "stream:cancel"
+
+
+async def cancel_stream(chat_id: str) -> bool:
+    """Cancel an active stream locally and broadcast cancellation via Redis Pub/Sub for multi-worker setups."""
+    local_hit = False
+    ev = active_streams.get(chat_id)
+    if ev is not None:
+        ev.set()
+        local_hit = True
+    try:
+        from app.services.redis_service import redis_service
+        if redis_service._redis is not None:
+            await redis_service.publish(
+                STREAM_CANCEL_CHANNEL,
+                {"type": "stream_cancel", "chat_id": chat_id},
+            )
+    except Exception as exc:
+        logger.warning("Redis stream cancel publish failed for %s: %s", chat_id, exc)
+    return local_hit
+
 async def _build_gemini_contents(
     history: List[Dict],
     prompt_text: str,
@@ -461,9 +482,21 @@ async def stream_with_failover(
                 est_in = max(1, len(prompt_text) // 4)
                 est_out = max(1, len(complete_text) // 4)
                 token_summary = f"{est_in + est_out} (estimated; in: ~{est_in}, out: ~{est_out})"
+                usage_payload = {
+                    "input_tokens": est_in,
+                    "output_tokens": est_out,
+                    "total_tokens": est_in + est_out,
+                    "estimated": True,
+                }
             else:
                 token_summary = f"{total_tokens} (in: {in_tokens}, out: {out_tokens})"
                 root_span.set_attribute("llm.total_tokens", total_tokens)
+                usage_payload = {
+                    "input_tokens": in_tokens or 0,
+                    "output_tokens": out_tokens or 0,
+                    "total_tokens": total_tokens,
+                    "estimated": False,
+                }
 
             logger.info(
                 f"🤖 [AI RESPONSE] Provider: {used_provider} | "
@@ -471,6 +504,9 @@ async def stream_with_failover(
             )
             root_span.set_attribute("llm.model_name", final_model_name)
             root_span.set_attribute("llm.output_chars", len(complete_text))
+            if cancel_event.is_set():
+                return
+
             message_id = await chat_service.save_message(
                 chat_id=chat_id,
                 role="ai",
@@ -480,6 +516,7 @@ async def stream_with_failover(
                 language=language,
                 model_name=final_model_name,
                 file_id=file_id,
+                usage=usage_payload,
             )
 
             yield ServerSentEvent(
@@ -498,8 +535,8 @@ async def stream_with_failover(
             logger.error(f"LLM Gateway Error: {e}")
             error_msg = "AI can't generate answer, please try later"
 
-            # Save partial response if possible so it's not lost
-            if full_response:
+            # Save partial response only if not explicitly cancelled (e.g. edit/unsend)
+            if full_response and not cancel_event.is_set():
                 try:
                     complete_text = "".join(full_response) + f"\n\n[STREAM INTERRUPTED: {e}]"
                     await chat_service.save_message(
@@ -529,6 +566,47 @@ async def stream_with_failover(
             active_streams.pop(chat_id, None)
             if chat_id in stream_buffers and not cancel_event.is_set():
                 asyncio.create_task(_delayed_buffer_cleanup(chat_id))
+
+async def generate_with_failover(
+    prompt_text: str,
+    *,
+    preferred_provider: str = "gemini",
+    model_name: Optional[str] = None,
+) -> str:
+    """Non-streaming generation with automatic provider failover (Gemini -> Groq -> OpenRouter)."""
+    providers = [preferred_provider]
+    for fallback in ("gemini", "groq", "openrouter"):
+        if fallback not in providers:
+            providers.append(fallback)
+
+    last_err: Optional[Exception] = None
+    for prov in providers:
+        try:
+            if prov == "gemini":
+                res = await gemini_service.generate(
+                    [{"role": "user", "parts": [{"text": prompt_text}]}],
+                    model=model_name if prov == preferred_provider else None,
+                )
+            elif prov == "groq":
+                res = await groq_service.generate(
+                    [{"role": "user", "content": prompt_text}],
+                    model=model_name if prov == preferred_provider else None,
+                )
+            elif prov == "openrouter":
+                res = await openrouter_service.generate(
+                    [{"role": "user", "content": prompt_text}],
+                    model=model_name if prov == preferred_provider else None,
+                )
+            else:
+                continue
+            if res and res.strip() and not res.lstrip().startswith(("[Error:", "Error:")):
+                return res
+            last_err = RuntimeError(res or f"Empty response from {prov}")
+        except Exception as exc:
+            last_err = exc
+            logger.warning(f"generate_with_failover: {prov} failed: {exc}")
+    raise RuntimeError(f"All providers failed: {last_err}")
+
 
 async def _delayed_buffer_cleanup(chat_id: str, delay: int = 300):
     await asyncio.sleep(delay)

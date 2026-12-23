@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0e0e0e;
+    }
+    #root {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      height: 100%;
+    }
+    #editor {
+      flex: 1 1 auto;
+      min-height: 0;
+      width: 100%;
+    }
+    #vim-status {
+      display: none;
+      flex: 0 0 auto;
+      padding: 2px 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11px;
+      line-height: 18px;
+      border-top: 1px solid rgba(128, 128, 128, 0.25);
+      background: #16181d;
+      color: #c8cdd6;
+      user-select: none;
+    }
+    #vim-status.light {
+      background: #f3f4f6;
+      color: #1f2937;
+    }
+  </style>
+  <script src="./vs/loader.js"></script>
+</head>
+<body>
+  <div id="root">
+    <div id="editor"></div>
+    <div id="vim-status"></div>
+  </div>
+  <script>
+    (function () {
+      const state = {
+        editor: null,
+        monaco: null,
+        vimMode: null,
+        vimEnabled: false,
+        lintingEnabled: true,
+        aiSuggestionsEnabled: true,
+        latestRequestId: 0,
+        activeSuggestion: null,
+        pendingResolve: null,
+        pendingReqId: 0,
+        suppressChange: false,
+        completionTimer: null,
+        editorId: new URLSearchParams(window.location.search).get('id') || 'default',
+        language: 'plaintext',
+        markersOwner: 'jinnling-backend',
+      };
+
+      function postToHost(payload) {
+        const msg = JSON.stringify({ editorId: state.editorId, ...payload });
+        // Android WebView JavaScriptChannel
+        if (window.JinnlingEditor && typeof window.JinnlingEditor.postMessage === 'function') {
+          window.JinnlingEditor.postMessage(msg);
+        }
+        // Web iframe parent
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage(msg, '*');
+        }
+      }
+
+      function mapLanguage(lang) {
+        const l = (lang || 'plaintext').toLowerCase().trim();
+        const m = {
+          js: 'javascript',
+          jsx: 'javascript',
+          ts: 'typescript',
+          tsx: 'typescript',
+          py: 'python',
+          'c++': 'cpp',
+          'c#': 'csharp',
+          sh: 'shell',
+          bash: 'shell',
+          rb: 'ruby',
+          md: 'markdown',
+          yml: 'yaml',
+          txt: 'plaintext',
+          text: 'plaintext',
+          code: 'plaintext',
+        };
+        return m[l] || l || 'plaintext';
+      }
+
+      function setVim(enabled) {
+        state.vimEnabled = !!enabled;
+        const bar = document.getElementById('vim-status');
+        if (!state.editor) return;
+        if (!enabled) {
+          if (state.vimMode) {
+            try { state.vimMode.dispose(); } catch (_) {}
+            state.vimMode = null;
+          }
+          bar.style.display = 'none';
+          bar.textContent = '';
+          return;
+        }
+        if (state.vimMode) return;
+        bar.style.display = 'block';
+        if (window.MonacoVim && typeof window.MonacoVim.initVimMode === 'function') {
+          state.vimMode = window.MonacoVim.initVimMode(state.editor, bar);
+        } else {
+          const s = document.createElement('script');
+          s.src = './monaco-vim.umd.js';
+          s.onload = function () {
+            if (state.vimEnabled && !state.vimMode && window.MonacoVim) {
+              state.vimMode = window.MonacoVim.initVimMode(state.editor, bar);
+            }
+          };
+          s.onerror = function () {
+            bar.textContent = 'vim unavailable';
+          };
+          document.head.appendChild(s);
+        }
+      }
+
+      function applyNativeDiagnostics(enabled) {
+        if (!state.monaco) return;
+        const lang = state.monaco.languages;
+        try {
+          if (lang.typescript && lang.typescript.javascriptDefaults) {
+            lang.typescript.javascriptDefaults.setDiagnosticsOptions({
+              noSemanticValidation: !enabled,
+              noSyntaxValidation: !enabled,
+            });
+          }
+          if (lang.typescript && lang.typescript.typescriptDefaults) {
+            lang.typescript.typescriptDefaults.setDiagnosticsOptions({
+              noSemanticValidation: !enabled,
+              noSyntaxValidation: !enabled,
+            });
+          }
+          if (lang.json && lang.json.jsonDefaults) {
+            lang.json.jsonDefaults.setDiagnosticsOptions({ validate: enabled });
+          }
+          if (lang.css && lang.css.cssDefaults) {
+            lang.css.cssDefaults.setDiagnosticsOptions({ validate: enabled });
+          }
+          if (lang.html && lang.html.htmlDefaults) {
+            lang.html.htmlDefaults.setOptions({ validate: enabled });
+          }
+        } catch (_) {}
+      }
+
+      function setMarkers(markers) {
+        if (!state.editor || !state.monaco) return;
+        const model = state.editor.getModel();
+        if (!model) return;
+        const mapped = (markers || []).map(function (mk) {
+          const sev = mk.severity === 'error'
+            ? state.monaco.MarkerSeverity.Error
+            : mk.severity === 'info'
+              ? state.monaco.MarkerSeverity.Info
+              : state.monaco.MarkerSeverity.Warning;
+          return {
+            startLineNumber: Math.max(1, mk.start_line || 1),
+            startColumn: Math.max(1, mk.start_col || 1),
+            endLineNumber: Math.max(1, mk.end_line || mk.start_line || 1),
+            endColumn: Math.max(2, mk.end_col || (mk.start_col || 1) + 1),
+            message: mk.message || '',
+            severity: sev,
+            source: mk.source || 'linter',
+          };
+        });
+        state.monaco.editor.setModelMarkers(model, state.markersOwner, mapped);
+      }
+
+      function setSuggestionAvailable(hasSuggestion) {
+        postToHost({ type: 'suggestionState', active: !!hasSuggestion });
+      }
+
+      function handleCommand(cmd) {
+        if (!cmd || !cmd.type) return;
+        if (cmd.type === 'configure' && state.editor && state.monaco) {
+          const model = state.editor.getModel();
+          const nextLang = mapLanguage(cmd.language);
+          if (cmd.language && nextLang !== state.language && model) {
+            state.language = nextLang;
+            state.monaco.editor.setModelLanguage(model, nextLang);
+          }
+          if (typeof cmd.value === 'string' && model && model.getValue() !== cmd.value) {
+            state.suppressChange = true;
+            const isReadOnly = !!cmd.readOnly || !!state.editor.getOption(state.monaco.editor.EditorOption.readOnly);
+            if (isReadOnly) {
+              // executeEdits is silently ignored on read-only Monaco editors
+              model.setValue(cmd.value);
+            } else {
+              const fullRange = model.getFullModelRange();
+              // executeEdits preserves undo history instead of wiping the model
+              state.editor.executeEdits('dart-sync', [{ range: fullRange, text: cmd.value }]);
+            }
+            state.suppressChange = false;
+          }
+          if (cmd.isDark !== undefined) {
+            state.monaco.editor.setTheme(cmd.isDark ? 'vs-dark' : 'vs');
+            document.body.style.background = cmd.isDark ? '#0e0e0e' : '#ffffff';
+            document.getElementById('vim-status').className = cmd.isDark ? '' : 'light';
+          }
+          state.editor.updateOptions({
+            readOnly: !!cmd.readOnly,
+            fontFamily: cmd.fontFamily ? `'${cmd.fontFamily}', monospace` : undefined,
+            fontSize: cmd.fontSize || 14,
+            wordWrap: cmd.wordWrap ? 'on' : 'off',
+            minimap: { enabled: !!cmd.minimap },
+            tabSize: cmd.tabSize || 2,
+          });
+          if (model && cmd.tabSize) {
+            model.updateOptions({ tabSize: cmd.tabSize, insertSpaces: true });
+          }
+          if (cmd.vimMode !== undefined) {
+            setVim(!!cmd.vimMode && !cmd.readOnly);
+          }
+          if (cmd.linting !== undefined) {
+            state.lintingEnabled = !!cmd.linting;
+            applyNativeDiagnostics(state.lintingEnabled);
+            if (!state.lintingEnabled) setMarkers([]);
+          }
+          if (cmd.aiSuggestions !== undefined) {
+            state.aiSuggestionsEnabled = !!cmd.aiSuggestions;
+            if (!state.aiSuggestionsEnabled) {
+              state.activeSuggestion = null;
+              setSuggestionAvailable(false);
+            }
+          }
+          if (typeof cmd.value === 'string') {
+            requestAnimationFrame(function () {
+              postToHost({ type: 'configured' });
+            });
+          }
+        } else if (cmd.type === 'setMarkers') {
+          setMarkers(cmd.markers || []);
+        } else if (cmd.type === 'clearMarkers') {
+          setMarkers([]);
+        } else if (cmd.type === 'formatDocument' && state.editor) {
+          const action = state.editor.getAction('editor.action.formatDocument');
+          if (action && action.isSupported()) {
+            Promise.resolve(action.run()).then(function () {
+              postToHost({ type: 'formatDone', ok: true, value: state.editor.getValue() });
+            }).catch(function (e) {
+              postToHost({ type: 'formatDone', ok: false, error: String(e) });
+            });
+          } else {
+            postToHost({ type: 'formatDone', ok: false, unsupported: true });
+          }
+        } else if (cmd.type === 'completionResult') {
+          if (cmd.requestId !== state.latestRequestId) return; // Discard stale response
+          const text = (cmd.completion || '').toString();
+          state.activeSuggestion = text.length > 0 ? text : null;
+          setSuggestionAvailable(!!state.activeSuggestion);
+          if (state.pendingResolve && state.pendingReqId === cmd.requestId) {
+            const resolve = state.pendingResolve;
+            state.pendingResolve = null;
+            if (text.length > 0 && state.editor && state.monaco) {
+              const pos = state.editor.getPosition();
+              resolve({
+                items: [{
+                  insertText: text,
+                  range: new state.monaco.Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column),
+                }],
+              });
+            } else {
+              resolve({ items: [] });
+            }
+          }
+        } else if (cmd.type === 'acceptSuggestion' && state.editor && state.activeSuggestion) {
+          const pos = state.editor.getPosition();
+          state.editor.executeEdits('ai-suggestion', [{
+            range: new state.monaco.Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column),
+            text: state.activeSuggestion,
+          }]);
+          state.activeSuggestion = null;
+          setSuggestionAvailable(false);
+          state.editor.focus();
+        } else if (cmd.type === 'setCursor' && state.editor) {
+          state.editor.setPosition({
+            lineNumber: Math.max(1, cmd.line || 1),
+            column: Math.max(1, cmd.column || 1),
+          });
+          state.editor.revealPositionInCenter(state.editor.getPosition());
+        } else if (cmd.type === 'dispose') {
+          if (state.vimMode) {
+            try { state.vimMode.dispose(); } catch (_) {}
+            state.vimMode = null;
+          }
+          if (state.editor) {
+            try { state.editor.dispose(); } catch (_) {}
+            state.editor = null;
+          }
+        }
+      }
+
+      window.__jinnlingEditorCommand = function (raw) {
+        try {
+          const cmd = typeof raw === 'string' ? JSON.parse(raw) : raw;
+          handleCommand(cmd);
+        } catch (e) {
+          postToHost({ type: 'error', message: String(e) });
+        }
+      };
+
+      window.addEventListener('message', function (ev) {
+        try {
+          const cmd = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
+          if (cmd && (!cmd.editorId || cmd.editorId === state.editorId)) {
+            handleCommand(cmd);
+          }
+        } catch (_) {}
+      });
+
+      require.config({ paths: { vs: './vs' } });
+      require(['vs/editor/editor.main'], function (monaco) {
+        state.monaco = monaco;
+        state.editor = monaco.editor.create(document.getElementById('editor'), {
+          value: '',
+          language: 'plaintext',
+          theme: 'vs-dark',
+          automaticLayout: true,
+          fontSize: 14,
+          tabSize: 2,
+          wordWrap: 'on',
+          minimap: { enabled: false },
+          scrollBeyondLastLine: false,
+          inlineSuggest: { enabled: true },
+          quickSuggestions: true,
+          padding: { top: 10, bottom: 10 },
+        });
+
+        monaco.languages.registerInlineCompletionsProvider({ pattern: '**' }, {
+          provideInlineCompletions: function (model, position) {
+            if (!state.aiSuggestionsEnabled || state.editor.getOption(monaco.editor.EditorOption.readOnly)) {
+              return { items: [] };
+            }
+            const reqId = ++state.latestRequestId;
+            if (state.completionTimer) clearTimeout(state.completionTimer);
+            return new Promise(function (resolve) {
+              state.pendingResolve = resolve;
+              state.pendingReqId = reqId;
+              state.completionTimer = setTimeout(function () {
+                const full = model.getValue();
+                const offset = model.getOffsetAt(position);
+                postToHost({
+                  type: 'completionRequest',
+                  requestId: reqId,
+                  prefix: full.slice(Math.max(0, offset - 4000), offset),
+                  suffix: full.slice(offset, offset + 1000),
+                  language: state.language,
+                });
+              }, 500);
+            });
+          },
+          disposeInlineCompletions: function () {},
+        });
+
+        state.editor.onDidChangeModelContent(function () {
+          if (state.suppressChange) return;
+          state.activeSuggestion = null;
+          setSuggestionAvailable(false);
+          postToHost({
+            type: 'change',
+            value: state.editor.getValue(),
+            language: state.language,
+          });
+        });
+
+        state.editor.onDidChangeCursorPosition(function (e) {
+          postToHost({
+            type: 'cursor',
+            line: e.position.lineNumber,
+            column: e.position.column,
+          });
+        });
+
+        postToHost({ type: 'ready' });
+      });
+    })();
+  </script>
+</body>
+</html>

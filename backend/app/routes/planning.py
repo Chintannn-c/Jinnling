@@ -95,6 +95,34 @@ async def execute_plan(
 ):
     """Execute an approved plan autonomously in the background."""
     try:
+        from app.services.dag_executor import WorkflowPlan, PlanStep
+
+        raw_steps = plan_data.get("steps")
+        if not isinstance(raw_steps, list) or not raw_steps:
+            raise HTTPException(status_code=422, detail="Plan must contain a non-empty 'steps' list.")
+
+        validated_steps = []
+        for idx, s in enumerate(raw_steps):
+            if not isinstance(s, dict):
+                raise HTTPException(status_code=422, detail=f"Step {idx} must be an object.")
+            validated_steps.append(
+                PlanStep(
+                    id=str(s.get("id") or f"step_{idx + 1}"),
+                    title=str(s.get("title") or s.get("name") or f"Step {idx + 1}"),
+                    description=str(s.get("description") or ""),
+                    role=str(s.get("role") or "coder"),
+                    tool=s.get("tool"),
+                    depends_on=list(s.get("depends_on") or []),
+                )
+            )
+        try:
+            WorkflowPlan(
+                goal=str(plan_data.get("goal") or plan_data.get("title") or plan_id),
+                steps=validated_steps,
+            )
+        except Exception as val_err:
+            raise HTTPException(status_code=422, detail=f"Invalid plan DAG: {val_err}")
+
         # Save initial approval status in DB
         db = await get_db()
         existing = await db.plans.find_one({"id": plan_id}, {"user_id": 1})
@@ -115,6 +143,8 @@ async def execute_plan(
             plan_data=plan_data
         )
         return {"status": "success", "message": f"Execution started for plan {plan_id}"}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error executing plan {plan_id}: {e}")
         raise HTTPException(status_code=500, detail="Failed to start execution.")

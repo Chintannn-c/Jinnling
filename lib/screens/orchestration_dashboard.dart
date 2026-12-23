@@ -13,14 +13,23 @@ class OrchestrationDashboard extends StatefulWidget {
 }
 
 class _OrchestrationDashboardState extends State<OrchestrationDashboard> {
+  OrchestrationProvider? _orch;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
-        context.read<OrchestrationProvider>().startPolling();
+        _orch = context.read<OrchestrationProvider>();
+        _orch?.startPolling();
       }
     });
+  }
+
+  @override
+  void dispose() {
+    _orch?.stopPolling();
+    super.dispose();
   }
 
   @override

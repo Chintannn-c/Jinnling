@@ -236,9 +236,9 @@ class _AttachmentChipState extends State<_AttachmentChip>
     if (_isImage && widget.file.platformFile != null) {
       final pf = widget.file.platformFile!;
       if (kIsWeb && pf.bytes != null) {
-        visual = Image.memory(pf.bytes!, fit: BoxFit.cover);
+        visual = Image.memory(pf.bytes!, fit: BoxFit.cover, cacheWidth: 96, cacheHeight: 96);
       } else if (!kIsWeb && pf.path != null) {
-        visual = Image.file(io.File(pf.path!), fit: BoxFit.cover);
+        visual = Image.file(io.File(pf.path!), fit: BoxFit.cover, cacheWidth: 96, cacheHeight: 96);
       } else {
         visual = Icon(Icons.image_outlined, size: 17, color: palette.muted);
       }

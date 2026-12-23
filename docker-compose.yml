@@ -10,6 +10,7 @@ services:
     environment:
       PORT: "8000"
       MONGO_URI: mongodb://mongodb:27017
+      CHROMADB_URL: http://chromadb:8000
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -17,6 +18,19 @@ services:
     depends_on:
       mongodb:
         condition: service_healthy
+      chromadb:
+        condition: service_started
+    restart: unless-stopped
+
+  chromadb:
+    image: chromadb/chroma:latest
+    container_name: genie_chromadb
+    ports:
+      - "8001:8000"
+    volumes:
+      - chroma_data:/chroma/chroma
+    environment:
+      ANONYMIZED_TELEMETRY: "FALSE"
     restart: unless-stopped
 
   mongodb:
@@ -36,3 +50,4 @@ services:
 volumes:
   genie_data:
   mongo_data:
+  chroma_data:

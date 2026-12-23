@@ -16,6 +16,7 @@ import 'services/notification_service.dart';
 import 'providers/notification_provider.dart';
 import 'providers/planning_provider.dart';
 import 'theme/app_palette.dart';
+import 'widgets/floating_mascot.dart';
 import 'firebase_options.dart';
 
 void main() async {
@@ -70,9 +71,7 @@ void main() async {
           create: (_) => OrchestrationProvider(),
           update: (_, auth, orch) {
             orch!.setToken(auth.user?.token);
-            if (auth.status == AuthStatus.authenticated) {
-              orch.startPolling();
-            } else {
+            if (auth.status != AuthStatus.authenticated) {
               orch.stopPolling();
             }
             return orch;
@@ -144,6 +143,8 @@ class _MyAppState extends State<MyApp> {
       themeMode: themeProvider.themeMode,
       themeAnimationDuration: const Duration(milliseconds: 250),
       themeAnimationCurve: Curves.easeOut,
+      builder: (context, child) =>
+          GlobalPointerTracker(child: child ?? const SizedBox.shrink()),
       theme: ThemeData(
         useMaterial3: true,
         brightness: Brightness.light,

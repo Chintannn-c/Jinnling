@@ -36,6 +36,12 @@ class _NotificationsPageState extends State<NotificationsPage>
     _teamsController = TextEditingController(text: np.teamsWebhookUrl);
     _customWebhookController =
         TextEditingController(text: np.customWebhookUrl);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final provider = context.read<NotificationProvider>();
+      provider.fetchSettings();
+      provider.fetchNotifications();
+    });
   }
 
   @override
@@ -589,7 +595,7 @@ class _NotificationsPageState extends State<NotificationsPage>
     String subtitle,
     TextEditingController controller,
     String hint,
-    VoidCallback onSave,
+    Future<bool> Function() onSave,
   ) {
     return AppCard(
       margin: const EdgeInsets.only(bottom: 12),
@@ -645,14 +651,19 @@ class _NotificationsPageState extends State<NotificationsPage>
               const SizedBox(width: 8),
               IconButton(
                 tooltip: 'Save webhook',
-                onPressed: () {
+                onPressed: () async {
                   HapticFeedback.lightImpact();
-                  onSave();
+                  final ok = await onSave();
+                  if (!mounted) return;
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       content: Text(
-                        'Webhook saved.',
-                        style: GoogleFonts.inter(color: palette.text),
+                        ok
+                            ? 'Webhook saved.'
+                            : 'Webhook rejected or failed to save. Use a valid public https:// URL.',
+                        style: GoogleFonts.inter(
+                          color: ok ? palette.text : palette.danger,
+                        ),
                       ),
                       backgroundColor: palette.surface,
                       behavior: SnackBarBehavior.floating,

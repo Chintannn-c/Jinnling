@@ -1,8 +1,5 @@
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
-import 'package:flutter_highlight/flutter_highlight.dart';
-import 'package:flutter_highlight/themes/atom-one-dark.dart';
-import 'package:flutter_highlight/themes/atom-one-light.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
@@ -12,6 +9,7 @@ import '../providers/auth_provider.dart';
 import '../providers/chat_provider.dart';
 import '../services/api_service.dart';
 import '../theme/app_palette.dart';
+import 'code_editor.dart';
 import 'design/app_primitives.dart';
 
 /// Inline file preview renderer within chat turns using `AppPalette`.
@@ -425,6 +423,7 @@ class _FilePreviewRendererState extends State<FilePreviewRenderer> {
                 constraints: const BoxConstraints(maxHeight: 280),
                 child: Image.memory(
                   snapshot.data as Uint8List,
+                  cacheHeight: 840,
                   fit: BoxFit.contain,
                   errorBuilder: (_, _, _) => SizedBox(
                     height: 96,
@@ -590,29 +589,19 @@ class _FilePreviewRendererState extends State<FilePreviewRenderer> {
         ? '${content.substring(0, 5000)}\n...[Truncated]...'
         : content;
 
-    final theme = Map<String, TextStyle>.from(
-      palette.isDark ? atomOneDarkTheme : atomOneLightTheme,
-    );
-    if (theme['root'] != null) {
-      theme['root'] = theme['root']!.copyWith(backgroundColor: Colors.transparent);
-    }
+    final lineCount = cleanCode.split('\n').length;
+    final editorHeight = (lineCount * 20.0 + 28.0).clamp(100.0, 240.0);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _buildCardHeader(palette, file, Icons.code_rounded),
-        Container(
-          constraints: const BoxConstraints(maxHeight: 240),
-          color: palette.background,
-          child: SingleChildScrollView(
-            child: HighlightView(
-              cleanCode,
-              language: file.language,
-              theme: theme,
-              padding: const EdgeInsets.all(14),
-              textStyle: GoogleFonts.jetBrainsMono(fontSize: 12, height: 1.45),
-            ),
-          ),
+        CodeEditor(
+          code: cleanCode,
+          language: file.language,
+          readOnly: true,
+          isDark: palette.isDark,
+          height: editorHeight,
         ),
         _buildCardFooter(palette, 'Attached to context'),
       ],

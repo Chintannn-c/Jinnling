@@ -91,12 +91,17 @@ class SecurityPipeline:
         try:
             with open(file_path, "rb") as f:
                 content_bytes = f.read()
-                
+
             content_text = content_bytes.decode('utf-8', errors='ignore')
 
-            # 1. EICAR Test Signature Check
+            # 1. EICAR Test Signature Check (applies to every file type)
             if "EICAR-STANDARD-ANTIVIRUS-TEST-FILE" in content_text:
                 return False, 100, "CRITICAL: EICAR malware signature detected!"
+
+            # Skip raw shell/credential regexes on binary documents & images (false positives on compressed bytes)
+            ext = os.path.splitext(file_path)[1].lower()
+            if ext in {'.pdf', '.docx', '.png', '.jpg', '.jpeg', '.webp', '.zip'}:
+                return True, 0, ""
 
             # 2. Reverse Shell & Dangerous system payloads
             shell_patterns = [
@@ -182,12 +187,17 @@ class SecurityPipeline:
                 f.seek(0)
                 full_bytes = f.read()
 
-            # PDF Javascript injections
+            # PDF active content (match actual PDF dictionary action keys, not raw bytes inside streams)
             if header.startswith(b'%PDF-'):
-                js_markers = [b'/JS', b'/JavaScript', b'/AA', b'/Launch', b'/RichMedia']
-                for marker in js_markers:
-                    if marker in full_bytes:
-                        return False, f"PDF GUARD: Embedded active JavaScript/action element '{marker.decode()}' detected."
+                dangerous_patterns = [
+                    (rb'/(?:JS|JavaScript)\b', "/JavaScript"),
+                    (rb'/Launch\b', "/Launch"),
+                    (rb'/RichMedia\b', "/RichMedia"),
+                    (rb'/AA\s*(?:<<|\d+\s+\d+\s+R)', "/AA"),
+                ]
+                for pat, label in dangerous_patterns:
+                    if re.search(pat, full_bytes):
+                        return False, f"PDF GUARD: Embedded active JavaScript/action element '{label}' detected."
 
             return True, ""
         except Exception as e:
@@ -230,9 +240,11 @@ async def run_file_security_pipeline(file_id: str, file_path: str, filename: str
         await asyncio.sleep(0.5)  # Allow UI to show transition smoothly
         
         ext = os.path.splitext(filename)[1]
-        sha256 = SecurityPipeline.generate_sha256(file_path)
+        sha256 = await asyncio.to_thread(SecurityPipeline.generate_sha256, file_path)
         
-        is_valid_type, mime, type_error = SecurityPipeline.validate_type_and_signature(file_path, ext)
+        is_valid_type, mime, type_error = await asyncio.to_thread(
+            SecurityPipeline.validate_type_and_signature, file_path, ext
+        )
         if not is_valid_type:
             await chat_service.update_file_security_status(
                 file_id=file_id,
@@ -252,7 +264,9 @@ async def run_file_security_pipeline(file_id: str, file_path: str, filename: str
         await chat_service.update_file_security_status(file_id, "scanning", mime_type=mime, sha256=sha256)
         await asyncio.sleep(0.6)  # Allow UI transition
         
-        is_safe, risk_score, scan_reason = SecurityPipeline.scan_malware(file_path)
+        is_safe, risk_score, scan_reason = await asyncio.to_thread(
+            SecurityPipeline.scan_malware, file_path
+        )
         if not is_safe:
             await chat_service.update_file_security_status(
                 file_id=file_id,
@@ -267,7 +281,9 @@ async def run_file_security_pipeline(file_id: str, file_path: str, filename: str
 
         # Step 3: Archive / ZIP Safeguards
         if ext.lower() == '.zip':
-            is_zip_safe, zip_reason = SecurityPipeline.scan_zip_bomb(file_path)
+            is_zip_safe, zip_reason = await asyncio.to_thread(
+                SecurityPipeline.scan_zip_bomb, file_path
+            )
             if not is_zip_safe:
                 await chat_service.update_file_security_status(
                     file_id=file_id,
@@ -281,7 +297,9 @@ async def run_file_security_pipeline(file_id: str, file_path: str, filename: str
                 return False
 
         # Step 4: Active Document Content analysis
-        is_doc_safe, doc_reason = SecurityPipeline.scan_document_active_content(file_path)
+        is_doc_safe, doc_reason = await asyncio.to_thread(
+            SecurityPipeline.scan_document_active_content, file_path
+        )
         if not is_doc_safe:
             await chat_service.update_file_security_status(
                 file_id=file_id,

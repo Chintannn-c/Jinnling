@@ -29,9 +29,11 @@ class MemoryService:
         await vector_service.index_message(chat_id, message)
 
     async def get_chat_history(self, chat_id: str, limit: int = 50) -> List[Dict[str, Any]]:
-        """Retrieve recent messages for a chat."""
+        """Retrieve recent non-deleted messages for a chat."""
         await self._ensure_db()
-        cursor = self.db.messages.find({"chat_id": chat_id}).sort("timestamp", -1).limit(limit)
+        cursor = self.db.messages.find(
+            {"chat_id": chat_id, "deleted": {"$ne": True}}
+        ).sort("timestamp", -1).limit(limit)
         return await cursor.to_list(length=limit)
 
     async def save_workflow_state(self, workflow_id: str, state: Dict[str, Any]):

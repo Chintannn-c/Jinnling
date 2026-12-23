@@ -4,7 +4,14 @@ import json
 from uuid import uuid4
 from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Query
 from sse_starlette.sse import EventSourceResponse, ServerSentEvent
-from app.models.files import UploadResponse, FileAnalysisRequest, FileDebugRequest, PatchRequest
+from app.models.files import (
+    UploadResponse,
+    FileAnalysisRequest,
+    FileDebugRequest,
+    PatchRequest,
+    StreamFileAnalysisRequest,
+    StreamFileDebugRequest,
+)
 from app.models.responses import ChatResponse
 from app.services import chat_service, file_service, ai_service as gemini_service, groq_service, openrouter_service
 from app.prompts.templates import build_prompt
@@ -317,15 +324,12 @@ async def debug_file(
 
 
 @router.post("/stream-analyze-file")
-async def stream_analyze_file(payload: dict, current_user_id: str = Depends(get_current_user_id)):
-    """
-    SSE streaming endpoint for file analysis.
-    Expected body: {"file_id": "...", "analysis_type": "...", "chat_id": "..."}
-    """
+async def stream_analyze_file(payload: StreamFileAnalysisRequest, current_user_id: str = Depends(get_current_user_id)):
+    """SSE streaming endpoint for file analysis."""
     try:
-        file_id = payload.get("file_id")
-        chat_id = payload.get("chat_id")
-        difficulty = payload.get("difficulty", "beginner")
+        file_id = payload.file_id
+        chat_id = payload.chat_id
+        difficulty = payload.difficulty
 
         file_meta = await chat_service.get_file_metadata(file_id)
         if not file_meta:
@@ -349,13 +353,12 @@ async def stream_analyze_file(payload: dict, current_user_id: str = Depends(get_
             type="file_analysis",
             code=content
         )
-        contents = [{"role": "user", "parts": [{"text": prompt_text}]}]
 
         from app.services.llm_gateway import stream_with_failover
         return EventSourceResponse(
             stream_with_failover(
-                provider=payload.get("provider", "gemini"),
-                model_name=payload.get("model_name"),
+                provider=payload.provider,
+                model_name=payload.model_name,
                 prompt_text=prompt_text,
                 history=[], # Analysis doesn't usually need deep history
                 current_user_id=current_user_id,
@@ -374,16 +377,13 @@ async def stream_analyze_file(payload: dict, current_user_id: str = Depends(get_
 
 
 @router.post("/stream-debug-file")
-async def stream_debug_file(payload: dict, current_user_id: str = Depends(get_current_user_id)):
-    """
-    SSE streaming endpoint for file debugging.
-    Expected body: {"file_id": "...", "error": "...", "chat_id": "..."}
-    """
+async def stream_debug_file(payload: StreamFileDebugRequest, current_user_id: str = Depends(get_current_user_id)):
+    """SSE streaming endpoint for file debugging."""
     try:
-        file_id = payload.get("file_id")
-        error = payload.get("error", "Unknown error")
-        chat_id = payload.get("chat_id")
-        difficulty = payload.get("difficulty", "beginner")
+        file_id = payload.file_id
+        error = payload.error
+        chat_id = payload.chat_id
+        difficulty = payload.difficulty
 
         file_meta = await chat_service.get_file_metadata(file_id)
         if not file_meta:
@@ -408,13 +408,12 @@ async def stream_debug_file(payload: dict, current_user_id: str = Depends(get_cu
             code=content,
             error=error
         )
-        contents = [{"role": "user", "parts": [{"text": prompt_text}]}]
 
         from app.services.llm_gateway import stream_with_failover
         return EventSourceResponse(
             stream_with_failover(
-                provider=payload.get("provider", "gemini"),
-                model_name=payload.get("model_name"),
+                provider=payload.provider,
+                model_name=payload.model_name,
                 prompt_text=prompt_text,
                 history=[],
                 current_user_id=current_user_id,
@@ -446,8 +445,15 @@ async def generate_patch(request: PatchRequest, current_user_id: str = Depends(g
             
         _require_safe_file(file_meta)
         content = await file_service.read_file_content(file_meta["file_path"])
-        prompt = build_prompt("patch", file_meta["language"], code=content, error=request.issue)
-        patch = await gemini_service.generate([{"role": "user", "parts": [{"text": prompt}]}])
+        prompt = build_prompt(
+            prompt=f"Generate a unified diff patch for: {request.issue}",
+            language=file_meta["language"],
+            type="patch",
+            code=content,
+            error=request.issue,
+        )
+        from app.services.llm_gateway import generate_with_failover
+        patch = await generate_with_failover(prompt, preferred_provider="gemini")
         
         return {"patch": patch, "file_name": file_meta["file_name"]}
     except HTTPException:
@@ -503,4 +509,4 @@ async def get_file_metadata(file_id: str, current_user_id: str = Depends(get_cur
         raise
     except Exception as e:
         logger.error(f"Metadata error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to load file metadata due to a server error.")

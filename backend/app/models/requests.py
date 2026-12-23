@@ -12,6 +12,8 @@ class GenerateRequest(BaseModel):
     file_ids: list[str] | None = Field(None, description="Optional file IDs to include as context")
     plan_mode: bool = Field(False, description="Whether Plan mode is enabled")
     deep_mode: bool = Field(False, description="Whether Deep multi-agent orchestration is enabled")
+    tone: Literal["concise", "friendly", "formal", "detailed"] | None = None
+    response_language: str | None = Field(None, max_length=64)
 
 
 class DebugRequest(BaseModel):
@@ -58,8 +60,13 @@ class StreamRequest(BaseModel):
     creativity: float | None = Field(None, description="Creativity vs Accuracy override")
     plan_mode: bool = Field(False, description="Whether Plan mode is enabled")
     deep_mode: bool = Field(False, description="Whether Deep multi-agent orchestration is enabled")
+    web_search: bool = Field(False, description="Whether to augment the response with Tavily web search citations")
     force_cloud: bool = Field(False, description="Force routing to Cloud API")
     force_local: bool = Field(False, description="Force routing to Local Engine when available")
+    request_id: str | None = Field(None, description="Client-generated stream correlation ID")
+    skip_save_user_message: bool = Field(False, description="Skip persisting user message when regenerating after an edit")
+    tone: Literal["concise", "friendly", "formal", "detailed"] | None = None
+    response_language: str | None = Field(None, max_length=64)
     
 class PlanRequest(BaseModel):
     """Request schema for generating an autonomous plan."""
@@ -100,3 +107,25 @@ class CriticRequest(BaseModel):
     """Request schema for dual-pass AI review of generated code."""
     code: str = Field(..., min_length=1, max_length=50000)
     language: str = Field("python")
+
+
+class TransformRequest(BaseModel):
+    """Structured request for writing, extraction, translation, test, and doc tasks."""
+    task: Literal[
+        "draft",
+        "rewrite",
+        "summarize",
+        "proofread",
+        "change_tone",
+        "extract_json",
+        "classify",
+        "generate_tests",
+        "generate_docs",
+        "translate",
+    ]
+    text: str = Field(..., min_length=1, max_length=50000)
+    language: str = Field("auto", max_length=40)
+    tone: Literal["concise", "friendly", "formal", "detailed"] | None = None
+    response_language: str | None = Field(None, max_length=64)
+    schema_hint: str | None = Field(None, max_length=2000)
+    categories: list[str] | None = None

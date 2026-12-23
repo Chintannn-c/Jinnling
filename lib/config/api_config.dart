@@ -37,7 +37,13 @@ class ApiConfig {
   static const String execute = '/api/execute';
   static const String hotpatch = '/api/execute/hotpatch';
   static const String search = '/api/search';
+  static const String webSearch = '/api/web-search';
+  static const String voiceTranscribe = '/api/voice/transcribe';
+  static const String supportTickets = '/api/support/tickets';
   static const String critic = '/api/critic';
+  static const String editorLint = '/api/editor/lint';
+  static const String editorFormat = '/api/editor/format';
+  static const String aiComplete = '/api/ai/complete';
   
   // File Upload & Analysis
   static const String upload = '/api/upload';
@@ -52,6 +58,7 @@ class ApiConfig {
   static const String register = '/api/auth/register';
   static const String googleLogin = '/api/auth/google';
   static const String logout = '/api/auth/logout';
+  static const String deleteAccount = '/api/auth/account';
 
   // WebSocket Endpoints
   static String wsNotifications(String userId) => '/ws/$userId';

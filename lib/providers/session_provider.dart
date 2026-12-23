@@ -60,9 +60,7 @@ class SessionProvider extends ChangeNotifier {
   void setToken(String? token) {
     if (_token != token) {
       _token = token;
-      if (_token != null) {
-        fetchSessions();
-      } else {
+      if (_token == null) {
         _sessions = [];
         notifyListeners();
       }

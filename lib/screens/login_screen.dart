@@ -1,11 +1,13 @@
 import 'dart:convert';
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import '../providers/auth_provider.dart';
 import '../theme/app_palette.dart';
+import '../widgets/floating_mascot.dart';
 import '../widgets/jinnling_mascot.dart';
 
 enum _SubmitVisual { idle, loading, loginSuccess, signupSuccess }
@@ -49,6 +51,10 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin {
+  static const Duration _webSwapDuration = Duration(milliseconds: 700);
+  static const double _webSplitBreakpoint = 800.0;
+  static const double _webFormMaxWidth = 420.0;
+
   final _nameCtrl = TextEditingController();
   final _emailCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
@@ -66,6 +72,11 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
   late final AnimationController _entranceCtrl;
   late final AnimationController _shakeCtrl;
   late final AnimationController _successCtrl;
+  late final AnimationController _swapCtrl;
+  late final Animation<double> _loginFade;
+  late final Animation<double> _loginSlideX;
+  late final Animation<double> _panelSlide;
+  late final Animation<double> _iconScale;
   late final ValueNotifier<_MascotPose> _mascotPose;
 
   bool _isLogin = true;
@@ -104,6 +115,43 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
     _successCtrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 900),
+    );
+    _swapCtrl = AnimationController(
+      vsync: this,
+      duration: _webSwapDuration,
+    );
+    _loginFade = Tween<double>(begin: 1.0, end: 0.0).animate(
+      CurvedAnimation(
+        parent: _swapCtrl,
+        curve: const Interval(0.0, 0.30, curve: Curves.easeOut),
+      ),
+    );
+    _loginSlideX = Tween<double>(begin: 0.0, end: 24.0).animate(
+      CurvedAnimation(
+        parent: _swapCtrl,
+        curve: const Interval(0.0, 0.30, curve: Curves.easeIn),
+      ),
+    );
+    _panelSlide = CurvedAnimation(
+      parent: _swapCtrl,
+      curve: const Interval(0.15, 0.85, curve: Curves.easeInOutCubic),
+    );
+    _iconScale = TweenSequence<double>([
+      TweenSequenceItem(
+        tween: Tween<double>(begin: 1.0, end: 0.9)
+            .chain(CurveTween(curve: Curves.easeInOut)),
+        weight: 1,
+      ),
+      TweenSequenceItem(
+        tween: Tween<double>(begin: 0.9, end: 1.0)
+            .chain(CurveTween(curve: Curves.easeInOut)),
+        weight: 1,
+      ),
+    ]).animate(
+      CurvedAnimation(
+        parent: _swapCtrl,
+        curve: const Interval(0.30, 0.70),
+      ),
     );
     _mascotPose = ValueNotifier(
       const _MascotPose(
@@ -198,6 +246,7 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
     _entranceCtrl.dispose();
     _shakeCtrl.dispose();
     _successCtrl.dispose();
+    _swapCtrl.dispose();
     _nameCtrl.dispose();
     _emailCtrl.dispose();
     _passCtrl.dispose();
@@ -210,14 +259,23 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
   }
 
   void _toggleMode() {
-    if (_isBusy) return;
+    if (_isBusy || _swapCtrl.isAnimating) return;
+    final nextIsLogin = !_isLogin;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     setState(() {
-      _isLogin = !_isLogin;
+      _isLogin = nextIsLogin;
       _nameError = null;
       _emailError = null;
       _passError = null;
       _confirmError = null;
     });
+    if (reduceMotion || !kIsWeb) {
+      _swapCtrl.value = nextIsLogin ? 0.0 : 1.0;
+    } else if (nextIsLogin) {
+      _swapCtrl.reverse();
+    } else {
+      _swapCtrl.forward();
+    }
     _syncMascotPose();
     context.read<AuthProvider>().clearSessionExpiredMessage();
   }
@@ -359,16 +417,16 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
       parent: _entranceCtrl,
       curve: Interval(start, end, curve: Curves.easeOutCubic),
     );
-    return AnimatedBuilder(
-      animation: anim,
-      builder: (context, child) {
-        final dy = reduceMotion ? 0.0 : 14.0 * (1.0 - anim.value);
-        return Opacity(
-          opacity: anim.value,
-          child: Transform.translate(offset: Offset(0, dy), child: child),
-        );
-      },
-      child: child,
+    return FadeTransition(
+      opacity: anim,
+      child: AnimatedBuilder(
+        animation: anim,
+        builder: (context, child) {
+          final dy = reduceMotion ? 0.0 : 14.0 * (1.0 - anim.value);
+          return Transform.translate(offset: Offset(0, dy), child: child);
+        },
+        child: child,
+      ),
     );
   }
 
@@ -403,16 +461,15 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
         24,
         isKeyboardCompact ? 12 : isCompactWidth ? 18 : 28,
       ),
-      child: AnimatedBuilder(
-        animation: entranceAnim,
-        builder: (context, child) {
-          final dx = reduceMotion ? 0.0 : -12.0 * (1.0 - entranceAnim.value);
-          return Opacity(
-            opacity: entranceAnim.value,
-            child: Transform.translate(offset: Offset(dx, 0), child: child),
-          );
-        },
-        child: Row(
+      child: FadeTransition(
+        opacity: entranceAnim,
+        child: AnimatedBuilder(
+          animation: entranceAnim,
+          builder: (context, child) {
+            final dx = reduceMotion ? 0.0 : -12.0 * (1.0 - entranceAnim.value);
+            return Transform.translate(offset: Offset(dx, 0), child: child);
+          },
+          child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             Expanded(
@@ -477,31 +534,21 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
             AnimatedOpacity(
               opacity: _visual == _SubmitVisual.loginSuccess && !reduceMotion ? 0.0 : 1.0,
               duration: const Duration(milliseconds: 90),
-              child: Container(
+              child: SizedBox(
                 key: _mascotBadgeKey,
-                width: mascotSize + 12,
-                height: mascotSize + 12,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: isDark
-                      ? palette.surface
-                      : AppPalette.light.surface.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: isDark
-                        ? palette.border
-                        : AppPalette.light.surface.withValues(alpha: 0.28),
-                  ),
-                ),
+                width: mascotSize,
                 child: ValueListenableBuilder<_MascotPose>(
                   valueListenable: _mascotPose,
-                  builder: (context, pose, _) => JinnlingMascot(
-                    key: const Key('jinnling_mascot'),
+                  builder: (context, pose, _) => FloatingMascot(
                     size: mascotSize,
-                    mood: pose.mood,
-                    lookX: pose.lookX,
-                    lookY: pose.lookY,
-                    errorSignal: pose.errorSignal,
+                    child: JinnlingMascot(
+                      key: const Key('jinnling_mascot'),
+                      size: mascotSize,
+                      mood: pose.mood,
+                      lookX: pose.lookX,
+                      lookY: pose.lookY,
+                      errorSignal: pose.errorSignal,
+                    ),
                   ),
                 ),
               ),
@@ -509,6 +556,533 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
           ],
         ),
       ),
+    ));
+  }
+
+  Widget _signupReveal(int index, Widget child) {
+    final start = (0.60 + index * 0.05).clamp(0.60, 0.85);
+    final end = (start + 0.15).clamp(0.0, 1.0);
+    final anim = CurvedAnimation(
+      parent: _swapCtrl,
+      curve: Interval(start, end, curve: Curves.easeOutCubic),
+    );
+    return FadeTransition(
+      opacity: anim,
+      child: AnimatedBuilder(
+        animation: anim,
+        builder: (context, child) => Transform.translate(
+          offset: Offset(0, 12.0 * (1.0 - anim.value)),
+          child: child,
+        ),
+        child: child,
+      ),
+    );
+  }
+
+  Widget _buildWebFormPane({
+    required bool forLogin,
+    required AuthProvider auth,
+    required AppPalette palette,
+    required Color errorScheme,
+    required bool isAuthenticating,
+    required bool fieldsDisabled,
+    required double maxButtonWidth,
+    required bool reduceMotion,
+  }) {
+    final isActive = forLogin == _isLogin;
+    final errorBanner = AnimatedSwitcher(
+      duration: const Duration(milliseconds: 200),
+      child: auth.error != null
+          ? Container(
+              key: ValueKey('err_${forLogin}_${auth.error}'),
+              margin: const EdgeInsets.only(bottom: 18),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: errorScheme.withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: errorScheme.withValues(alpha: 0.35)),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.error_outline_rounded, color: errorScheme, size: 18),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      auth.error!,
+                      style: GoogleFonts.inter(fontSize: 13, color: errorScheme),
+                    ),
+                  ),
+                ],
+              ),
+            )
+          : const SizedBox.shrink(),
+    );
+
+    Widget wrapItem(int i, Widget child) => forLogin ? child : _signupReveal(i, child);
+
+    final heading = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          forLogin ? 'Hello, Sign in!' : 'Create your account',
+          style: GoogleFonts.sourceSerif4(
+            fontSize: 30,
+            fontWeight: FontWeight.w700,
+            height: 1.15,
+            letterSpacing: -0.3,
+            color: palette.text,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          forLogin
+              ? 'Sign in to continue building with Jinnling.'
+              : 'Start coding with your AI workspace.',
+          style: GoogleFonts.inter(fontSize: 14, height: 1.4, color: palette.muted),
+        ),
+        const SizedBox(height: 28),
+      ],
+    );
+
+    final primaryButton = Center(
+      child: AnimatedScale(
+        scale: _isPrimaryPressed && !fieldsDisabled && isActive ? 0.97 : 1.0,
+        duration: Duration(milliseconds: reduceMotion ? 0 : 100),
+        curve: Curves.easeOutCubic,
+        child: AnimatedContainer(
+          key: isActive ? (forLogin ? _loginButtonKey : _signupButtonKey) : null,
+          duration: Duration(milliseconds: reduceMotion ? 100 : 220),
+          curve: Curves.easeOutCubic,
+          width: isAuthenticating || _isBusy ? 52.0 : maxButtonWidth,
+          height: 52,
+          child: Material(
+            color: palette.buttonBg,
+            borderRadius: BorderRadius.circular(26),
+            child: InkWell(
+              key: isActive ? const Key('primary_auth_button') : null,
+              borderRadius: BorderRadius.circular(26),
+              onHighlightChanged: (v) {
+                if (isActive && _isPrimaryPressed != v) {
+                  setState(() => _isPrimaryPressed = v);
+                }
+              },
+              onTap: fieldsDisabled || !isActive ? null : _submit,
+              child: Center(
+                child: _buildButtonContent(
+                  palette: palette,
+                  isAuthenticating: isAuthenticating,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final switchButton = Center(
+      child: TextButton(
+        key: isActive ? const Key('switch_auth_mode_button') : null,
+        onPressed: fieldsDisabled || !isActive ? null : _toggleMode,
+        child: Text.rich(
+          TextSpan(
+            text: forLogin ? "Don't have an account? " : 'Already have an account? ',
+            style: GoogleFonts.inter(fontSize: 14, color: palette.muted),
+            children: [
+              TextSpan(
+                text: forLogin ? 'Sign Up' : 'Sign In',
+                style: GoogleFonts.inter(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: palette.accent,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    return Column(
+      key: ValueKey('web_form_${forLogin ? 'login' : 'signup'}'),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        wrapItem(0, heading),
+        errorBanner,
+        AutofillGroup(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (!forLogin) ...[
+                wrapItem(
+                  1,
+                  _AuthField(
+                    key: isActive ? const Key('field_name') : null,
+                    label: 'Full name',
+                    hint: 'Enter your name',
+                    controller: _nameCtrl,
+                    focusNode: _nameFocus,
+                    palette: palette,
+                    enabled: !fieldsDisabled && isActive,
+                    isValidCheck: _checkNameValid,
+                    errorText: _nameError,
+                    keyboardType: TextInputType.name,
+                    textInputAction: TextInputAction.next,
+                    autofillHints: const [AutofillHints.name],
+                    onChanged: (_) {
+                      if (_nameError != null) setState(() => _nameError = null);
+                    },
+                    onSubmitted: (_) => _emailFocus.requestFocus(),
+                  ),
+                ),
+                const SizedBox(height: 18),
+              ],
+              wrapItem(
+                forLogin ? 0 : 2,
+                _AuthField(
+                  key: isActive ? const Key('field_email') : null,
+                  label: 'Email',
+                  hint: 'Enter your email id',
+                  controller: _emailCtrl,
+                  focusNode: _emailFocus,
+                  palette: palette,
+                  enabled: !fieldsDisabled && isActive,
+                  isValidCheck: _checkEmailValid,
+                  errorText: _emailError,
+                  keyboardType: TextInputType.emailAddress,
+                  textInputAction: TextInputAction.next,
+                  autofillHints: const [AutofillHints.email],
+                  onChanged: (_) {
+                    if (_emailError != null) setState(() => _emailError = null);
+                  },
+                  onSubmitted: (_) => _passFocus.requestFocus(),
+                ),
+              ),
+              const SizedBox(height: 18),
+              wrapItem(
+                forLogin ? 0 : 3,
+                _AuthField(
+                  key: isActive ? const Key('field_password') : null,
+                  label: 'Password',
+                  hint: forLogin ? 'Enter your password' : 'At least 8 characters',
+                  controller: _passCtrl,
+                  focusNode: _passFocus,
+                  palette: palette,
+                  enabled: !fieldsDisabled && isActive,
+                  obscureText: _obscurePass,
+                  errorText: _passError,
+                  keyboardType: TextInputType.visiblePassword,
+                  textInputAction: forLogin ? TextInputAction.done : TextInputAction.next,
+                  autofillHints: [
+                    forLogin ? AutofillHints.password : AutofillHints.newPassword,
+                  ],
+                  suffix: IconButton(
+                    key: isActive ? const Key('toggle_password_visibility') : null,
+                    tooltip: _obscurePass ? 'Show password' : 'Hide password',
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                    icon: Icon(
+                      _obscurePass ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                      size: 19,
+                      color: palette.muted,
+                    ),
+                    onPressed: fieldsDisabled || !isActive
+                        ? null
+                        : () {
+                            setState(() => _obscurePass = !_obscurePass);
+                            _syncMascotPose();
+                          },
+                  ),
+                  onChanged: (_) {
+                    if (_passError != null) setState(() => _passError = null);
+                  },
+                  onSubmitted: (_) {
+                    if (forLogin) {
+                      _submit();
+                    } else {
+                      _confirmPassFocus.requestFocus();
+                    }
+                  },
+                ),
+              ),
+              if (!forLogin) ...[
+                const SizedBox(height: 18),
+                wrapItem(
+                  4,
+                  _AuthField(
+                    key: isActive ? const Key('field_confirm_password') : null,
+                    label: 'Confirm password',
+                    hint: 'Re-enter your password',
+                    controller: _confirmPassCtrl,
+                    focusNode: _confirmPassFocus,
+                    palette: palette,
+                    enabled: !fieldsDisabled && isActive,
+                    obscureText: _obscureConfirm,
+                    errorText: _confirmError,
+                    keyboardType: TextInputType.visiblePassword,
+                    textInputAction: TextInputAction.done,
+                    autofillHints: const [AutofillHints.newPassword],
+                    suffix: IconButton(
+                      key: isActive ? const Key('toggle_confirm_visibility') : null,
+                      tooltip: _obscureConfirm ? 'Show password' : 'Hide password',
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                      icon: Icon(
+                        _obscureConfirm ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                        size: 19,
+                        color: palette.muted,
+                      ),
+                      onPressed: fieldsDisabled || !isActive
+                          ? null
+                          : () {
+                              setState(() => _obscureConfirm = !_obscureConfirm);
+                              _syncMascotPose();
+                            },
+                    ),
+                    onChanged: (_) {
+                      if (_confirmError != null) setState(() => _confirmError = null);
+                    },
+                    onSubmitted: (_) => _submit(),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 28),
+        wrapItem(5, primaryButton),
+        if (!forLogin && _visual == _SubmitVisual.signupSuccess)
+          Padding(
+            padding: const EdgeInsets.only(top: 14),
+            child: AnimatedBuilder(
+              animation: _successCtrl,
+              builder: (context, _) {
+                final op = (_successCtrl.value * 2.5).clamp(0.0, 1.0);
+                return Text(
+                  'Account created',
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.inter(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: palette.accent.withValues(alpha: op),
+                  ),
+                );
+              },
+            ),
+          ),
+        if (forLogin) ...[
+          const SizedBox(height: 14),
+          SizedBox(
+            height: 52,
+            child: OutlinedButton.icon(
+              key: isActive ? const Key('google_auth_button') : null,
+              onPressed: fieldsDisabled || !isActive ? null : _submitGoogle,
+              icon: Icon(Icons.login_rounded, size: 19, color: palette.text),
+              label: Text(
+                'Continue with Google',
+                style: GoogleFonts.inter(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: palette.text,
+                ),
+              ),
+              style: OutlinedButton.styleFrom(
+                backgroundColor: palette.surface,
+                side: BorderSide(color: palette.border),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
+              ),
+            ),
+          ),
+        ],
+        const SizedBox(height: 20),
+        wrapItem(5, switchButton),
+      ],
+    );
+  }
+
+  Widget _buildWebSplitLayout({
+    required BoxConstraints viewport,
+    required AuthProvider auth,
+    required AppPalette palette,
+    required Color errorScheme,
+    required bool isAuthenticating,
+    required bool fieldsDisabled,
+    required double maxButtonWidth,
+    required bool reduceMotion,
+    required Color headerBg,
+    required Animation<double> sheetRiseAnim,
+  }) {
+    final isDark = palette.isDark;
+    final headerFg = isDark ? palette.text : AppPalette.light.surface;
+    final subtitleFg = isDark ? palette.muted : AppPalette.light.surface.withValues(alpha: 0.85);
+    final halfWidth = viewport.maxWidth / 2;
+
+    return AnimatedBuilder(
+      animation: _swapCtrl,
+      builder: (context, _) {
+        final slideT = _panelSlide.value;
+        final loginHidden = _swapCtrl.value > 0.30;
+        final signupHidden = _swapCtrl.value < 0.60;
+
+        final formPanel = Positioned(
+          top: 0,
+          bottom: 0,
+          left: slideT * halfWidth,
+          width: halfWidth,
+          child: ColoredBox(
+            color: palette.surface,
+            child: SafeArea(
+              child: Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 32),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: _webFormMaxWidth),
+                    child: AnimatedBuilder(
+                      animation: _shakeCtrl,
+                      builder: (context, child) {
+                        final t = _shakeCtrl.value;
+                        final dx = reduceMotion || t == 0.0 || t == 1.0
+                            ? 0.0
+                            : math.sin(t * math.pi * 4) * (1.0 - t) * 10.0;
+                        return Transform.translate(offset: Offset(dx, 0), child: child);
+                      },
+                      child: FadeTransition(
+                        opacity: sheetRiseAnim,
+                        child: AnimatedBuilder(
+                          animation: sheetRiseAnim,
+                          builder: (context, child) {
+                            final dy = reduceMotion ? 0.0 : 20.0 * (1.0 - sheetRiseAnim.value);
+                            return Transform.translate(offset: Offset(0, dy), child: child);
+                          },
+                          child: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            if (_swapCtrl.value < 0.30)
+                              IgnorePointer(
+                                ignoring: loginHidden,
+                                child: ExcludeFocus(
+                                  excluding: loginHidden,
+                                  child: FadeTransition(
+                                    opacity: _loginFade,
+                                    child: Transform.translate(
+                                      offset: Offset(_loginSlideX.value, 0),
+                                      child: _buildWebFormPane(
+                                        forLogin: true,
+                                        auth: auth,
+                                        palette: palette,
+                                        errorScheme: errorScheme,
+                                        isAuthenticating: isAuthenticating,
+                                        fieldsDisabled: fieldsDisabled,
+                                        maxButtonWidth: maxButtonWidth,
+                                        reduceMotion: reduceMotion,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            if (_swapCtrl.value > 0.60)
+                              IgnorePointer(
+                                ignoring: signupHidden,
+                                child: ExcludeFocus(
+                                  excluding: signupHidden,
+                                  child: _buildWebFormPane(
+                                    forLogin: false,
+                                    auth: auth,
+                                    palette: palette,
+                                    errorScheme: errorScheme,
+                                    isAuthenticating: isAuthenticating,
+                                    fieldsDisabled: fieldsDisabled,
+                                    maxButtonWidth: maxButtonWidth,
+                                    reduceMotion: reduceMotion,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ));
+
+        final iconPanel = Positioned(
+          top: 0,
+          bottom: 0,
+          left: (1.0 - slideT) * halfWidth,
+          width: halfWidth,
+          child: Container(
+            decoration: BoxDecoration(
+              color: headerBg,
+              border: Border(
+                left: BorderSide(color: palette.border),
+                right: BorderSide(color: palette.border),
+              ),
+            ),
+            child: SafeArea(
+              child: Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 32),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ScaleTransition(
+                        scale: _iconScale,
+                        child: AnimatedOpacity(
+                          opacity: _visual == _SubmitVisual.loginSuccess && !reduceMotion ? 0.0 : 1.0,
+                          duration: const Duration(milliseconds: 90),
+                          child: SizedBox(
+                            key: _mascotBadgeKey,
+                            child: ValueListenableBuilder<_MascotPose>(
+                              valueListenable: _mascotPose,
+                              builder: (context, pose, _) => FloatingMascot(
+                                size: 180.0,
+                                child: JinnlingMascot(
+                                  key: const Key('jinnling_mascot'),
+                                  size: 180.0,
+                                  mood: pose.mood,
+                                  lookX: pose.lookX,
+                                  lookY: pose.lookY,
+                                  errorSignal: pose.errorSignal,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 24),
+                      Text(
+                        'Jinnling',
+                        style: GoogleFonts.sourceSerif4(
+                          fontSize: 32,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -0.4,
+                          color: headerFg,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Your calm AI coding workspace',
+                        textAlign: TextAlign.center,
+                        style: GoogleFonts.inter(fontSize: 14, color: subtitleFg),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        return Stack(
+          children: [
+            formPanel,
+            iconPanel,
+          ],
+        );
+      },
     );
   }
 
@@ -557,11 +1131,15 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
         children: [
           LayoutBuilder(
             builder: (context, viewport) {
+              final isWebSplit = kIsWeb && viewport.maxWidth >= _webSplitBreakpoint;
               final isWide = viewport.maxWidth > 520;
               final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
               final isCompactPhone = viewport.maxWidth <= 360 || viewport.maxHeight < 620;
               final isKeyboardCompact = !isWide && (keyboardOpen || viewport.maxHeight < 480);
               final headerBg = palette.isDark ? palette.chipSurface : palette.accent;
+              final maxButtonWidth = isWebSplit
+                  ? math.min(_webFormMaxWidth, math.max(52.0, viewport.maxWidth / 2 - 64.0))
+                  : math.max(52.0, (isWide ? 440.0 : viewport.maxWidth) - 48.0);
 
               final headerSection = _buildHeaderBand(
                 palette: palette,
@@ -571,76 +1149,7 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
                 topInset: isWide ? 0.0 : mediaPadding.top,
               );
 
-              final formSheet = AnimatedBuilder(
-                animation: _shakeCtrl,
-                builder: (context, child) {
-                  final t = _shakeCtrl.value;
-                  final dx = reduceMotion || t == 0.0 || t == 1.0
-                      ? 0.0
-                      : math.sin(t * math.pi * 4) * (1.0 - t) * 10.0;
-                  return Transform.translate(offset: Offset(dx, 0), child: child);
-                },
-                child: AnimatedBuilder(
-                  animation: sheetRiseAnim,
-                  builder: (context, child) {
-                    final dy = reduceMotion ? 0.0 : 24.0 * (1.0 - sheetRiseAnim.value);
-                    return Opacity(
-                      opacity: sheetRiseAnim.value,
-                      child: Transform.translate(offset: Offset(0, dy), child: child),
-                    );
-                  },
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: palette.surface,
-                      borderRadius: const BorderRadius.vertical(
-                        top: Radius.circular(32),
-                      ),
-                      border: Border(
-                        top: BorderSide(color: palette.border),
-                      ),
-                    ),
-                    padding: EdgeInsets.fromLTRB(
-                      24,
-                      isKeyboardCompact ? 20 : (isCompactPhone ? 28 : 42),
-                      24,
-                      20 + (isWide ? 0.0 : mediaPadding.bottom),
-                    ),
-                        child: AnimatedSize(
-                          duration: Duration(milliseconds: reduceMotion ? 0 : 260),
-                          curve: Curves.easeOutCubic,
-                          alignment: Alignment.topCenter,
-                          child: AnimatedSwitcher(
-                            duration: Duration(milliseconds: reduceMotion ? 160 : 320),
-                            switchInCurve: Curves.easeOutCubic,
-                            switchOutCurve: Curves.easeInCubic,
-                            layoutBuilder: (currentChild, previousChildren) => Stack(
-                              alignment: Alignment.topCenter,
-                              children: [
-                                ...previousChildren,
-                                ?currentChild,
-                              ],
-                            ),
-                              transitionBuilder: (child, anim) {
-                                if (reduceMotion) {
-                                  return FadeTransition(opacity: anim, child: child);
-                                }
-                                final isIncoming = child.key == ValueKey(_isLogin);
-                                final beginOffset = Offset(
-                                  isIncoming ? (_isLogin ? -0.08 : 0.08) : (_isLogin ? 0.08 : -0.08),
-                                  0,
-                                );
-                                return FadeTransition(
-                                  opacity: anim,
-                                  child: SlideTransition(
-                                    position: Tween<Offset>(
-                                      begin: beginOffset,
-                                      end: Offset.zero,
-                                    ).animate(anim),
-                                    child: child,
-                                  ),
-                                );
-                              },
-                              child: Column(
+              final formContent = Column(
                                 key: ValueKey(_isLogin),
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
@@ -833,7 +1342,7 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
                                               curve: Curves.easeOutCubic,
                                               width: isAuthenticating || _isBusy
                                                   ? 52.0
-                                                  : math.max(52.0, (isWide ? 440.0 : viewport.maxWidth) - 48.0),
+                                                  : maxButtonWidth,
                                               height: 52,
                                               child: Material(
                                                 color: palette.buttonBg,
@@ -866,16 +1375,13 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
                                               animation: _successCtrl,
                                               builder: (context, _) {
                                                 final op = (_successCtrl.value * 2.5).clamp(0.0, 1.0);
-                                                return Opacity(
-                                                  opacity: op,
-                                                  child: Text(
-                                                    'Account created',
-                                                    textAlign: TextAlign.center,
-                                                    style: GoogleFonts.inter(
-                                                      fontSize: 14,
-                                                      fontWeight: FontWeight.w600,
-                                                      color: palette.accent,
-                                                    ),
+                                                return Text(
+                                                  'Account created',
+                                                  textAlign: TextAlign.center,
+                                                  style: GoogleFonts.inter(
+                                                    fontSize: 14,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: palette.accent.withValues(alpha: op),
                                                   ),
                                                 );
                                               },
@@ -939,12 +1445,99 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
                                     ),
                                   ),
                                 ],
-                              ),
-                            ),
-                          ),
-                        ),
+                              );
+
+              if (isWebSplit) {
+                return _buildWebSplitLayout(
+                  viewport: viewport,
+                  auth: auth,
+                  palette: palette,
+                  errorScheme: errorScheme,
+                  isAuthenticating: isAuthenticating,
+                  fieldsDisabled: fieldsDisabled,
+                  maxButtonWidth: maxButtonWidth,
+                  reduceMotion: reduceMotion,
+                  headerBg: headerBg,
+                  sheetRiseAnim: sheetRiseAnim,
+                );
+              }
+
+              final formSheet = AnimatedBuilder(
+                animation: _shakeCtrl,
+                builder: (context, child) {
+                  final t = _shakeCtrl.value;
+                  final dx = reduceMotion || t == 0.0 || t == 1.0
+                      ? 0.0
+                      : math.sin(t * math.pi * 4) * (1.0 - t) * 10.0;
+                  return Transform.translate(offset: Offset(dx, 0), child: child);
+                },
+                child: FadeTransition(
+                  opacity: sheetRiseAnim,
+                  child: AnimatedBuilder(
+                    animation: sheetRiseAnim,
+                    builder: (context, child) {
+                      final dy = reduceMotion ? 0.0 : 24.0 * (1.0 - sheetRiseAnim.value);
+                      return Transform.translate(offset: Offset(0, dy), child: child);
+                    },
+                    child: Container(
+                    decoration: BoxDecoration(
+                      color: palette.surface,
+                      borderRadius: const BorderRadius.vertical(
+                        top: Radius.circular(32),
                       ),
-                    );
+                      border: Border(
+                        top: BorderSide(color: palette.border),
+                      ),
+                    ),
+                    padding: EdgeInsets.fromLTRB(
+                      24,
+                      isKeyboardCompact ? 20 : (isCompactPhone ? 28 : 42),
+                      24,
+                      20 + (isWide ? 0.0 : mediaPadding.bottom),
+                    ),
+                    child: AnimatedSize(
+                      duration: Duration(milliseconds: reduceMotion ? 0 : 260),
+                      curve: Curves.easeOutCubic,
+                      alignment: Alignment.topCenter,
+                      child: AnimatedSwitcher(
+                        duration: Duration(
+                          milliseconds: reduceMotion ? 0 : (kIsWeb ? 250 : 320),
+                        ),
+                        switchInCurve: Curves.easeOutCubic,
+                        switchOutCurve: Curves.easeInCubic,
+                        layoutBuilder: (currentChild, previousChildren) => Stack(
+                          alignment: Alignment.topCenter,
+                          children: [
+                            ...previousChildren,
+                            ?currentChild,
+                          ],
+                        ),
+                        transitionBuilder: (child, anim) {
+                          if (reduceMotion || kIsWeb) {
+                            return FadeTransition(opacity: anim, child: child);
+                          }
+                          final isIncoming = child.key == ValueKey(_isLogin);
+                          final beginOffset = Offset(
+                            isIncoming ? (_isLogin ? -0.08 : 0.08) : (_isLogin ? 0.08 : -0.08),
+                            0,
+                          );
+                          return FadeTransition(
+                            opacity: anim,
+                            child: SlideTransition(
+                              position: Tween<Offset>(
+                                begin: beginOffset,
+                                end: Offset.zero,
+                              ).animate(anim),
+                              child: child,
+                            ),
+                          );
+                        },
+                        child: formContent,
+                      ),
+                    ),
+                  ),
+                ),
+              ));
 
                 if (isWide) {
                   return SafeArea(

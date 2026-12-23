@@ -824,9 +824,13 @@ class _AccountPageState extends State<AccountPage> {
 
     controller.dispose();
     if (confirmed == true && mounted) {
-      await context.read<AuthProvider>().signOut();
-      if (mounted) {
+      final ap = context.read<AuthProvider>();
+      final ok = await ap.deleteAccount();
+      if (!mounted) return;
+      if (ok) {
         Navigator.of(context).popUntil((route) => route.isFirst);
+      } else {
+        _showToast(ap.error ?? 'Failed to delete account.', isError: true);
       }
     }
   }
@@ -958,7 +962,7 @@ class _AccountPageState extends State<AccountPage> {
                 ),
                 SettingsToggle(
                   label: 'Biometric lock',
-                  subtitle: 'Use device authentication when available',
+                  subtitle: 'Preference saved (device prompt requires local_auth)',
                   icon: Icons.fingerprint_rounded,
                   value: _biometric,
                   onChanged: (v) => _updateSecuritySettings(_twoFactor, v),

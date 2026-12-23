@@ -45,3 +45,23 @@ class PatchRequest(BaseModel):
     issue: str
     provider: str = "gemini"
     model_name: str | None = None
+
+
+class StreamFileAnalysisRequest(BaseModel):
+    """Typed request for SSE file analysis."""
+    file_id: str
+    chat_id: str | None = None
+    analysis_type: str = "summary"
+    difficulty: str = "beginner"
+    provider: str = "gemini"
+    model_name: str | None = None
+
+
+class StreamFileDebugRequest(BaseModel):
+    """Typed request for SSE file debugging."""
+    file_id: str
+    error: str = "Unknown error"
+    chat_id: str | None = None
+    difficulty: str = "beginner"
+    provider: str = "gemini"
+    model_name: str | None = None

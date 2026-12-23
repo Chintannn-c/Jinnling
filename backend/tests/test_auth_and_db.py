@@ -76,6 +76,18 @@ class _FakeCollection:
             if _matches(d, query):
                 if "$set" in update:
                     d.update(deepcopy(update["$set"]))
+                if "$unset" in update:
+                    for key in update["$unset"]:
+                        d.pop(key, None)
+                if "$push" in update:
+                    for key, val in update["$push"].items():
+                        arr = d.setdefault(key, [])
+                        if isinstance(val, dict) and "$each" in val:
+                            pos = val.get("$position", len(arr))
+                            for i, item in enumerate(val["$each"]):
+                                arr.insert(pos + i, deepcopy(item))
+                        else:
+                            arr.append(deepcopy(val))
                 return
         if upsert:
             new_doc = dict(query)
@@ -94,12 +106,18 @@ class _FakeCollection:
                 self.docs.pop(i)
                 return
 
+    async def delete_many(self, query):
+        self.docs = [d for d in self.docs if not _matches(d, query)]
+
 
 class _FakeDB:
     def __init__(self):
         self.users = _FakeCollection(unique_field="email")
         self.user_sessions = _FakeCollection()
         self.plans = _FakeCollection()
+        self.files = _FakeCollection()
+        self.chats = _FakeCollection()
+        self.messages = _FakeCollection()
 
     async def command(self, cmd):
         return {"ok": 1.0}
@@ -219,3 +237,78 @@ def test_revoke_all_not_shadowed_and_protected_routes_enforced(isolated_auth_cli
     # Plan IDOR check: user 2 cannot fetch user 1's plan
     fake_db.plans.docs.append({"id": "plan-1", "user_id": "other-user", "title": "Secret"})
     assert client.get("/api/plan/plan-1", headers={"Authorization": f"Bearer {t2}"}).status_code == 403
+
+
+def test_two_factor_enable_and_login_enforcement(isolated_auth_client, monkeypatch):
+    client, _ = isolated_auth_client
+    sent_codes = []
+
+    async def _fake_send(to_email, code):
+        sent_codes.append((to_email, code))
+
+    monkeypatch.setattr(auth_route, "_send_otp_email", _fake_send)
+
+    reg = client.post("/api/auth/register", json={"email": "dave@example.com", "password": "StrongPass1!"})
+    assert reg.status_code == 200
+    token = reg.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # Send OTP and reject bad code
+    send = client.post("/api/auth/security/send-code", json={"email": "dave@example.com"}, headers=headers)
+    assert send.status_code == 200
+    assert len(sent_codes) == 1
+    bad = client.post("/api/auth/security/update", json={"two_factor": True, "biometric": False, "code": "000000"}, headers=headers)
+    assert bad.status_code == 400
+
+    # Enable 2FA with valid OTP
+    good = client.post(
+        "/api/auth/security/update",
+        json={"two_factor": True, "biometric": False, "code": sent_codes[-1][1]},
+        headers=headers,
+    )
+    assert good.status_code == 200
+
+    # Login without OTP -> 403 2FA_REQUIRED and sends a fresh OTP
+    step1 = client.post("/api/auth/login", json={"email": "dave@example.com", "password": "StrongPass1!"})
+    assert step1.status_code == 403
+    assert step1.json()["detail"] == "2FA_REQUIRED"
+    assert len(sent_codes) == 2
+
+    # Wrong OTP -> 401
+    wrong = client.post(
+        "/api/auth/login",
+        json={"email": "dave@example.com", "password": "StrongPass1!", "otp_code": "999999"},
+    )
+    assert wrong.status_code == 401
+
+    # Valid OTP -> 200 with access token
+    ok = client.post(
+        "/api/auth/login",
+        json={"email": "dave@example.com", "password": "StrongPass1!", "otp_code": sent_codes[-1][1]},
+    )
+    assert ok.status_code == 200
+    assert ok.json()["access_token"]
+
+
+def test_delete_account_removes_user_and_data(isolated_auth_client):
+    client, fake_db = isolated_auth_client
+    reg = client.post("/api/auth/register", json={"email": "eve@example.com", "password": "StrongPass1!"})
+    assert reg.status_code == 200
+    user_id = reg.json()["user_id"]
+    token = reg.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    fake_db.chats.docs.append({"chat_id": "c1", "user_id": user_id, "title": "hi"})
+    fake_db.messages.docs.append({"chat_id": "c1", "role": "user", "content": "hello"})
+    fake_db.files.docs.append({"user_id": user_id, "file_path": ""})
+    fake_db.plans.docs.append({"id": "p1", "user_id": user_id})
+
+    res = client.delete("/api/auth/account", headers=headers)
+    assert res.status_code == 200
+    assert fake_db.users.docs == []
+    assert fake_db.chats.docs == []
+    assert fake_db.messages.docs == []
+    assert fake_db.files.docs == []
+    assert fake_db.plans.docs == []
+    assert fake_db.user_sessions.docs == []
+    assert client.get("/api/auth/profile", headers=headers).status_code == 401

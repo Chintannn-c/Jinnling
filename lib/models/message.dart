@@ -14,6 +14,8 @@ class Message {
   final bool isError;
   final String? retryPrompt;
   final int feedback; // -1 down, 0 none, 1 up
+  final bool edited;
+  final DateTime? editedAt;
 
   Message({
     required this.messageId,
@@ -28,6 +30,8 @@ class Message {
     this.isError = false,
     this.retryPrompt,
     this.feedback = 0,
+    this.edited = false,
+    this.editedAt,
   });
 
   factory Message.fromJson(Map<String, dynamic> json) {
@@ -44,6 +48,10 @@ class Message {
       isError: json['is_error'] ?? false,
       retryPrompt: json['retry_prompt'],
       feedback: (json['feedback'] as num?)?.toInt() ?? 0,
+      edited: json['edited'] == true,
+      editedAt: json['edited_at'] != null
+          ? parseServerTimestamp(json['edited_at'])
+          : null,
     );
   }
 
@@ -61,6 +69,8 @@ class Message {
       if (isError) 'is_error': isError,
       if (retryPrompt != null) 'retry_prompt': retryPrompt,
       if (feedback != 0) 'feedback': feedback,
+      if (edited) 'edited': true,
+      if (editedAt != null) 'edited_at': editedAt!.toIso8601String(),
     };
   }
 
@@ -109,6 +119,8 @@ class Message {
     bool? isError,
     String? retryPrompt,
     int? feedback,
+    bool? edited,
+    DateTime? editedAt,
   }) {
     return Message(
       messageId: messageId ?? this.messageId,
@@ -123,6 +135,8 @@ class Message {
       isError: isError ?? this.isError,
       retryPrompt: retryPrompt ?? this.retryPrompt,
       feedback: feedback ?? this.feedback,
+      edited: edited ?? this.edited,
+      editedAt: editedAt ?? this.editedAt,
     );
   }
 }

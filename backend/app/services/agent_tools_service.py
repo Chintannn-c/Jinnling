@@ -197,16 +197,18 @@ class AgentToolsService:
             full_path = self._get_safe_path(path)
             self._check_protected_extension(path)
 
-            # 1. Capture old content for diffing
-            old_content = ""
-            if os.path.exists(full_path):
-                with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
-                    old_content = f.read()
+            # 1. Capture old content & write new content off the event loop
+            def _write_sync() -> str:
+                prev = ""
+                if os.path.exists(full_path):
+                    with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
+                        prev = f.read()
+                os.makedirs(os.path.dirname(full_path), exist_ok=True)
+                with open(full_path, "w", encoding="utf-8") as f:
+                    f.write(content)
+                return prev
 
-            # 2. Write new content
-            os.makedirs(os.path.dirname(full_path), exist_ok=True)
-            with open(full_path, "w", encoding="utf-8") as f:
-                f.write(content)
+            old_content = await asyncio.to_thread(_write_sync)
 
             # 3. Generate Unified Diff
             diff = ""
@@ -241,8 +243,11 @@ class AgentToolsService:
             if not os.path.exists(full_path):
                 return {"status": "error", "message": f"File {path} does not exist."}
 
-            with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
-                content = f.read()
+            def _read_sync() -> str:
+                with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
+                    return f.read()
+
+            content = await asyncio.to_thread(_read_sync)
             return {"status": "success", "content": content}
         except PermissionError as e:
             return {"status": "error", "message": str(e)}

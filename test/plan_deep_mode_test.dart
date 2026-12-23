@@ -5,20 +5,22 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:hive/hive.dart';
 import 'package:http/http.dart' as http;
+
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-
 import 'package:jinnling/models/chat.dart';
 import 'package:jinnling/models/message.dart';
 import 'package:jinnling/models/plan_model.dart';
 import 'package:jinnling/providers/auth_provider.dart';
 import 'package:jinnling/providers/chat_provider.dart';
+
 import 'package:jinnling/providers/planning_provider.dart';
 import 'package:jinnling/providers/settings_provider.dart';
 import 'package:jinnling/providers/theme_provider.dart';
 import 'package:jinnling/services/api_service.dart';
 import 'package:jinnling/services/auth_service.dart';
 import 'package:jinnling/services/mock_stream_service.dart';
+
 import 'package:jinnling/services/stream_service.dart';
 import 'package:jinnling/services/websocket_service.dart';
 import 'package:jinnling/theme/app_palette.dart';
@@ -87,7 +89,7 @@ class _StubAuthProvider extends ChangeNotifier implements AuthProvider {
   @override
   User? get user => User(
         userId: 'user-1',
-        email: 'dev@codegenie.app',
+        email: 'dev@jinnling.app',
         fullName: 'Dev User',
         token: 'token-1',
       );

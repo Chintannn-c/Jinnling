@@ -1,6 +1,8 @@
 import logging
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel
+from app.config import get_settings
 from app.database import get_database
 from app.routes.deps import get_current_user_id, get_current_token_hash
 from app.services.redis_service import redis_service
@@ -123,3 +125,105 @@ async def revoke_user_session(
 
     logger.info(f"🔒 [SECURITY] Session {session_id} successfully revoked by user {current_user_id}")
     return {"status": "success", "message": "Session revoked and disconnected successfully"}
+
+
+class SecuritySettingsUpdate(BaseModel):
+    prompt_injection_protection: bool | None = None
+    audit_trail_logging: bool | None = None
+
+
+def _compute_posture(
+    *,
+    two_factor: bool,
+    prompt_injection_protection: bool,
+    audit_trail_logging: bool,
+    active_sessions: int,
+) -> tuple[str, str]:
+    score = 0
+    if prompt_injection_protection:
+        score += 30
+    if audit_trail_logging:
+        score += 25
+    if two_factor:
+        score += 35
+    if active_sessions <= 3:
+        score += 10
+
+    if score >= 95:
+        return "A+", "2FA, prompt protection, and audit logging are active."
+    if score >= 75:
+        return "A", "Core protections active; review optional hardening."
+    if score >= 55:
+        return "B", "Enable 2FA to strengthen account protection."
+    return "C", "Key security protections are turned off."
+
+
+@router.get("/settings")
+async def get_security_settings(
+    current_user_id: str = Depends(get_current_user_id),
+):
+    """Fetch persisted security controls, true server capabilities, and computed posture grade."""
+    db = get_database()
+    user = await db.users.find_one({"_id": current_user_id})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    sec = user.get("security_settings") or {}
+    prompt_prot = bool(sec.get("prompt_injection_protection", True))
+    audit_log = bool(sec.get("audit_trail_logging", True))
+    two_factor = bool(user.get("two_factor", False))
+
+    if hasattr(db.user_sessions, "count_documents"):
+        active_sessions = await db.user_sessions.count_documents(
+            {"user_id": current_user_id, "revoked": False}
+        )
+    else:
+        active_sessions = 0
+        async for _ in db.user_sessions.find({"user_id": current_user_id, "revoked": False}):
+            active_sessions += 1
+
+    grade, summary = _compute_posture(
+        two_factor=two_factor,
+        prompt_injection_protection=prompt_prot,
+        audit_trail_logging=audit_log,
+        active_sessions=active_sessions,
+    )
+    settings = get_settings()
+    return {
+        "status": "success",
+        "security_settings": {
+            "prompt_injection_protection": prompt_prot,
+            "audit_trail_logging": audit_log,
+            "sandboxed_execution": not settings.ALLOW_NATIVE_CODE_EXECUTION,
+            "end_to_end_encryption": False,
+        },
+        "two_factor": two_factor,
+        "active_session_count": active_sessions,
+        "posture_grade": grade,
+        "posture_summary": summary,
+    }
+
+
+@router.post("/settings")
+async def update_security_settings(
+    body: SecuritySettingsUpdate,
+    current_user_id: str = Depends(get_current_user_id),
+):
+    """Persist per-user enforceable security settings."""
+    db = get_database()
+    user = await db.users.find_one({"_id": current_user_id})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    current = user.get("security_settings") or {
+        "prompt_injection_protection": True,
+        "audit_trail_logging": True,
+    }
+    updates = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v is not None}
+    merged = {**current, **updates}
+
+    await db.users.update_one(
+        {"_id": current_user_id},
+        {"$set": {"security_settings": merged, "updated_at": datetime.now(timezone.utc)}},
+    )
+    return {"status": "success", "security_settings": merged}

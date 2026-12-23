@@ -78,7 +78,17 @@ class SettingsProvider extends ChangeNotifier {
   String get mistralApiKey => _mistralApiKey;
 
   // Getters ─ Editor Settings
+  static const List<String> editorFonts = [
+    'JetBrains Mono',
+    'Fira Code',
+    'Cascadia Code',
+    'SF Mono',
+    'Source Code Pro',
+  ];
+
   int get selectedFont => _selectedFont;
+  String get editorFontFamily =>
+      editorFonts[_selectedFont.clamp(0, editorFonts.length - 1)];
   double get fontSize => _fontSize;
   int get tabSize => _tabSize;
   bool get autoSave => _autoSave;

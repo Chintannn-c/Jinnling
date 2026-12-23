@@ -87,19 +87,46 @@ class _DiagramRendererState extends State<DiagramRenderer> {
         mermaid.initialize({
           startOnLoad: false,
           theme: 'dark',
-          securityLevel: 'loose',
+          securityLevel: 'strict',
           fontFamily: 'Inter, sans-serif'
         });
+
+        function sanitizeSvg(rawSvg) {
+          const parser = new DOMParser();
+          const doc = parser.parseFromString(rawSvg, 'image/svg+xml');
+          doc.querySelectorAll('script, foreignObject').forEach(el => el.remove());
+          doc.querySelectorAll('*').forEach(el => {
+            for (const attr of Array.from(el.attributes)) {
+              const name = attr.name.toLowerCase();
+              const val = (attr.value || '').trim().toLowerCase();
+              if (name.startsWith('on') || val.startsWith('javascript:')) {
+                el.removeAttribute(attr.name);
+              }
+            }
+          });
+          return doc.documentElement ? doc.documentElement.outerHTML : '';
+        }
         
         async function renderGraph(graphDefinition) {
           try {
             const container = document.getElementById('diagram-container');
             // Remove code block backticks if they are passed accidentally
-            graphDefinition = graphDefinition.replace(/^```mermaids*/, '').replace(/```s*\$/, '');
+            graphDefinition = graphDefinition.replace(/^```mermaid\\s*/, '').replace(/```\\s*\$/, '');
             const { svg } = await mermaid.render('graphDiv', graphDefinition);
-            container.innerHTML = svg;
+            container.innerHTML = sanitizeSvg(svg);
           } catch (error) {
-            document.getElementById('diagram-container').innerHTML = '<div style="color:#ff4b4b;font-family:sans-serif;text-align:center;"><h4>Syntax Error in Diagram</h4><pre style="font-size:10px;color:#ccc;text-align:left;">' + error.message + '</pre></div>';
+            const errBox = document.createElement('div');
+            errBox.style.cssText = 'color:#ff4b4b;font-family:sans-serif;text-align:center;';
+            const h4 = document.createElement('h4');
+            h4.textContent = 'Syntax Error in Diagram';
+            const pre = document.createElement('pre');
+            pre.style.cssText = 'font-size:10px;color:#ccc;text-align:left;';
+            pre.textContent = error && error.message ? error.message : String(error);
+            errBox.appendChild(h4);
+            errBox.appendChild(pre);
+            const container = document.getElementById('diagram-container');
+            container.innerHTML = '';
+            container.appendChild(errBox);
           }
         }
       </script>

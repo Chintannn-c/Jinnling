@@ -1,3 +1,4 @@
+import asyncio
 import os
 import sqlite3
 import json
@@ -52,7 +53,7 @@ def decrypt_sensitive_value(encrypted_val: str) -> str:
         return "[DECRYPTION-FAILED]"
 
 
-# --- SQL PERSISTENCE ADAPTER (PostgreSQL with SQLite Redundancy) ---
+# --- LOCAL SETTINGS STORE (SQLite with WAL mode; filename retained for import compatibility) ---
 class SQLSettingsStore:
     def __init__(self):
         self.is_postgres = False
@@ -62,8 +63,9 @@ class SQLSettingsStore:
         self._init_db()
 
     def _get_connection(self):
-        """Return a transaction-safe SQLite connection."""
+        """Return a transaction-safe SQLite connection with WAL journaling enabled."""
         conn = sqlite3.connect(self.db_path, timeout=10.0)
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -238,32 +240,31 @@ class SQLSettingsStore:
             conn.close()
 
     async def get_user_preferences(self, user_id: str) -> Dict[str, Any]:
-        """Fetch user preferences, setting defaults if missing."""
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        try:
-            cursor.execute("SELECT * FROM user_preferences WHERE user_id = ?", (user_id,))
-            row = cursor.fetchone()
-            if row:
-                memos = row["memories"]
-                try:
-                    memos_list = json.loads(memos) if isinstance(memos, str) else memos
-                except Exception:
-                    memos_list = []
-                return {
-                    "temperature": row["temperature"],
-                    "max_tokens": row["max_tokens"],
-                    "creativity": row["creativity"],
-                    "streaming": bool(row["streaming"]),
-                    "autonomous_mode": bool(row["autonomous_mode"]),
-                    "debate_mode": bool(row["debate_mode"]),
-                    "rag_context": bool(row["rag_context"]),
-                    "memory_persist": bool(row["memory_persist"]),
-                    "memories": memos_list,
-                    "updated_at": row["updated_at"]
-                }
-            else:
-                # Return standard global defaults
+        """Fetch user preferences off the event loop, setting defaults if missing."""
+        def _query() -> Dict[str, Any]:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            try:
+                cursor.execute("SELECT * FROM user_preferences WHERE user_id = ?", (user_id,))
+                row = cursor.fetchone()
+                if row:
+                    memos = row["memories"]
+                    try:
+                        memos_list = json.loads(memos) if isinstance(memos, str) else memos
+                    except Exception:
+                        memos_list = []
+                    return {
+                        "temperature": row["temperature"],
+                        "max_tokens": row["max_tokens"],
+                        "creativity": row["creativity"],
+                        "streaming": bool(row["streaming"]),
+                        "autonomous_mode": bool(row["autonomous_mode"]),
+                        "debate_mode": bool(row["debate_mode"]),
+                        "rag_context": bool(row["rag_context"]),
+                        "memory_persist": bool(row["memory_persist"]),
+                        "memories": memos_list,
+                        "updated_at": row["updated_at"]
+                    }
                 return {
                     "temperature": 0.7,
                     "max_tokens": 4096,
@@ -276,8 +277,10 @@ class SQLSettingsStore:
                     "memories": [],
                     "updated_at": None
                 }
-        finally:
-            conn.close()
+            finally:
+                conn.close()
+
+        return await asyncio.to_thread(_query)
 
     async def save_session_override(self, session_key: str, user_id: str, overrides: Dict[str, Any]):
         """Persist a dynamic overrides dictionary for a specific chat scope."""
@@ -297,17 +300,20 @@ class SQLSettingsStore:
             conn.close()
 
     async def get_session_override(self, session_key: str) -> Dict[str, Any]:
-        """Fetch override parameters for a specific chat session."""
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        try:
-            cursor.execute("SELECT override_config FROM temporary_session_overrides WHERE session_key = ?", (session_key,))
-            row = cursor.fetchone()
-            if row:
-                return json.loads(row["override_config"])
-            return {}
-        finally:
-            conn.close()
+        """Fetch override parameters for a specific chat session off the event loop."""
+        def _query() -> Dict[str, Any]:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            try:
+                cursor.execute("SELECT override_config FROM temporary_session_overrides WHERE session_key = ?", (session_key,))
+                row = cursor.fetchone()
+                if row:
+                    return json.loads(row["override_config"])
+                return {}
+            finally:
+                conn.close()
+
+        return await asyncio.to_thread(_query)
 
     async def get_audit_trail(self, user_id: str) -> List[Dict[str, Any]]:
         """Fetch complete historical log changes list."""
@@ -330,6 +336,23 @@ class SQLSettingsStore:
                     "config": json.loads(r["configuration_snapshot"])
                 })
             return logs
+        finally:
+            conn.close()
+
+    async def delete_user_data(self, user_id: str) -> None:
+        """Delete all SQL-backed preferences and audit rows for a deleted account."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        try:
+            for table in (
+                "user_preferences",
+                "ai_orchestration_configs",
+                "device_preferences",
+                "temporary_session_overrides",
+                "settings_audit_logs",
+            ):
+                cursor.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+            conn.commit()
         finally:
             conn.close()
 

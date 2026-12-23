@@ -41,6 +41,8 @@ def parse_critic_response(text: str) -> dict:
 @limiter.limit("20/minute")
 async def critique_code(request: Request, body_req: CriticRequest, current_user_id: str = Depends(get_current_user_id)):
     """Dual-pass AI critic review on generated code."""
+    if len(body_req.code.encode("utf-8")) > 50 * 1024:
+        raise HTTPException(status_code=413, detail="Code exceeds the 50 KB limit for critic review.")
     critic_prompt = f"""You are a Senior Security Auditor and Performance Engineer.
     Analyze the following code written in {body_req.language} for:
     1. Security vulnerabilities (SQL injections, XSS, hardcoded secrets, weak crypto, path traversal, IDOR)
@@ -70,11 +72,11 @@ async def critique_code(request: Request, body_req: CriticRequest, current_user_
     ```
     """
 
-    contents = [{"role": "user", "parts": [{"text": critic_prompt}]}]
+    from app.services.llm_gateway import generate_with_failover
     try:
-        raw_response = await gemini_service.generate(contents)
+        raw_response = await generate_with_failover(critic_prompt, preferred_provider="gemini")
         result = parse_critic_response(raw_response)
         return result
     except Exception as e:
         logger.error(f"Error in AI Critic: {e}")
-        raise HTTPException(status_code=500, detail=f"Critic pipeline failed: {str(e)}")
+        raise HTTPException(status_code=500, detail="Critic pipeline failed due to a server error.")

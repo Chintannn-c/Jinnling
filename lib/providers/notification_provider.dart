@@ -80,16 +80,56 @@ class NotificationProvider extends ChangeNotifier {
     _rawSub = _service.rawMessageStream.listen((event) {
       if (event['type'] == 'notification_settings_update') {
         _handleSettingsUpdatePayload(event['notification_settings']);
+      } else if (event['type'] == 'notification' && event['notification'] is Map) {
+        final n = Map<String, dynamic>.from(event['notification'] as Map);
+        _upsertRemoteNotification(n);
       } else if (event['type'] == 'session_revoked') {
         debugPrint('🔒 [SECURITY] WebSocket remote session revocation received. Triggering forced logout...');
         auth?.triggerSessionExpiry();
-      } else if (event['type'] == 'session_revoked_event' || event['type'] == 'all_sessions_revoked_event') {
-        // If sessions are revoked from another device, dynamically reload active sessions
-        _service.rawMessageStream.timeout(const Duration(seconds: 0), onTimeout: (sink) {});
       }
     });
+  }
 
-    fetchSettings();
+  void _upsertRemoteNotification(Map<String, dynamic> doc) {
+    final id = (doc['id'] ?? '').toString();
+    if (id.isEmpty || _notifications.any((n) => n.id == id)) return;
+    final model = NotificationModel(
+      id: id,
+      title: (doc['title'] ?? '').toString(),
+      body: (doc['message'] ?? '').toString(),
+      type: (doc['channel'] ?? 'ai').toString(),
+      timestamp: DateTime.tryParse((doc['timestamp'] ?? '').toString()) ?? DateTime.now(),
+      isRead: doc['is_read'] == true,
+      data: {'severity': doc['severity'] ?? 'info'},
+    );
+    if (Hive.isBoxOpen(NotificationService.boxName)) {
+      Hive.box<NotificationModel>(NotificationService.boxName).put(id, model);
+    }
+    _notifications.insert(0, model);
+    notifyListeners();
+  }
+
+  Future<void> fetchNotifications() async {
+    if (_token == null) return;
+    try {
+      final response = await http.get(
+        Uri.parse('${ApiConfig.baseUrl}/api/auth/notifications'),
+        headers: {'Authorization': 'Bearer $_token'},
+      );
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final list = data['notifications'];
+        if (list is List) {
+          for (final item in list.reversed) {
+            if (item is Map) {
+              _upsertRemoteNotification(Map<String, dynamic>.from(item));
+            }
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('Error fetching notifications: $e');
+    }
   }
 
   void _handleSettingsUpdatePayload(Map<String, dynamic> data) {
@@ -137,7 +177,7 @@ class NotificationProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> updateSettings({
+  Future<bool> updateSettings({
     bool? pushVal,
     bool? aiAlertsVal,
     bool? securityAlertsVal,
@@ -156,7 +196,7 @@ class NotificationProvider extends ChangeNotifier {
     String? discordWebhookUrlVal,
     String? teamsWebhookUrlVal,
   }) async {
-    if (_token == null) return;
+    if (_token == null) return false;
 
     // Snapshot variables for rollback recovery
     final originalPush = push;
@@ -235,7 +275,7 @@ class NotificationProvider extends ChangeNotifier {
           syncStatus = "Saved & Applied";
           isSyncing = false;
           notifyListeners();
-          return;
+          return true;
         }
       }
       throw Exception('Server returned status: ${response.statusCode}');
@@ -264,6 +304,7 @@ class NotificationProvider extends ChangeNotifier {
       syncStatus = "Sync Failed (Rolled Back)";
       isSyncing = false;
       notifyListeners();
+      return false;
     }
   }
 
@@ -332,118 +373,27 @@ class NotificationProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  // --- Real-time Activity Simulations for AI Ops Center ---
-  
-  void simulateEvent(String category) {
-    final id = DateTime.now().millisecondsSinceEpoch.toString();
-    String title = "Notification Title";
-    String body = "Description goes here";
-    String type = "system";
-    Map<String, dynamic> metadata = {};
-
-    switch (category) {
-      case 'ai_complete':
-        title = "AI Completed Task";
-        body = "Successfully synchronized state manager and compiled Flutter Web release bundle.";
-        type = "ai";
-        metadata = {
-          "duration": "14.2s",
-          "model": "Gemini 1.5 Pro",
-          "tokens": "8,192 used",
-          "pipeline": "State Synthesis Engine",
-          "reasoning": "Optimized memory mapping, resolved all active provider connections, and established WebSocket heartbeats."
-        };
-        break;
-      case 'failover':
-        title = "Model Failover Initiated";
-        body = "Gemini experienced timeout error (504 Gateway) -> Switched to Groq Llama 3 fallback.";
-        type = "model_failure";
-        metadata = {
-          "latency": "220ms reroute",
-          "failover_cause": "Timeout (HTTP 504)",
-          "active_provider": "Groq Llama 3",
-          "estimated_recovery": "5 minutes",
-          "affected_workflows": "Chat Response Generator"
-        };
-        break;
-      case 'deployment':
-        title = "Deployment Succeeded";
-        body = "Release bundle v1.4.2 successfully compiled and pushed to production environment on Railway.";
-        type = "deployment";
-        metadata = {
-          "environment": "Production",
-          "platform": "Railway / Docker",
-          "branch": "main",
-          "build_duration": "1m 45s",
-          "health_status": "100% healthy",
-          "logs_url": "https://railway.app/project/genie/logs"
-        };
-        break;
-      case 'security':
-        title = "Security Alert: New Login";
-        body = "Suspicious login detected from Chrome (Windows) in Frankfurt, Germany.";
-        type = "security";
-        metadata = {
-          "severity": "HIGH",
-          "ip_address": "194.22.84.103",
-          "fingerprint": "sec_win_chrome_938102",
-          "location": "Frankfurt, Germany",
-          "mitigation": "Review active sessions in security workspace or trigger instant revocation."
-        };
-        break;
-      case 'rag_failed':
-        title = "Context Injection Failed";
-        body = "Vector retrieval timeout. Falling back to semantic local chunk matches.";
-        type = "system";
-        metadata = {
-          "error_code": "RAG_TIMEOUT",
-          "source": "Qdrant Vector Server",
-          "latency": "5000ms",
-          "action": "Triggered offline local search context fallback"
-        };
-        break;
-      case 'agent':
-        title = "Autonomous Agent Completed Run";
-        body = "Autonomous agent successfully resolved the requested ticket and pushed git patch.";
-        type = "ai";
-        metadata = {
-          "agent_name": "Antigravity Coder",
-          "files_modified": "lib/screens/settings/notifications_page.dart",
-          "complexity": "High",
-          "reasoning_steps": "1. Parsed requirements\n2. Built custom UI layouts\n3. Wrote tests\n4. Verified compiler logs successfully."
-        };
-        break;
-      default:
-        title = "Generic Notification";
-        body = "Event occurred in the Jinnling ecosystem.";
-        type = "system";
-        metadata = {
-          "timestamp": DateTime.now().toIso8601String(),
-          "device": "Android Client"
-        };
+  Future<String> addTestNotification() async {
+    if (_token == null) return 'Not signed in.';
+    try {
+      final response = await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/api/auth/notifications/test'),
+        headers: {'Authorization': 'Bearer $_token'},
+      );
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        if (data['delivered'] == false) {
+          return 'Suppressed by your current notification settings (quiet hours/filter/channel).';
+        }
+        final notif = data['notification'];
+        if (notif is Map) {
+          _upsertRemoteNotification(Map<String, dynamic>.from(notif));
+        }
+        return 'Test notification sent.';
+      }
+      return 'Server rejected test (${response.statusCode}).';
+    } catch (e) {
+      return 'Failed to reach server: $e';
     }
-
-    final testNotif = NotificationModel(
-      id: id,
-      title: title,
-      body: body,
-      type: type,
-      timestamp: DateTime.now(),
-      data: metadata,
-    );
-    
-    final box = Hive.box<NotificationModel>(NotificationService.boxName);
-    box.put(id, testNotif);
-    
-    _notifications.insert(0, testNotif);
-    notifyListeners();
-    
-    if (sound) {
-      _service.showNotification(testNotif);
-    }
-  }
-
-  void addTestNotification() {
-    simulateEvent('ai_complete');
   }
 }

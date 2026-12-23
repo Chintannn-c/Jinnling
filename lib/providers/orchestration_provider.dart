@@ -6,6 +6,9 @@ import '../services/orchestration_service.dart';
 class OrchestrationProvider extends ChangeNotifier {
   final OrchestrationService _service = OrchestrationService();
   Timer? _pollTimer;
+  AppLifecycleListener? _lifecycle;
+  bool _inFlight = false;
+  bool _appVisible = true;
   DateTime? lastRefreshed;
   int _refreshIntervalSeconds = 5;
 
@@ -40,11 +43,24 @@ class OrchestrationProvider extends ChangeNotifier {
 
   void setToken(String? token) => _service.setToken(token);
 
-  /// Start auto-polling with the configured interval
+  /// Start auto-polling with the configured interval (pauses when app is backgrounded)
   void startPolling() {
     _pollTimer?.cancel();
+    _lifecycle ??= AppLifecycleListener(
+      onStateChange: (state) {
+        _appVisible = state == AppLifecycleState.resumed;
+        if (!_appVisible) {
+          _pollTimer?.cancel();
+          _pollTimer = null;
+        } else if (_pollTimer == null) {
+          startPolling();
+        }
+      },
+    );
     refresh(); // Immediate first fetch
-    _pollTimer = Timer.periodic(Duration(seconds: _refreshIntervalSeconds), (_) => refresh());
+    _pollTimer = Timer.periodic(Duration(seconds: _refreshIntervalSeconds), (_) {
+      if (_appVisible) refresh();
+    });
   }
 
   void setRefreshInterval(int seconds) {
@@ -62,6 +78,8 @@ class OrchestrationProvider extends ChangeNotifier {
   }
 
   Future<void> refresh() async {
+    if (_inFlight) return;
+    _inFlight = true;
     try {
       final results = await Future.wait([
         _service.getStats(),
@@ -81,6 +99,8 @@ class OrchestrationProvider extends ChangeNotifier {
       lastRefreshed = DateTime.now();
     } catch (e) {
       error = e.toString();
+    } finally {
+      _inFlight = false;
     }
     notifyListeners();
   }
@@ -94,6 +114,7 @@ class OrchestrationProvider extends ChangeNotifier {
   @override
   void dispose() {
     stopPolling();
+    _lifecycle?.dispose();
     _service.dispose();
     super.dispose();
   }

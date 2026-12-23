@@ -106,6 +106,9 @@ class ControllableStreamService implements AiStreamService {
     Map<String, String>? customApiKeys,
     bool planMode = false,
     bool deepMode = false,
+    bool webSearch = false,
+    String? requestId,
+    bool skipSaveUserMessage = false,
   }) {
     streamCalls++;
     cancelled = false;
@@ -153,7 +156,7 @@ class FakeAuthProvider extends ChangeNotifier implements AuthProvider {
   @override
   User? get user => User(
         userId: 'user-1',
-        email: 'dev@codegenie.app',
+        email: 'dev@jinnling.app',
         fullName: 'Test Developer',
         token: 'test-token',
       );
@@ -183,6 +186,28 @@ class FakeSettingsProvider extends ChangeNotifier implements SettingsProvider {
   double get temperature => 0.7;
   @override
   double get maxTokens => 2048;
+  @override
+  int get selectedFont => 0;
+  @override
+  String get editorFontFamily => 'JetBrains Mono';
+  @override
+  double get fontSize => 14.0;
+  @override
+  int get tabSize => 2;
+  @override
+  bool get wordWrap => true;
+  @override
+  bool get autoSave => false;
+  @override
+  bool get minimap => false;
+  @override
+  bool get vimMode => false;
+  @override
+  bool get aiSuggestions => false;
+  @override
+  bool get linting => false;
+  @override
+  bool get formatOnSave => false;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -275,7 +300,7 @@ void main() {
       await tester.pump();
 
       // Empty state shows 3 clickable suggestion chips
-      expect(find.text('What can I help you build?'), findsOneWidget);
+      expect(find.text('Hello from Jinnling'), findsOneWidget);
       expect(find.byType(ActionChip), findsNWidgets(3));
 
       // Enter text in composer TextField and submit
@@ -300,7 +325,7 @@ void main() {
       streamService.controller!.add(
         StreamChunk(text: ' guide**\n\n```dart\nvoid hi() {', done: false),
       );
-      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 60));
       expect(find.text('dart'), findsOneWidget);
 
       // Finish stream
@@ -365,7 +390,7 @@ void main() {
       streamService.controller!.add(StreamChunk(text: 'Chunk 2 ', done: false));
       await tester.pump(const Duration(milliseconds: 40));
       streamService.controller!.add(StreamChunk(text: 'Chunk 3', done: false));
-      await tester.pump(const Duration(milliseconds: 40));
+      await tester.pump(const Duration(milliseconds: 60));
 
       // Neither ListView nor completed MessageBubbles rebuilt per chunk
       final listAfterChunks = tester.widget<ListView>(find.byType(ListView));

@@ -565,6 +565,178 @@ class ApiService {
     return jsonDecode(response.body);
   }
 
+  /// Edit a user message in a chat (truncates reply + later messages atomically on server)
+  Future<Map<String, dynamic>> editMessage(String chatId, String messageId, String content) async {
+    final response = await _client.patch(
+      _uri('/api/chats/$chatId/messages/$messageId'),
+      headers: _headers,
+      body: jsonEncode({'content': content}),
+    );
+    if (response.statusCode != 200) {
+      throw Exception('Failed to edit message: ${response.body}');
+    }
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  /// Unsend (soft-delete) a user message, its reply, and every later message
+  Future<Map<String, dynamic>> deleteMessage(String chatId, String messageId) async {
+    final response = await _client.delete(
+      _uri('/api/chats/$chatId/messages/$messageId'),
+      headers: _headers,
+    );
+    if (response.statusCode != 200) {
+      throw Exception('Failed to unsend message: ${response.body}');
+    }
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  /// Persist thumbs up/down feedback (-1, 0, 1) for a message (best-effort)
+  Future<void> saveMessageFeedback(String chatId, String messageId, int feedback) async {
+    try {
+      await _client.post(
+        _uri('/api/chats/$chatId/messages/$messageId/feedback'),
+        headers: _headers,
+        body: jsonEncode({'feedback': feedback}),
+      );
+    } catch (_) {}
+  }
+
+  /// Assign or clear a folder on a chat
+  Future<Map<String, dynamic>> setChatFolder(String chatId, String? folder) async {
+    final response = await _client.patch(
+      _uri('/api/chats/$chatId/folder'),
+      headers: _headers,
+      body: jsonEncode({'folder': folder}),
+    );
+    if (response.statusCode != 200) {
+      throw Exception('Failed to update folder: ${response.body}');
+    }
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  /// Search the web via Tavily (server-side API key)
+  Future<List<Map<String, dynamic>>> webSearch(String query, {int maxResults = 5}) async {
+    final response = await _client.post(
+      _uri(ApiConfig.webSearch),
+      headers: _headers,
+      body: jsonEncode({'query': query, 'max_results': maxResults}),
+    );
+    if (response.statusCode != 200) {
+      throw Exception(_parseErrorDetail(response.body, 'Web search failed'));
+    }
+    final data = jsonDecode(response.body) as Map<String, dynamic>;
+    return List<Map<String, dynamic>>.from(data['results'] ?? []);
+  }
+
+  /// Transcribe recorded audio via Groq Whisper (works on both web & Android)
+  Future<String> transcribeAudio(
+    Uint8List bytes, {
+    String filename = 'audio.webm',
+    String? language,
+  }) async {
+    final request = http.MultipartRequest('POST', _uri(ApiConfig.voiceTranscribe));
+    request.headers.addAll({
+      if (_token != null) 'Authorization': 'Bearer $_token',
+      'Bypass-Tunnel-Reminder': 'true',
+      'ngrok-skip-browser-warning': 'true',
+    });
+    if (language != null && language.trim().isNotEmpty) {
+      request.fields['language'] = language.trim();
+    }
+    request.files.add(http.MultipartFile.fromBytes('file', bytes, filename: filename));
+    final streamed = await _client.send(request);
+    final response = await http.Response.fromStream(streamed);
+    if (response.statusCode != 200) {
+      throw Exception(_parseErrorDetail(response.body, 'Voice transcription failed'));
+    }
+    final data = jsonDecode(response.body) as Map<String, dynamic>;
+    return (data['text'] ?? '').toString().trim();
+  }
+
+  /// Create a support ticket for human handoff
+  Future<Map<String, dynamic>> createSupportTicket({
+    required String subject,
+    required String description,
+    String category = 'general',
+    String priority = 'normal',
+    String? chatId,
+  }) async {
+    final response = await _client.post(
+      _uri(ApiConfig.supportTickets),
+      headers: _headers,
+      body: jsonEncode({
+        'subject': subject,
+        'description': description,
+        'category': category,
+        'priority': priority,
+        if (chatId != null && chatId.isNotEmpty) 'chat_id': chatId,
+      }),
+    );
+    if (response.statusCode != 201 && response.statusCode != 200) {
+      throw Exception(_parseErrorDetail(response.body, 'Could not create ticket'));
+    }
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  /// List caller's support tickets or the staff queue
+  Future<Map<String, dynamic>> fetchSupportTickets({
+    String scope = 'mine',
+    String? status,
+    int limit = 20,
+    int skip = 0,
+  }) async {
+    final params = <String, String>{
+      'scope': scope,
+      'limit': limit.toString(),
+      'skip': skip.toString(),
+      if (status != null && status.isNotEmpty) 'status': status,
+    };
+    final response = await _client.get(
+      _uri(ApiConfig.supportTickets, params),
+      headers: _headers,
+    );
+    if (response.statusCode != 200) {
+      throw Exception(_parseErrorDetail(response.body, 'Could not load tickets'));
+    }
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  /// Append a reply to a support ticket
+  Future<Map<String, dynamic>> replySupportTicket(String ticketId, String body) async {
+    final response = await _client.post(
+      _uri('${ApiConfig.supportTickets}/$ticketId/messages'),
+      headers: _headers,
+      body: jsonEncode({'body': body}),
+    );
+    if (response.statusCode != 200) {
+      throw Exception(_parseErrorDetail(response.body, 'Could not send reply'));
+    }
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  /// Update support ticket status
+  Future<Map<String, dynamic>> updateSupportTicketStatus(String ticketId, String status) async {
+    final response = await _client.patch(
+      _uri('${ApiConfig.supportTickets}/$ticketId/status'),
+      headers: _headers,
+      body: jsonEncode({'status': status}),
+    );
+    if (response.statusCode != 200) {
+      throw Exception(_parseErrorDetail(response.body, 'Could not update status'));
+    }
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  String _parseErrorDetail(String rawBody, String fallback) {
+    try {
+      final decoded = jsonDecode(rawBody);
+      if (decoded is Map && decoded['detail'] is String) {
+        return decoded['detail'] as String;
+      }
+    } catch (_) {}
+    return fallback;
+  }
+
   void dispose() {
     _client.close();
   }

@@ -19,6 +19,7 @@ class ChatSummary(BaseModel):
     created_at: datetime
     updated_at: datetime
     message_count: int = 0
+    folder: str | None = None
 
 
 class MessageItem(BaseModel):
@@ -28,6 +29,10 @@ class MessageItem(BaseModel):
     content: str
     type: str = "generate"
     language: str = "python"
+    edited: bool = False
+    edited_at: datetime | None = None
+    feedback: int = 0
+    usage: dict | None = None
     timestamp: datetime
 
 

@@ -11,7 +11,7 @@ from app.config import get_settings
 from app.database import connect_to_mongo, close_mongo_connection, get_db, get_database
 from app.routes.deps import get_current_user_id, hash_token
 from app.services.task_engine import task_engine
-from app.routes import chat, history, upload, auth, execution, planning, sync, security, critic
+from app.routes import chat, history, upload, auth, notifications, storage, execution, planning, sync, security, critic, editor, analytics, tools, support
 from app.services.socket_manager import manager as socket_manager
 from app.logging_config import setup_logging
 from app.middleware import ProductionSecurityMiddleware, RateLimitMiddleware
@@ -91,11 +91,53 @@ async def lifespan(app: FastAPI):
     heartbeat_task = asyncio.create_task(heartbeat())
     logger.info("✅ [STARTUP] Heartbeat system: ACTIVE")
 
+    redis_sub_task = None
+    if getattr(app.state, "redis", None) and app.state.redis._redis is not None:
+        async def _redis_pubsub_listener():
+            import json as _json
+            from app.services.llm_gateway import STREAM_CANCEL_CHANNEL, active_streams
+            pubsub = app.state.redis._redis.pubsub()
+            try:
+                await pubsub.subscribe(STREAM_CANCEL_CHANNEL)
+                await pubsub.psubscribe("notifications:user:*")
+                async for message in pubsub.listen():
+                    mtype = message.get("type")
+                    if mtype not in ("message", "pmessage"):
+                        continue
+                    channel = str(message.get("channel") or "")
+                    try:
+                        data = _json.loads(message.get("data") or "{}")
+                    except Exception:
+                        continue
+                    if channel == STREAM_CANCEL_CHANNEL:
+                        cid = data.get("chat_id")
+                        ev = active_streams.get(cid) if cid else None
+                        if ev is not None:
+                            ev.set()
+                    elif channel.startswith("notifications:user:"):
+                        uid = channel.split("notifications:user:", 1)[1]
+                        if uid:
+                            await socket_manager.broadcast_to_user(uid, data)
+            except asyncio.CancelledError:
+                pass
+            except Exception as exc:
+                logger.warning("Redis pubsub listener stopped: %s", exc)
+            finally:
+                try:
+                    await pubsub.close()
+                except Exception:
+                    pass
+
+        redis_sub_task = asyncio.create_task(_redis_pubsub_listener())
+        logger.info("✅ [STARTUP] Redis Pub/Sub cross-worker sync: ACTIVE")
+
     logger.info("🚀 [STARTUP] COMPLETE: Jinnling 2.0 — Collaborative Multi-Agent Engine ready.")
     yield
     # Shutdown
     logger.info("🛑 [SHUTDOWN] Cleanup initiated.")
     heartbeat_task.cancel()
+    if redis_sub_task is not None:
+        redis_sub_task.cancel()
     await task_engine.stop()
     await close_mongo_connection()
     shutdown_tracing()
@@ -257,11 +299,17 @@ app.include_router(chat.router)
 app.include_router(history.router)
 app.include_router(upload.router)
 app.include_router(auth.router)
+app.include_router(notifications.router)
+app.include_router(storage.router)
 app.include_router(execution.router)
 app.include_router(planning.router)
 app.include_router(sync.router)
 app.include_router(security.router)
 app.include_router(critic.router)
+app.include_router(editor.router)
+app.include_router(analytics.router)
+app.include_router(tools.router)
+app.include_router(support.router)
 
 @app.websocket("/ws/{user_id}")
 async def websocket_endpoint(websocket: WebSocket, user_id: str, token: str | None = None):

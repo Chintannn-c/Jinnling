@@ -13,6 +13,7 @@ import '../providers/theme_provider.dart';
 import '../providers/settings_provider.dart';
 import '../theme/app_palette.dart';
 import '../widgets/chat_list_tile.dart';
+import '../widgets/floating_mascot.dart';
 import '../widgets/message_bubble.dart';
 import '../widgets/chat_input.dart';
 import '../widgets/attachment_button.dart';
@@ -40,6 +41,7 @@ class _ChatScreenState extends State<ChatScreen>
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   bool _showScrollButton = false;
   bool _isAtBottom = true;
+  int _lastMessageCount = 0;
   bool _showRightPanel = false;
   bool _isSidebarOpen = true;
   bool _showSearchPanel = false;
@@ -594,9 +596,10 @@ class _ChatScreenState extends State<ChatScreen>
                 ),
             ],
           ),
-          Consumer<ChatProvider>(
-            builder: (context, cp, _) {
-              if (!cp.isSessionExpired) return const SizedBox.shrink();
+          Selector<ChatProvider, bool>(
+            selector: (_, cp) => cp.isSessionExpired,
+            builder: (context, isSessionExpired, _) {
+              if (!isSessionExpired) return const SizedBox.shrink();
               return Positioned.fill(
                 child: Container(
                   color: Colors.black.withValues(alpha: 0.5),
@@ -866,23 +869,17 @@ class _ChatScreenState extends State<ChatScreen>
             padding: const EdgeInsets.fromLTRB(20, 24, 20, 16),
             child: Row(
               children: [
-                Container(
-                  padding: const EdgeInsets.all(6),
-                  decoration: BoxDecoration(
-                    color: palette.chipSurface,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: palette.border),
-                  ),
-                  child: Image.asset(
-                    'assets/icon/jinnling_icon.png',
-                    width: 22,
-                    height: 22,
-                    fit: BoxFit.contain,
-                    errorBuilder: (_, _, _) => Icon(
-                      Icons.auto_awesome_rounded,
-                      size: 18,
-                      color: palette.accent,
-                    ),
+                Image.asset(
+                  'assets/icon/jinnling_adaptive_foreground.png',
+                  width: 32,
+                  height: 32,
+                  cacheWidth: 96,
+                  cacheHeight: 96,
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, _, _) => Icon(
+                    Icons.auto_awesome_rounded,
+                    size: 20,
+                    color: palette.accent,
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -1146,9 +1143,15 @@ class _ChatScreenState extends State<ChatScreen>
     AppPalette palette,
   ) {
     if (!cp.isLoading && cp.messages.isNotEmpty) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _scrollToBottom();
-      });
+      final hasNewMessage = cp.messages.length != _lastMessageCount;
+      _lastMessageCount = cp.messages.length;
+      if (hasNewMessage) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _scrollToBottom();
+        });
+      }
+    } else if (cp.messages.isEmpty) {
+      _lastMessageCount = 0;
     }
 
     final showOrchestratingInline =
@@ -1284,28 +1287,10 @@ class _ChatScreenState extends State<ChatScreen>
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                color: palette.surface,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: palette.border),
-              ),
-              padding: const EdgeInsets.all(8),
-              child: Image.asset(
-                'assets/icon/jinnling_icon.png',
-                fit: BoxFit.contain,
-                errorBuilder: (_, _, _) => Icon(
-                  Icons.auto_awesome_rounded,
-                  color: palette.accent,
-                  size: 24,
-                ),
-              ),
-            ),
-            const SizedBox(height: 20),
+            const FloatingMascot(),
+            const SizedBox(height: 16),
             Text(
-              'What can I help you build?',
+              'Hello from Jinnling',
               textAlign: TextAlign.center,
               style: GoogleFonts.sourceSerif4(
                 fontSize: 26,
@@ -1573,11 +1558,15 @@ class _OrchestrationTelemetryTab extends StatelessWidget {
                 _buildHUDCard(
                   palette: palette,
                   title: 'Agents',
-                  child: Consumer<ChatProvider>(
-                    builder: (_, cp, _) {
+                  child: Selector<ChatProvider, ({bool plan, bool deep})>(
+                    selector: (_, cp) => (
+                      plan: cp.isMissionMode,
+                      deep: cp.useParallelOrchestration,
+                    ),
+                    builder: (_, modes, _) {
                       final activePills = <Widget>[
-                        if (cp.isMissionMode) const AppPill(label: 'Planner'),
-                        if (cp.useParallelOrchestration) ...const [
+                        if (modes.plan) const AppPill(label: 'Planner'),
+                        if (modes.deep) ...const [
                           AppPill(label: 'Architect'),
                           AppPill(label: 'Coder'),
                           AppPill(label: 'Auditor'),

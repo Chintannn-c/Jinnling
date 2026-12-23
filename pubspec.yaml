@@ -30,11 +30,9 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  cupertino_icons: ^1.0.8
   http: ^1.2.0
   provider: ^6.1.0
   flutter_highlight: ^0.7.0
-  highlight: ^0.7.0
   google_fonts: ^6.2.0
   uuid: ^4.4.0
   intl: ^0.19.0
@@ -42,21 +40,21 @@ dependencies:
   file_picker: ^8.0.3
   path: ^1.9.0
   firebase_core: ^3.10.1
-  firebase_analytics: ^11.4.1
   
   # New: Animations & Auth Utilities
   flutter_animate: ^4.5.2
   google_sign_in: ^6.2.1
   flutter_secure_storage: ^9.0.0
   flutter_markdown: ^0.7.3+1
-  shimmer: ^3.0.0
   web_socket_channel: ^3.0.1
-  flutter_spinkit: ^5.2.2
   flutter_local_notifications: ^21.0.0
   hive_flutter: ^1.1.0
   hive: ^2.2.3
   webview_flutter: ^4.8.0
   url_launcher: ^6.3.0
+  web: ^1.1.0
+  flutter_tts: ^4.2.5
+  record: ^7.2.0
 
 dev_dependencies:
   flutter_test:
@@ -100,6 +98,16 @@ flutter:
   # To add assets to your application, add an assets section, like this:
   assets:
     - assets/icon/
+    - assets/monaco/
+    - assets/monaco/vs/
+    - assets/monaco/vs/assets/
+    - assets/monaco/vs/basic-languages/
+    - assets/monaco/vs/editor/
+    - assets/monaco/vs/language/
+    - assets/monaco/vs/language/css/
+    - assets/monaco/vs/language/html/
+    - assets/monaco/vs/language/json/
+    - assets/monaco/vs/language/typescript/
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

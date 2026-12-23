@@ -189,6 +189,9 @@ abstract class AiStreamService {
     Map<String, String>? customApiKeys,
     bool planMode = false,
     bool deepMode = false,
+    bool webSearch = false,
+    String? requestId,
+    bool skipSaveUserMessage = false,
   });
 
   Stream<StreamChunk> resumeStream({required String chatId});
@@ -386,6 +389,9 @@ class StreamService implements AiStreamService {
     Map<String, String>? customApiKeys,
     bool planMode = false,
     bool deepMode = false,
+    bool webSearch = false,
+    String? requestId,
+    bool skipSaveUserMessage = false,
   }) {
     return _openStream(
       path: ApiConfig.stream,
@@ -402,6 +408,9 @@ class StreamService implements AiStreamService {
         'provider': provider,
         'plan_mode': planMode,
         'deep_mode': deepMode,
+        if (webSearch) 'web_search': true,
+        'request_id': ?requestId,
+        if (skipSaveUserMessage) 'skip_save_user_message': true,
         'model_name': ?modelName,
         if (fileIds != null && fileIds.isNotEmpty) 'file_ids': fileIds,
         'temperature': ?temperature,

@@ -1,4 +1,5 @@
 import os
+import asyncio
 import logging
 from typing import List, Dict, Any
 try:
@@ -8,15 +9,16 @@ except ImportError:
     chromadb = None
 
 try:
-    import PyPDF2
+    from pypdf import PdfReader
     import pytesseract
     from PIL import Image
 except ImportError:
-    PyPDF2 = None
+    PdfReader = None
     pytesseract = None
     Image = None
 
 from app.config import get_settings
+from app.services.chroma_client import get_chroma_client
 
 logger = logging.getLogger(__name__)
 
@@ -27,19 +29,20 @@ class IndexerService:
         self.db_path = os.path.join(self.settings.ARTIFACTS_PATH, "chroma_db")
         self.client = None
         self.collection = None
-        
+
         if chromadb:
             try:
-                self.client = chromadb.PersistentClient(path=self.db_path)
+                self.client = get_chroma_client()
+                if self.client is None:
+                    return
                 # Using a default lightweight embedding function
                 self.ef = embedding_functions.DefaultEmbeddingFunction()
                 self.collection = self.client.get_or_create_collection(
                     name="workspace_index",
                     embedding_function=self.ef
                 )
-                logger.info(f"🧠 Workspace Indexer Initialized at: {self.db_path}")
             except Exception as e:
-                logger.error(f"❌ Failed to initialize ChromaDB: {e}")
+                logger.error(f"❌ Failed to initialize ChromaDB workspace_index: {e}")
 
     async def index_workspace(self):
         """Recursively scans and indexes the workspace."""
@@ -49,44 +52,43 @@ class IndexerService:
         logger.info("🔍 Starting workspace indexing...")
         
         count = 0
-        for root, dirs, files in os.walk(self.workspace_root):
-            # Skip noise
-            dirs[:] = [d for d in dirs if not d.startswith('.') and d not in ['node_modules', 'build', '__pycache__', 'ios', 'android']]
-            
-            for file in files:
-                if file.endswith(('.dart', '.py', '.js', '.ts', '.html', '.css', '.md', '.pdf', '.png', '.jpg', '.jpeg')):
-                    file_path = os.path.join(root, file)
-                    rel_path = os.path.relpath(file_path, self.workspace_root)
+        def _collect_paths():
+            found = []
+            for root, dirs, files in os.walk(self.workspace_root):
+                dirs[:] = [d for d in dirs if not d.startswith('.') and d not in ['node_modules', 'build', '__pycache__', 'ios', 'android']]
+                for file in files:
+                    if file.endswith(('.dart', '.py', '.js', '.ts', '.html', '.css', '.md', '.pdf', '.docx', '.png', '.jpg', '.jpeg')):
+                        found.append((file, os.path.join(root, file)))
+            return found
+
+        for file, file_path in await asyncio.to_thread(_collect_paths):
+            rel_path = os.path.relpath(file_path, self.workspace_root)
+            try:
+                from app.services import file_service
+                content = ""
+                if file.endswith(('.dart', '.py', '.js', '.ts', '.html', '.css', '.md', '.pdf', '.docx')):
+                    content = await file_service.read_file_content(file_path)
+                # Image Files (OCR)
+                elif file.endswith(('.png', '.jpg', '.jpeg')) and pytesseract and Image:
+                    content = await asyncio.to_thread(self._extract_image_text, file_path)
                     
-                    try:
-                        content = ""
-                        # Text Files
-                        if file.endswith(('.dart', '.py', '.js', '.ts', '.html', '.css', '.md')):
-                            with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
-                                content = f.read()
-                        # PDF Files
-                        elif file.endswith('.pdf') and PyPDF2:
-                            content = self._extract_pdf_text(file_path)
-                        # Image Files (OCR)
-                        elif file.endswith(('.png', '.jpg', '.jpeg')) and pytesseract and Image:
-                            content = self._extract_image_text(file_path)
-                            
-                        if not content.strip():
-                            continue
-                            
-                        # Split large files into chunks
-                        chunks = self._chunk_text(content)
-                        
-                        for i, chunk in enumerate(chunks):
-                            chunk_id = f"{rel_path}_chunk_{i}"
-                            self.collection.upsert(
-                                documents=[chunk],
-                                metadatas=[{"scope": "workspace", "path": rel_path, "chunk": i}],
-                                ids=[chunk_id]
-                            )
-                        count += 1
-                    except Exception as e:
-                        logger.warning(f"⚠️ Failed to index {rel_path}: {e}")
+                if not content.strip():
+                    continue
+                    
+                # Split large files into chunks
+                chunks = self._chunk_text(content)
+                
+                for i, chunk in enumerate(chunks):
+                    chunk_id = f"{rel_path}_chunk_{i}"
+                    await asyncio.to_thread(
+                        self.collection.upsert,
+                        documents=[chunk],
+                        metadatas=[{"scope": "workspace", "path": rel_path, "chunk": i}],
+                        ids=[chunk_id]
+                    )
+                count += 1
+            except Exception as e:
+                logger.warning(f"⚠️ Failed to index {rel_path}: {e}")
 
         logger.info(f"✅ Indexed {count} files in workspace.")
         return {"status": "success", "files_indexed": count}
@@ -112,16 +114,17 @@ class IndexerService:
             # Simulate slight delay to avoid blocking event loop completely
             await asyncio.sleep(0.1)
             
-            # Text Files
-            if file_path.endswith(('.dart', '.py', '.js', '.ts', '.html', '.css', '.md', '.txt', '.json', '.yaml', '.yml', '.cpp', '.c', '.java', '.go', '.rs')):
-                with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
-                    content = f.read()
-            # PDF Files
-            elif file_path.endswith('.pdf') and PyPDF2:
-                content = self._extract_pdf_text(file_path)
+            # Extract readable text via shared file_service (handles text/code, PDF, DOCX, OCR)
+            from app.services import file_service
+            if file_path.lower().endswith((
+                '.dart', '.py', '.js', '.ts', '.html', '.css', '.md', '.txt',
+                '.json', '.yaml', '.yml', '.cpp', '.c', '.java', '.go', '.rs',
+                '.pdf', '.docx', '.csv', '.xml', '.sql', '.log',
+            )):
+                content = await file_service.read_file_content(file_path)
             # Image Files
-            elif file_path.endswith(('.png', '.jpg', '.jpeg')) and pytesseract and Image:
-                content = self._extract_image_text(file_path)
+            elif file_path.lower().endswith(('.png', '.jpg', '.jpeg')) and pytesseract and Image:
+                content = await asyncio.to_thread(self._extract_image_text, file_path)
 
             if not content.strip():
                 if task_id:
@@ -138,7 +141,8 @@ class IndexerService:
 
             for i, chunk in enumerate(chunks):
                 chunk_id = f"user_{user_id}_file_{file_id}_chunk_{i}"
-                self.collection.upsert(
+                await asyncio.to_thread(
+                    self.collection.upsert,
                     documents=[chunk],
                     metadatas=[{"scope": "user_file", "user_id": user_id, "file_id": file_id, "path": rel_path, "chunk": i}],
                     ids=[chunk_id]
@@ -159,13 +163,13 @@ class IndexerService:
         return [text[i:i+size] for i in range(0, len(text), size)]
 
     def _extract_pdf_text(self, file_path: str) -> str:
-        """Extracts text from a PDF file using PyPDF2."""
+        """Extracts text from a PDF file using pypdf."""
         text = ""
         try:
             with open(file_path, 'rb') as f:
-                reader = PyPDF2.PdfReader(f)
+                reader = PdfReader(f)
                 for page in reader.pages:
-                    text += page.extract_text() + "\n"
+                    text += (page.extract_text() or "") + "\n"
         except Exception as e:
             logger.error(f"PDF Extraction Error: {e}")
         return text
@@ -182,18 +186,26 @@ class IndexerService:
             logger.error(f"OCR Extraction Error: {e}")
         return text
 
-    async def search_context(self, query: str, limit: int = 5, user_id: str | None = None) -> List[Dict[str, Any]]:
-        """Searches for relevant code snippets scoped to workspace and optionally the requesting user."""
+    async def search_context(
+        self,
+        query: str,
+        limit: int = 5,
+        user_id: str | None = None,
+        include_workspace: bool = True,
+    ) -> List[Dict[str, Any]]:
+        """Searches for relevant code snippets scoped to the user (and optionally shared workspace)."""
         if not self.collection:
             return []
 
         try:
-            where_filter = (
-                {"$or": [{"scope": "workspace"}, {"user_id": user_id}]}
-                if user_id
-                else {"scope": "workspace"}
-            )
-            results = self.collection.query(
+            if user_id and not include_workspace:
+                where_filter = {"user_id": user_id}
+            elif user_id:
+                where_filter = {"$or": [{"scope": "workspace"}, {"user_id": user_id}]}
+            else:
+                where_filter = {"scope": "workspace"}
+            results = await asyncio.to_thread(
+                self.collection.query,
                 query_texts=[query],
                 n_results=limit,
                 where=where_filter,
@@ -216,6 +228,61 @@ class IndexerService:
         except Exception as e:
             logger.error(f"❌ Search Error: {e}")
             return []
+
+    async def search_file_context(
+        self,
+        query: str,
+        user_id: str,
+        file_id: str,
+        limit: int = 6,
+    ) -> List[Dict[str, Any]]:
+        """Retrieve relevant chunks strictly from one user-owned uploaded file."""
+        if not self.collection or not query:
+            return []
+        try:
+            results = await asyncio.to_thread(
+                self.collection.query,
+                query_texts=[query],
+                n_results=limit,
+                where={"$and": [{"user_id": user_id}, {"file_id": file_id}]},
+            )
+            docs = (results.get("documents") or [[]])[0]
+            metas = (results.get("metadatas") or [[]])[0]
+            return [
+                {
+                    "content": doc,
+                    "path": (metas[i] if i < len(metas) else {}).get("path", file_id),
+                }
+                for i, doc in enumerate(docs)
+                if doc
+            ]
+        except Exception as e:
+            logger.warning(f"File-scoped search error for {file_id}: {e}")
+            return []
+
+    async def delete_file_vectors(self, user_id: str, file_id: str) -> None:
+        """Delete indexed chunks for one uploaded file."""
+        if not self.collection:
+            return
+        try:
+            await asyncio.to_thread(
+                self.collection.delete,
+                where={"$and": [{"user_id": user_id}, {"file_id": file_id}]},
+            )
+        except Exception as e:
+            logger.warning(f"Failed to delete file vectors for {file_id}: {e}")
+
+    async def delete_user_file_vectors(self, user_id: str) -> None:
+        """Delete all indexed file chunks belonging to a user."""
+        if not self.collection:
+            return
+        try:
+            await asyncio.to_thread(
+                self.collection.delete,
+                where={"user_id": user_id},
+            )
+        except Exception as e:
+            logger.warning(f"Failed to delete user file vectors for {user_id}: {e}")
 
 # Singleton instance
 indexer = IndexerService()

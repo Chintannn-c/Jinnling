@@ -7,10 +7,9 @@ import '../widgets/design/app_primitives.dart';
 import '../widgets/settings/glow_icon.dart';
 import 'settings/about_page.dart';
 import 'settings/account_page.dart';
-import 'settings/ai_settings_page.dart';
-import 'settings/api_integrations_page.dart';
 import 'settings/appearance_page.dart';
 import 'settings/editor_page.dart';
+import 'settings/help_faq_page.dart';
 import 'settings/notifications_page.dart';
 import 'settings/privacy_security_page.dart';
 import 'settings/storage_page.dart';
@@ -106,12 +105,6 @@ class SettingsScreen extends StatelessWidget {
                 onTap: () => _push(context, const AccountPage()),
               ),
               _SettingsNavItem(
-                icon: Icons.auto_awesome_outlined,
-                title: 'AI & Models',
-                subtitle: 'Default model, temperature, reasoning mode',
-                onTap: () => _push(context, const AiSettingsPage()),
-              ),
-              _SettingsNavItem(
                 icon: Icons.code_rounded,
                 title: 'Code Editor',
                 subtitle: 'Font size, indentation, syntax preferences',
@@ -135,12 +128,6 @@ class SettingsScreen extends StatelessWidget {
                 subtitle: 'Push alerts, quiet hours, webhooks',
                 onTap: () => _push(context, const NotificationsPage()),
               ),
-              _SettingsNavItem(
-                icon: Icons.hub_outlined,
-                title: 'API & Integrations',
-                subtitle: 'Provider keys, backend endpoint, tools',
-                onTap: () => _push(context, const ApiIntegrationsPage()),
-              ),
             ],
           ),
 
@@ -158,6 +145,12 @@ class SettingsScreen extends StatelessWidget {
                 title: 'Privacy & Security',
                 subtitle: 'Telemetry, audit logs, workspace boundaries',
                 onTap: () => _push(context, const PrivacySecurityPage()),
+              ),
+              _SettingsNavItem(
+                icon: Icons.help_outline_rounded,
+                title: 'Help & FAQ',
+                subtitle: 'Quick start guide and common questions',
+                onTap: () => _push(context, const HelpFaqPage()),
               ),
               _SettingsNavItem(
                 icon: Icons.info_outline_rounded,
