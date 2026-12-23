@@ -33,6 +33,16 @@ stream_buffers: Dict[str, List[str]] = {}
 STREAM_CANCEL_CHANNEL = "stream:cancel"
 
 
+async def _close_gen(gen) -> None:
+    """Explicitly close an async generator so upstream HTTP streams abort immediately."""
+    aclose = getattr(gen, "aclose", None)
+    if aclose is not None:
+        try:
+            await aclose()
+        except Exception as exc:
+            logger.debug("Stream generator aclose warning: %s", exc)
+
+
 async def cancel_stream(chat_id: str) -> bool:
     """Cancel an active stream locally and broadcast cancellation via Redis Pub/Sub for multi-worker setups."""
     local_hit = False
@@ -410,10 +420,22 @@ async def stream_with_failover(
                     async def _deep_stream_gen():
                         try:
                             while True:
-                                item = await event_queue.get()
+                                try:
+                                    item = await asyncio.wait_for(event_queue.get(), timeout=5.0)
+                                except asyncio.TimeoutError:
+                                    # Keep SSE alive during parallel role waits / synthesis.
+                                    yield {
+                                        "kind": "event",
+                                        "data": {"type": "ping", "timestamp": time.time()},
+                                    }
+                                    continue
                                 if item is sentinel:
                                     break
                                 yield item
+                            if pump_task.done() and not pump_task.cancelled():
+                                exc = pump_task.exception()
+                                if exc is not None:
+                                    raise exc
                         finally:
                             if not pump_task.done():
                                 pump_task.cancel()
@@ -509,37 +531,42 @@ async def stream_with_failover(
                 else:
                     raise ValueError(f"Unsupported provider: {active_provider}")
 
-                async for chunk in stream:
-                    if cancel_event.is_set():
-                        logger.info(f"🛑 [STREAM CONTROL] Stream cancellation triggered in primary provider for chat {chat_id}")
-                        break
+                try:
+                    async for chunk in stream:
+                        if cancel_event.is_set():
+                            logger.info(f"🛑 [STREAM CONTROL] Stream cancellation triggered in primary provider for chat {chat_id}")
+                            break
 
-                    if isinstance(chunk, dict) and chunk.get("kind") == "event":
-                        evt = dict(chunk.get("data") or {})
-                        if evt.get("type") == "agent_status" and evt.get("role"):
-                            rec = {
-                                "role": str(evt["role"]),
-                                "state": str(evt.get("state") or "waiting"),
-                            }
-                            if evt.get("error"):
-                                rec["error"] = str(evt["error"])
-                            saved_agent_statuses_map[str(evt["role"])] = rec
-                        evt.setdefault("text", "")
-                        evt.setdefault("done", False)
-                        yield ServerSentEvent(data=json.dumps(evt))
-                        continue
-                    if isinstance(chunk, dict) and chunk.get("kind") == "chunk":
-                        chunk = chunk.get("data") or ""
-                    if not chunk:
-                        continue
+                        if isinstance(chunk, dict) and chunk.get("kind") == "event":
+                            evt = dict(chunk.get("data") or {})
+                            if evt.get("type") == "agent_status" and evt.get("role"):
+                                rec = {
+                                    "role": str(evt["role"]),
+                                    "state": str(evt.get("state") or "waiting"),
+                                }
+                                if evt.get("detail"):
+                                    rec["detail"] = str(evt["detail"])[:220]
+                                if evt.get("error"):
+                                    rec["error"] = str(evt["error"])
+                                saved_agent_statuses_map[str(evt["role"])] = rec
+                            evt.setdefault("text", "")
+                            evt.setdefault("done", False)
+                            yield ServerSentEvent(data=json.dumps(evt))
+                            continue
+                        if isinstance(chunk, dict) and chunk.get("kind") == "chunk":
+                            chunk = chunk.get("data") or ""
+                        if not chunk:
+                            continue
 
-                    if time.time() - last_heartbeat > 5.0:
-                        yield ServerSentEvent(data=json.dumps({"type": "ping", "timestamp": time.time()}))
-                        last_heartbeat = time.time()
+                        if time.time() - last_heartbeat > 5.0:
+                            yield ServerSentEvent(data=json.dumps({"type": "ping", "timestamp": time.time()}))
+                            last_heartbeat = time.time()
 
-                    full_response.append(chunk)
-                    stream_buffers[chat_id].append(chunk)
-                    yield ServerSentEvent(data=json.dumps({"text": chunk, "done": False}))
+                        full_response.append(chunk)
+                        stream_buffers[chat_id].append(chunk)
+                        yield ServerSentEvent(data=json.dumps({"text": chunk, "done": False}))
+                finally:
+                    await _close_gen(stream)
 
             except Exception as e:
                 root_span.set_attribute("llm.failover_triggered", True)
@@ -579,18 +606,21 @@ async def stream_with_failover(
                         response_meta=response_meta,
                     )
                     final_model_name = settings.GEMINI_MODEL
-                async for chunk in stream:
-                    if cancel_event.is_set():
-                        logger.info(f"🛑 [STREAM CONTROL] Stream cancellation triggered in backup provider for chat {chat_id}")
-                        break
+                try:
+                    async for chunk in stream:
+                        if cancel_event.is_set():
+                            logger.info(f"🛑 [STREAM CONTROL] Stream cancellation triggered in backup provider for chat {chat_id}")
+                            break
 
-                    if time.time() - last_heartbeat > 5.0:
-                        yield ServerSentEvent(data=json.dumps({"type": "ping", "timestamp": time.time()}))
-                        last_heartbeat = time.time()
+                        if time.time() - last_heartbeat > 5.0:
+                            yield ServerSentEvent(data=json.dumps({"type": "ping", "timestamp": time.time()}))
+                            last_heartbeat = time.time()
 
-                    full_response.append(chunk)
-                    stream_buffers[chat_id].append(chunk)
-                    yield ServerSentEvent(data=json.dumps({"text": chunk, "done": False}))
+                        full_response.append(chunk)
+                        stream_buffers[chat_id].append(chunk)
+                        yield ServerSentEvent(data=json.dumps({"text": chunk, "done": False}))
+                finally:
+                    await _close_gen(stream)
 
             # --- PHASE 3: Success Handling ---
             if cancel_event.is_set():
@@ -704,8 +734,8 @@ async def stream_with_failover(
                         model_name=final_model_name,
                         file_id=file_id,
                     )
-                except Exception:
-                    pass
+                except Exception as save_exc:
+                    logger.warning("Failed to persist interrupted stream for chat %s: %s", chat_id, save_exc)
 
             yield ServerSentEvent(data=json.dumps({"text": error_msg, "done": False}))
             yield ServerSentEvent(

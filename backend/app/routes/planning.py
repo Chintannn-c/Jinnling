@@ -41,8 +41,8 @@ async def _run_plan_bg(user_id: str, plan_id: str, plan_data: dict, only_step_id
     db = None
     try:
         db = await get_db()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Background plan %s failed to acquire DB handle: %s", plan_id, exc)
     await plan_build_service.run_plan(
         user_id=user_id,
         plan_id=plan_id,
@@ -61,12 +61,16 @@ async def get_clarifying_questions(
     try:
         history = []
         if request.chat_id:
+            if not await chat_service.is_chat_owner(request.chat_id, current_user_id):
+                raise HTTPException(status_code=403, detail="Not authorized to access this chat")
             history = await chat_service.get_chat_context(request.chat_id, max_messages=8)
         questions = await plan_build_service.generate_clarifying_questions(
             goal=request.prompt,
             history=history,
         )
         return {"questions": questions}
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.error("Error generating clarifying questions: %s", exc)
         return {"questions": []}
@@ -363,6 +367,11 @@ async def stream_plan_events(
                 }:
                     return
 
+            if plan.get("run_state") in {
+                "completed", "completed_with_issues", "failed", "stopped", "paused"
+            }:
+                return
+
             while True:
                 try:
                     ev = await asyncio.wait_for(queue.get(), timeout=15.0)
@@ -378,6 +387,8 @@ async def stream_plan_events(
                     id=str(seq),
                     data=json.dumps(ev),
                 )
+                if ev.get("event") == "run_done":
+                    return
                 if ev.get("event") == "run_done":
                     return
         finally:

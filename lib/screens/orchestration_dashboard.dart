@@ -392,7 +392,7 @@ class _OrchestrationDashboardState extends State<OrchestrationDashboard> {
           const SizedBox(height: 12),
           if (active.isEmpty)
             Text(
-              'No active workflows — system idle',
+              'No active workflows. System idle.',
               style: GoogleFonts.inter(fontSize: 13, color: palette.muted),
             )
           else

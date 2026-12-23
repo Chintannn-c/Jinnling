@@ -64,15 +64,32 @@ def test_format_reported_model_tokens_fallback_retry_and_summary(capture_llm_log
             )
 
     assert len(capture_llm_logs) == 4
-    assert "req=a1b2 | deep/reviewer | provider=gemini | model=gemini-2.5-flash-001 (req=gemini-2.5-flash) | in=1240 out=356 total=1596 | 2.4s | ok" in capture_llm_logs[0]
-    assert "http=429" in capture_llm_logs[1]
-    assert "gsk_1234567890" not in capture_llm_logs[1]
-    assert "[REDACTED]" in capture_llm_logs[1]
-    assert "model=gemini-2.5-pro->gemini-2.5-flash-001 (req=gemini-2.5-flash)" in capture_llm_logs[2]
-    assert "retry=1" in capture_llm_logs[2]
-    assert "req=a1b2 | summary | calls=3 | in=1340 out=406 total=1746 |" in capture_llm_logs[3]
+    first, second, third, summary = [json.loads(line) for line in capture_llm_logs]
+    assert first["event"] == "llm_call"
+    assert first["req"] == "a1b2"
+    assert first["stage"] == "deep/reviewer"
+    assert first["provider"] == "gemini"
+    assert first["model"] == "gemini-2.5-flash-001"
+    assert first["model_requested"] == "gemini-2.5-flash"
+    assert first["tokens"] == {"in": 1240, "out": 356, "total": 1596, "estimated": False}
+    assert first["duration_s"] == 2.4
+    assert first["status"] == "ok"
 
-    print("\n--- SAMPLE [LLM] OUTPUT ---")
+    assert second["http_status"] == 429
+    assert second["level"] == "ERROR"
+    assert "gsk_1234567890" not in second["error"]
+    assert "[REDACTED]" in second["error"]
+
+    assert third["fallback_from"] == "gemini-2.5-pro"
+    assert third["model"] == "gemini-2.5-flash-001"
+    assert third["retry"] == 1
+
+    assert summary["event"] == "llm_summary"
+    assert summary["req"] == "a1b2"
+    assert summary["calls"] == 3
+    assert summary["tokens"] == {"in": 1340, "out": 406, "total": 1746, "estimated": False}
+
+    print("\n--- SAMPLE [LLM] JSON OUTPUT ---")
     for line in capture_llm_logs:
         print(line)
 
@@ -93,8 +110,9 @@ def test_na_and_estimated_tokens(capture_llm_logs):
         status="ok",
         estimated=True,
     )
-    assert "in=n/a out=n/a total=n/a" in capture_llm_logs[0]
-    assert "in=~120 out=~40 total=~160" in capture_llm_logs[1]
+    first, second = [json.loads(line) for line in capture_llm_logs]
+    assert first["tokens"] == {"in": None, "out": None, "total": None, "estimated": False}
+    assert second["tokens"] == {"in": 120, "out": 40, "total": 160, "estimated": True}
 
 
 def test_llm_log_env_false_suppresses_output(monkeypatch):
@@ -173,8 +191,12 @@ async def test_groq_stream_enables_include_usage_and_logs_reported_model(capture
     assert meta["model"] == "qwen-3.8-27b-prod"
     assert meta["total_tokens"] == 53
     assert len(capture_llm_logs) == 2
+    call_log = json.loads(capture_llm_logs[0])
+    assert call_log["provider"] == "groq"
+    assert call_log["model"] == "qwen-3.8-27b-prod"
+    assert call_log["model_requested"] == "qwen/qwen3.8-27b"
+    assert call_log["tokens"] == {"in": 42, "out": 11, "total": 53, "estimated": False}
     joined = "\n".join(capture_llm_logs)
-    assert "provider=groq | model=qwen-3.8-27b-prod (req=qwen/qwen3.8-27b) | in=42 out=11 total=53" in joined
     assert "SECRET_PROMPT_TEXT" not in joined
     assert "gsk_fake_test_key" not in joined
 
@@ -209,10 +231,16 @@ async def test_gemini_generate_logs_fallback_and_retry(capture_llm_logs):
 
     assert out == "ok-answer"
     assert len(capture_llm_logs) == 3
-    assert "status=" not in capture_llm_logs[0]
-    assert "http=429" in capture_llm_logs[0]
-    assert "model=gemini-2.5-pro->gemini-2.5-flash-001 (req=gemini-2.5-flash)" in capture_llm_logs[1]
-    assert "retry=1" in capture_llm_logs[1]
-    assert "in=88 out=17 total=105" in capture_llm_logs[1]
-    assert "req=gem1 | summary | calls=2 | in=88 out=17 total=105 |" in capture_llm_logs[2]
+    err_log, ok_log, sum_log = [json.loads(line) for line in capture_llm_logs]
+    assert err_log["http_status"] == 429
+    assert err_log["status"] == "error"
+    assert ok_log["fallback_from"] == "gemini-2.5-pro"
+    assert ok_log["model"] == "gemini-2.5-flash-001"
+    assert ok_log["model_requested"] == "gemini-2.5-flash"
+    assert ok_log["retry"] == 1
+    assert ok_log["tokens"] == {"in": 88, "out": 17, "total": 105, "estimated": False}
+    assert sum_log["event"] == "llm_summary"
+    assert sum_log["req"] == "gem1"
+    assert sum_log["calls"] == 2
+    assert sum_log["tokens"] == {"in": 88, "out": 17, "total": 105, "estimated": False}
     assert "SECRET_PLAN_PROMPT" not in "\n".join(capture_llm_logs)

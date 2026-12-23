@@ -3,6 +3,7 @@
 import json
 from unittest.mock import AsyncMock, patch
 
+# pyrefly: ignore[missing-import]
 import pytest
 from pydantic import ValidationError
 
@@ -183,10 +184,65 @@ async def test_deep_mode_emits_role_statuses_and_names_failed_role():
         ]
 
     states = {(e["role"], e["state"]) for e in emitted if e.get("type") == "agent_status"}
+    assert ("security", "working") in states
+    assert ("security", "done") in states
+    assert ("analyzer", "done") in states
+    assert ("context", "done") in states
     assert ("coder", "waiting") in states
     assert ("coder", "working") in states
     assert ("coder", "done") in states
     assert ("auditor", "failed") in states
+    assert ("synthesizer", "working") in states
+    assert ("synthesizer", "done") in states
+    analyzer_done = next(
+        e for e in emitted if e.get("role") == "analyzer" and e.get("state") == "done"
+    )
+    assert "code" in analyzer_done.get("detail", "").lower()
+    coder_done = next(
+        e for e in emitted if e.get("role") == "coder" and e.get("state") == "done"
+    )
+    assert "0.1s" in coder_done.get("detail", "")
     merged = "".join(chunks)
     assert "auditor" in merged.lower()
     assert "Merged answer" in merged
+
+
+@pytest.mark.asyncio
+async def test_deep_mode_sends_heartbeat_ping_during_slow_role():
+    import asyncio
+
+    async def _slow_deep(*args, **kwargs):
+        cb = kwargs.get("event_callback")
+        if cb:
+            await cb({"type": "agent_status", "role": "coder", "state": "working", "detail": "Working"})
+        await asyncio.sleep(5.2)
+        if cb:
+            await cb({"type": "agent_status", "role": "coder", "state": "done", "detail": "Done"})
+        yield "Slow merged reply"
+
+    with patch(
+        "app.services.orchestrator_service.orchestrator.stream_collaborative_response",
+        side_effect=_slow_deep,
+    ), patch(
+        "app.services.llm_gateway.chat_service.save_message",
+        new=AsyncMock(return_value="m_slow"),
+    ):
+        events = []
+        async for ev in llm_gateway.stream_with_failover(
+            provider="gemini",
+            model_name="gemini-2.5-flash",
+            prompt_text="deep slow task",
+            history=[],
+            current_user_id="u1",
+            chat_id="c_slow",
+            msg_type="generate",
+            language="python",
+            deep_mode=True,
+            force_cloud=True,
+        ):
+            events.append(json.loads(ev.data))
+
+    types = [e.get("type") for e in events]
+    assert "ping" in types
+    assert any(e.get("text") == "Slow merged reply" for e in events)
+    assert events[-1].get("done") is True

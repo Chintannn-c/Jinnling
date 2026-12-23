@@ -131,4 +131,10 @@ class AuthProvider extends ChangeNotifier {
       return false;
     }
   }
+
+  @override
+  void dispose() {
+    _authService.dispose();
+    super.dispose();
+  }
 }

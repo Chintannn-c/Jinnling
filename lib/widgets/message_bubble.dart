@@ -8,17 +8,16 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/message.dart';
-import '../models/plan_model.dart';
 import '../models/stream_chunk.dart';
-import '../providers/auth_provider.dart';
 import '../providers/chat_provider.dart';
-import '../providers/planning_provider.dart';
 import '../services/tts_service.dart';
 import '../theme/app_palette.dart';
 import '../utils/code_parser.dart';
 import 'code_block.dart';
+import 'deep_process_view.dart';
 import 'diagram_renderer.dart';
 import 'file_preview_renderer.dart';
+import 'plan_activity_view.dart';
 import 'thinking_indicator.dart';
 
 /// Reading-first chat turn widget: right-aligned subtle bubble for user turns,
@@ -110,26 +109,32 @@ class _MessageBubbleState extends State<MessageBubble>
             ),
             ValueListenableBuilder<List<Map<String, String>>>(
               valueListenable: chatProvider.activeAgentStatuses,
-              builder: (_, roles, _) => roles.isEmpty
-                  ? const SizedBox.shrink()
-                  : _DeepRolesPanel(
+              builder: (_, roles, _) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (roles.isNotEmpty)
+                    DeepProcessView(
                       roles: roles,
-                      palette: palette,
-                      initiallyExpanded: true,
+                      liveRoles: chatProvider.activeAgentStatuses,
+                      isStreaming: true,
                     ),
-            ),
-            ValueListenableBuilder<String>(
-              valueListenable: chatProvider.streamingText,
-              builder: (context, liveText, _) {
-                final effectiveContent =
-                    liveText.isNotEmpty ? liveText : widget.message.content;
-                return _AssistantTurn(
-                  message: widget.message.copyWith(content: effectiveContent),
-                  isDark: widget.isDark,
-                  isStreaming: true,
-                  palette: palette,
-                );
-              },
+                  ValueListenableBuilder<String>(
+                    valueListenable: chatProvider.streamingText,
+                    builder: (context, liveText, _) {
+                      final effectiveContent =
+                          liveText.isNotEmpty ? liveText : widget.message.content;
+                      return _AssistantTurn(
+                        message: widget.message,
+                        contentOverride: effectiveContent,
+                        isDark: widget.isDark,
+                        isStreaming: true,
+                        palette: palette,
+                        suppressThinking: roles.isNotEmpty,
+                      );
+                    },
+                  ),
+                ],
+              ),
             ),
           ],
         ),
@@ -352,17 +357,15 @@ class _UserMessageBubbleState extends State<_UserMessageBubble> {
                               children: [
                                 Stack(
                                   children: [
-                                    SelectionArea(
-                                      child: Text(
-                                        message.content,
-                                        maxLines: showCollapsed
-                                            ? _collapsedMaxLines
-                                            : null,
-                                        overflow: showCollapsed
-                                            ? TextOverflow.clip
-                                            : TextOverflow.visible,
-                                        style: textStyle,
-                                      ),
+                                    Text(
+                                      message.content,
+                                      maxLines: showCollapsed
+                                          ? _collapsedMaxLines
+                                          : null,
+                                      overflow: showCollapsed
+                                          ? TextOverflow.clip
+                                          : TextOverflow.visible,
+                                      style: textStyle,
                                     ),
                                     if (showCollapsed)
                                       Positioned(
@@ -501,15 +504,19 @@ class _UserMessageBubbleState extends State<_UserMessageBubble> {
 
 class _AssistantTurn extends StatefulWidget {
   final Message message;
+  final String? contentOverride;
   final bool isDark;
   final bool isStreaming;
   final AppPalette palette;
+  final bool suppressThinking;
 
   const _AssistantTurn({
     required this.message,
+    this.contentOverride,
     required this.isDark,
     required this.isStreaming,
     required this.palette,
+    this.suppressThinking = false,
   });
 
   @override
@@ -522,11 +529,15 @@ class _AssistantTurnState extends State<_AssistantTurn> {
   final Map<String, Widget> _paragraphCache = {};
   MarkdownStyleSheet? _cachedStyleSheet;
   bool? _cachedStyleIsDark;
+  String? _lastParsedText;
+  List<ContentSegment> _lastParsedSegments = const [];
+  String _committedMarkdownPrefix = '';
+  List<ContentSegment> _committedSegments = const [];
 
   @override
   void initState() {
     super.initState();
-    _bufferedText = widget.message.content;
+    _bufferedText = widget.contentOverride ?? widget.message.content;
   }
 
   @override
@@ -534,7 +545,7 @@ class _AssistantTurnState extends State<_AssistantTurn> {
     super.didUpdateWidget(oldWidget);
     // ChatProvider already batches streamingText every 50ms — apply immediately
     // here to avoid double-buffering lag.
-    _bufferedText = widget.message.content;
+    _bufferedText = widget.contentOverride ?? widget.message.content;
   }
 
   @override
@@ -671,6 +682,10 @@ class _AssistantTurnState extends State<_AssistantTurn> {
     final isThinking =
         widget.isStreaming && displayText.trim().isEmpty && !widget.message.isError;
 
+    if (isThinking && widget.suppressThinking) {
+      return const SizedBox.shrink();
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -685,27 +700,18 @@ class _AssistantTurnState extends State<_AssistantTurn> {
             child: _BrandMark(palette: palette),
           ),
           const SizedBox(height: 10),
-          widget.isStreaming
-              ? Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: _buildSegments(
-                    context,
-                    displayText,
-                    palette,
-                    disableAnimations,
-                  ),
-                )
-              : SelectionArea(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: _buildSegments(
-                      context,
-                      displayText,
-                      palette,
-                      disableAnimations,
-                    ),
-                  ),
-                ),
+          if (widget.message.planData != null)
+            PlanActivityView(initialPlanData: widget.message.planData!)
+          else
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: _buildSegments(
+                context,
+                displayText,
+                palette,
+                disableAnimations,
+              ),
+            ),
           if (widget.message.isError && !widget.isStreaming)
             Padding(
               padding: const EdgeInsets.only(top: 10),
@@ -740,22 +746,22 @@ class _AssistantTurnState extends State<_AssistantTurn> {
                 ),
               ),
             ),
-          if (!widget.isStreaming && widget.message.planData != null)
-            _InlinePlanCard(
-              planData: widget.message.planData!,
-              palette: palette,
-            ),
           if (!widget.isStreaming && widget.message.agentStatuses.isNotEmpty)
-            _DeepRolesPanel(
+            DeepProcessView(
               roles: widget.message.agentStatuses,
-              palette: widget.palette,
-              initiallyExpanded: false,
+              isStreaming: false,
+            )
+          else if (!widget.isStreaming && widget.message.modes.contains('deep'))
+            const DeepProcessView(
+              roles: [],
+              isStreaming: false,
+              fallbackLabel: 'Deep multi-role response',
             ),
           if (!widget.isStreaming && widget.message.notWebVerified)
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Text(
-                'Not web-verified — live web search returned no usable sources.',
+                'Not web-verified: live web search returned no usable sources.',
                 style: GoogleFonts.inter(
                   fontSize: 12,
                   fontStyle: FontStyle.italic,
@@ -792,6 +798,22 @@ class _AssistantTurnState extends State<_AssistantTurn> {
     required bool isTrailing,
     required bool disableAnimations,
   }) {
+    final looksLikeOpenTable = widget.isStreaming &&
+        isTrailing &&
+        content.contains('|') &&
+        !content.contains('\n\n');
+    if (looksLikeOpenTable) {
+      return RepaintBoundary(
+        child: Text(
+          content,
+          style: GoogleFonts.jetBrainsMono(
+            fontSize: 13.5,
+            height: 1.45,
+            color: widget.palette.text,
+          ),
+        ),
+      );
+    }
     if (!widget.isStreaming || !isTrailing) {
       return MarkdownBody(
         data: content,
@@ -878,7 +900,43 @@ class _AssistantTurnState extends State<_AssistantTurn> {
     AppPalette palette,
     bool disableAnimations,
   ) {
-    final segments = CodeParser.parse(text);
+    // Parse code fences only when a fenced block closes. During a stream the
+    // growing tail is kept separate, so completed code/prose segments remain
+    // immutable instead of reparsing the entire response on every reveal tick.
+    if (widget.isStreaming) {
+      final fenceIndexes = '```'.allMatches(text).map((m) => m.start).toList();
+      final completedFenceCount = fenceIndexes.length - (fenceIndexes.length % 2);
+      final committedEnd = completedFenceCount == 0
+          ? 0
+          : fenceIndexes[completedFenceCount - 1] + 3;
+      final committed = text.substring(0, committedEnd);
+      if (committed != _committedMarkdownPrefix) {
+        _committedMarkdownPrefix = committed;
+        _committedSegments = CodeParser.parse(committed);
+      }
+      final tail = text.substring(committedEnd);
+      final segments = <ContentSegment>[..._committedSegments];
+      if (tail.isNotEmpty) {
+        // An unmatched fence is rendered as an unhighlighted CodeBlock below;
+        // tables still in progress use plain monospace until a blank-line
+        // boundary or the final stream commit.
+        final isOpenFence = fenceIndexes.length.isOdd;
+        if (isOpenFence) {
+          final parsedTail = CodeParser.parse(tail);
+          segments.addAll(parsedTail);
+        } else {
+          segments.add(ContentSegment.text(tail));
+        }
+      }
+      _lastParsedSegments = segments;
+      _lastParsedText = text;
+    } else if (_lastParsedText != text) {
+      _lastParsedText = text;
+      _lastParsedSegments = CodeParser.parse(text);
+      _committedMarkdownPrefix = '';
+      _committedSegments = const [];
+    }
+    final segments = _lastParsedSegments;
     final styleSheet = _getStyleSheet(palette);
     final widgets = <Widget>[];
 
@@ -901,12 +959,14 @@ class _AssistantTurnState extends State<_AssistantTurn> {
           ),
         );
       } else if (segment.isCode || segment.isDiagram) {
-        child = CodeBlock(
-          key: ValueKey('code_${widget.message.messageId}_$i'),
-          code: segment.content,
-          language: segment.isDiagram ? 'mermaid' : segment.language,
-          isDark: widget.isDark,
-          isStreaming: widget.isStreaming && isTrailing,
+        child = RepaintBoundary(
+          child: CodeBlock(
+            key: ValueKey('code_${widget.message.messageId}_$i'),
+            code: segment.content,
+            language: segment.isDiagram ? 'mermaid' : segment.language,
+            isDark: widget.isDark,
+            isStreaming: widget.isStreaming && isTrailing,
+          ),
         );
         if (!isTrailing) _segmentCache[cacheKey] = child;
       } else {
@@ -1043,120 +1103,6 @@ class _WebSearchBanner extends StatelessWidget {
   }
 }
 
-class _DeepRolesPanel extends StatefulWidget {
-  final List<Map<String, String>> roles;
-  final AppPalette palette;
-  final bool initiallyExpanded;
-
-  const _DeepRolesPanel({
-    required this.roles,
-    required this.palette,
-    required this.initiallyExpanded,
-  });
-
-  @override
-  State<_DeepRolesPanel> createState() => _DeepRolesPanelState();
-}
-
-class _DeepRolesPanelState extends State<_DeepRolesPanel> {
-  late bool _expanded = widget.initiallyExpanded;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = widget.palette;
-    final doneCount = widget.roles.where((r) => r['state'] == 'done').length;
-    final failedCount = widget.roles.where((r) => r['state'] == 'failed').length;
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      decoration: BoxDecoration(
-        color: p.surface,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: p.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          InkWell(
-            onTap: () => setState(() => _expanded = !_expanded),
-            borderRadius: BorderRadius.circular(12),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Row(
-                children: [
-                  Icon(Icons.psychology_outlined, size: 15, color: p.accent),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      failedCount > 0
-                          ? 'Deep roles ($doneCount done, $failedCount failed)'
-                          : 'Deep roles ($doneCount/${widget.roles.length} done)',
-                      style: GoogleFonts.inter(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        color: p.text,
-                      ),
-                    ),
-                  ),
-                  Icon(
-                    _expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
-                    size: 16,
-                    color: p.muted,
-                  ),
-                ],
-              ),
-            ),
-          ),
-          if (_expanded)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-              child: Column(
-                children: widget.roles.map((r) {
-                  final state = r['state'] ?? 'waiting';
-                  final icon = state == 'done'
-                      ? Icons.check_circle_outline_rounded
-                      : state == 'failed'
-                          ? Icons.error_outline_rounded
-                          : state == 'working'
-                              ? Icons.hourglass_top_rounded
-                              : Icons.schedule_rounded;
-                  final color = state == 'done'
-                      ? p.accent
-                      : state == 'failed'
-                          ? p.danger
-                          : p.muted;
-                  return Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Row(
-                      children: [
-                        Icon(icon, size: 14, color: color),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            r['role'] ?? 'agent',
-                            style: GoogleFonts.inter(fontSize: 12, color: p.text),
-                          ),
-                        ),
-                        Text(
-                          state,
-                          style: GoogleFonts.inter(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w500,
-                            color: color,
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                }).toList(),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
 class _SourcesList extends StatelessWidget {
   final List<Map<String, String>> sources;
   final AppPalette palette;
@@ -1197,82 +1143,6 @@ class _SourcesList extends StatelessWidget {
             },
           );
         }).toList(),
-      ),
-    );
-  }
-}
-
-class _InlinePlanCard extends StatelessWidget {
-  final Map<String, dynamic> planData;
-  final AppPalette palette;
-
-  const _InlinePlanCard({
-    required this.planData,
-    required this.palette,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final plan = PlanModel.fromJson(planData);
-    return Padding(
-      padding: const EdgeInsets.only(top: 8),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: () {
-          try {
-            final token = context.read<AuthProvider>().user?.token;
-            context.read<PlanningProvider>().openPlan(plan, token: token);
-            context.read<ChatProvider>().setModes(plan: true);
-          } on ProviderNotFoundException catch (_) {}
-        },
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            color: palette.surface,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: palette.border),
-          ),
-          child: Row(
-            children: [
-              Icon(Icons.flag_outlined, size: 16, color: palette.accent),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      plan.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.inter(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: palette.text,
-                      ),
-                    ),
-                    Text(
-                      '${plan.runState.label} · ${plan.steps.length} step(s)'
-                      '${plan.files.isNotEmpty ? " · ${plan.files.length} file(s)" : ""}',
-                      style: GoogleFonts.inter(
-                        fontSize: 11.5,
-                        color: palette.muted,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Text(
-                'Open plan',
-                style: GoogleFonts.inter(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: palette.accent,
-                ),
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }
@@ -1325,8 +1195,10 @@ class _PostStreamActionBarState extends State<_PostStreamActionBar> {
           : const Duration(milliseconds: 150),
       child: Padding(
         padding: const EdgeInsets.only(top: 10),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
+        child: Wrap(
+          spacing: 2,
+          runSpacing: 2,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             _ActionButton(
               icon: _copied ? Icons.check_rounded : Icons.copy_rounded,
@@ -1365,12 +1237,6 @@ class _PostStreamActionBarState extends State<_PostStreamActionBar> {
               },
             ),
             _ActionButton(
-              icon: Icons.refresh_rounded,
-              tooltip: 'Retry',
-              color: palette.muted,
-              onPressed: () => cp.retryMessage(widget.message),
-            ),
-            _ActionButton(
               icon: feedback == 1
                   ? Icons.thumb_up_rounded
                   : Icons.thumb_up_outlined,
@@ -1388,10 +1254,32 @@ class _PostStreamActionBarState extends State<_PostStreamActionBar> {
               onPressed: () =>
                   cp.setMessageFeedback(widget.message.messageId, -1),
             ),
+            _ActionButton(
+              icon: Icons.refresh_rounded,
+              tooltip: 'Retry',
+              color: palette.muted,
+              onPressed: () => cp.retryMessage(widget.message),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              _relativeTimestamp(widget.message.timestamp),
+              style: GoogleFonts.inter(
+                fontSize: 11.5,
+                color: palette.muted,
+              ),
+            ),
           ],
         ),
       ),
     );
+  }
+
+  String _relativeTimestamp(DateTime ts) {
+    final diff = DateTime.now().difference(ts);
+    if (diff.inSeconds < 60) return 'just now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+    if (diff.inHours < 24) return '${diff.inHours}h ago';
+    return '${diff.inDays}d ago';
   }
 }
 
@@ -1479,26 +1367,28 @@ class _ThreePulsingDotsState extends State<ThreePulsingDots>
       );
     }
 
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: (context, _) {
-        return Row(
-          mainAxisSize: MainAxisSize.min,
-          children: List.generate(3, (index) {
-            final phase = (_controller.value - index * 0.18) % 1.0;
-            final alpha = 0.25 + 0.65 * (0.5 + 0.5 * math.sin(phase * 2 * math.pi));
-            return Container(
-              width: 6,
-              height: 6,
-              margin: const EdgeInsets.symmetric(horizontal: 2.5),
-              decoration: BoxDecoration(
-                color: widget.color.withValues(alpha: alpha),
-                shape: BoxShape.circle,
-              ),
-            );
-          }),
-        );
-      },
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, _) {
+          return Row(
+            mainAxisSize: MainAxisSize.min,
+            children: List.generate(3, (index) {
+              final phase = (_controller.value - index * 0.18) % 1.0;
+              final alpha = 0.25 + 0.65 * (0.5 + 0.5 * math.sin(phase * 2 * math.pi));
+              return Container(
+                width: 6,
+                height: 6,
+                margin: const EdgeInsets.symmetric(horizontal: 2.5),
+                decoration: BoxDecoration(
+                  color: widget.color.withValues(alpha: alpha),
+                  shape: BoxShape.circle,
+                ),
+              );
+            }),
+          );
+        },
+      ),
     );
   }
 }

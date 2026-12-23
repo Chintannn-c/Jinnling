@@ -1,6 +1,8 @@
 from fastapi import Depends
 import logging
 import json
+import os
+import re
 from uuid import uuid4
 from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Query
 from sse_starlette.sse import EventSourceResponse, ServerSentEvent
@@ -482,7 +484,17 @@ async def download_file(file_id: str, current_user_id: str = Depends(get_current
             
         _require_safe_file(file_meta)
         from fastapi.responses import FileResponse
-        return FileResponse(file_meta["file_path"])
+
+        raw_name = os.path.basename(file_meta.get("file_name") or file_meta["file_path"])
+        safe_dl_name = re.sub(r'[^A-Za-z0-9._\-]', '_', raw_name) or "download"
+        return FileResponse(
+            file_meta["file_path"],
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": f'attachment; filename="{safe_dl_name}"',
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
     except HTTPException:
         raise
     except Exception as e:

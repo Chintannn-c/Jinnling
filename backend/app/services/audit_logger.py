@@ -150,8 +150,8 @@ class AuditLogger:
                     {"workflow_id": workflow_id}
                 ).sort("timestamp", 1)
                 return await cursor.to_list(length=500)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Audit trail DB query failed for %s: %s", workflow_id, exc)
         # Fallback to in-memory
         return [e for e in self._chain if e.get("workflow_id") == workflow_id]
 

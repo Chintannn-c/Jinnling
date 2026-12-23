@@ -230,7 +230,7 @@ console.log(greet('Jinnling'));''',
           SettingsToggle(
             label: 'Inline suggestions',
             subtitle: 'Ghost-text completions from server AI (Tab to accept)',
-            icon: Icons.auto_fix_high_outlined,
+            icon: Icons.tune_rounded,
             value: sp.aiSuggestions,
             onChanged: (v) => sp.updateEditorSettings(aiSuggestions: v),
             accentColor: palette.accent,
@@ -260,7 +260,7 @@ console.log(greet('Jinnling'));''',
                 subtitle: formatSupported
                     ? 'Format via Monaco or backend before saving'
                     : formatReason!,
-                icon: Icons.auto_fix_normal_outlined,
+                icon: Icons.code_rounded,
                 value: formatSupported && sp.formatOnSave,
                 onChanged: (v) => sp.updateEditorSettings(formatOnSave: v),
                 accentColor: palette.accent,

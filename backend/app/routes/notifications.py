@@ -55,7 +55,7 @@ async def update_notification_settings(
     from app.services.notification_dispatcher import (
         DEFAULT_NOTIFICATION_SETTINGS,
         WEBHOOK_FIELDS,
-        validate_webhook_url,
+        validate_webhook_url_async,
     )
     from app.services.redis_service import redis_service
     from app.services.socket_manager import manager as socket_manager
@@ -72,7 +72,7 @@ async def update_notification_settings(
             continue
         if field in WEBHOOK_FIELDS:
             try:
-                updates[field] = validate_webhook_url(str(val))
+                updates[field] = await validate_webhook_url_async(str(val))
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=f"{field}: {exc}")
         else:

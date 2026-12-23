@@ -278,7 +278,19 @@ class SettingsProvider extends ChangeNotifier {
   Future<String> _readApiKey(String provider, SharedPreferences prefs) async {
     final key = '$_prefixKey$provider';
     final secureValue = await _secureStorage.read(key: key);
-    return secureValue ?? prefs.getString(key) ?? '';
+    if (secureValue != null && secureValue.isNotEmpty) {
+      if (prefs.containsKey(key)) {
+        await prefs.remove(key);
+      }
+      return secureValue;
+    }
+    final legacyValue = prefs.getString(key);
+    if (legacyValue != null && legacyValue.isNotEmpty) {
+      await _secureStorage.write(key: key, value: legacyValue);
+      await prefs.remove(key);
+      return legacyValue;
+    }
+    return '';
   }
 
   Future<void> _writeApiKey(String provider, String value) async {

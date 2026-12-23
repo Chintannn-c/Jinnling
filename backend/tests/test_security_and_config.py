@@ -4,6 +4,7 @@ import sys
 import zipfile
 from pathlib import Path
 
+# pyrefly: ignore[missing-import]
 import pytest
 from fastapi import HTTPException
 from starlette.datastructures import UploadFile
@@ -18,7 +19,7 @@ def test_production_safety_rejects_missing_aes_key(monkeypatch):
     monkeypatch.delenv("GENIE_AES_KEY", raising=False)
     s = Settings(
         ENVIRONMENT="production",
-        JWT_SECRET="a" * 40,
+        JWT_SECRET="prod-test-secret-0123456789abcdef-XYZ!@#",
         ALLOWED_ORIGINS="https://jinnling.vercel.app",
         MONGO_URI="mongodb+srv://user:pass@cluster.mongodb.net/db",
         ALLOW_NATIVE_CODE_EXECUTION=False,
@@ -31,12 +32,38 @@ def test_production_safety_passes_with_secure_config(monkeypatch):
     monkeypatch.setenv("GENIE_AES_KEY", "test-aes-key-placeholder-32-bytes==")
     s = Settings(
         ENVIRONMENT="production",
-        JWT_SECRET="a" * 40,
+        JWT_SECRET="prod-test-secret-0123456789abcdef-XYZ!@#",
         ALLOWED_ORIGINS="https://jinnling.vercel.app",
         MONGO_URI="mongodb+srv://user:pass@cluster.mongodb.net/db",
         ALLOW_NATIVE_CODE_EXECUTION=False,
     )
     s.validate_production_safety()
+
+
+def test_production_safety_rejects_low_entropy_jwt(monkeypatch):
+    monkeypatch.setenv("GENIE_AES_KEY", "test-aes-key")
+    s = Settings(
+        ENVIRONMENT="production",
+        JWT_SECRET="a" * 40,
+        ALLOWED_ORIGINS="https://jinnling.vercel.app",
+        MONGO_URI="mongodb+srv://user:pass@cluster.mongodb.net/db",
+    )
+    with pytest.raises(RuntimeError, match="JWT_SECRET"):
+        s.validate_production_safety()
+
+
+def test_production_safety_rejects_auto_install(monkeypatch):
+    monkeypatch.setenv("GENIE_AES_KEY", "test-aes-key")
+    s = Settings(
+        ENVIRONMENT="production",
+        JWT_SECRET="prod-test-secret-0123456789abcdef-XYZ!@#",
+        ALLOWED_ORIGINS="https://jinnling.vercel.app",
+        MONGO_URI="mongodb+srv://user:pass@cluster.mongodb.net/db",
+        ALLOW_NATIVE_CODE_EXECUTION=False,
+        ALLOW_EXECUTION_AUTO_INSTALL=True,
+    )
+    with pytest.raises(RuntimeError, match="ALLOW_EXECUTION_AUTO_INSTALL"):
+        s.validate_production_safety()
 
 
 def test_production_safety_rejects_default_jwt(monkeypatch):
@@ -84,6 +111,7 @@ def test_tracing_noop_when_phoenix_disabled(monkeypatch):
 def test_promptfoo_offline_contract_provider():
     evals_dir = Path(__file__).resolve().parents[2] / "evals"
     sys.path.insert(0, str(evals_dir))
+    # pyrefly: ignore[missing-import]
     import prompt_contract_provider
 
     res = prompt_contract_provider.call_api(
@@ -166,3 +194,40 @@ async def test_zip_bomb_uncompressed_size_limit_enforced(tmp_path, monkeypatch):
         )
     assert exc_info.value.status_code == 400
     assert "100mb" in exc_info.value.detail.lower()
+
+
+def test_agent_command_allowlist_and_metachar_blocking():
+    from app.services.agent_tools_service import AgentToolsService
+
+    svc = AgentToolsService()
+    assert svc._sanitize_command("pytest -q") == ["pytest", "-q"]
+    assert svc._sanitize_command("python script.py") == ["python", "script.py"]
+
+    for bad in (
+        "echo hi; whoami",
+        "echo hi && ls",
+        "echo hi | cat",
+        "echo $(id)",
+        "echo `id`",
+        "cat file.txt > out.txt",
+        "curl https://example.com",
+        "python -c 'print(1)'",
+        "node -e 'console.log(1)'",
+    ):
+        with pytest.raises(PermissionError):
+            svc._sanitize_command(bad)
+
+
+@pytest.mark.asyncio
+async def test_plan_questions_rejects_foreign_chat_id(monkeypatch):
+    from app.routes import planning as planning_route
+    from app.services import chat_service
+
+    async def _not_owner(chat_id: str, user_id: str) -> bool:
+        return False
+
+    monkeypatch.setattr(chat_service, "is_chat_owner", _not_owner)
+    req = planning_route.PlanRequest(user_id="attacker", prompt="Make an app", chat_id="other_users_chat")
+    with pytest.raises(HTTPException) as exc_info:
+        await planning_route.get_clarifying_questions(req, current_user_id="attacker")
+    assert exc_info.value.status_code == 403

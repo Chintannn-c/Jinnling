@@ -23,6 +23,8 @@ class _ThinkingIndicatorState extends State<ThinkingIndicator>
   late final AnimationController _dotsController;
   late final AnimationController _floatController;
   late final Widget _mascotImage;
+  bool _reduceMotion = false;
+  bool _tickerEnabled = true;
 
   @override
   void initState() {
@@ -57,21 +59,34 @@ class _ThinkingIndicatorState extends State<ThinkingIndicator>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final disableAnimations = MediaQuery.disableAnimationsOf(context);
-    if (disableAnimations) {
+    _reduceMotion = MediaQuery.disableAnimationsOf(context);
+    _tickerEnabled = TickerMode.valuesOf(context).enabled;
+    _syncAnimations();
+  }
+
+  void _syncAnimations() {
+    if (_reduceMotion) {
       _fadeController.value = 1.0;
       _dotsController.stop();
       _floatController.stop();
-    } else {
-      if (_fadeController.value == 0.0 && !_fadeController.isAnimating) {
-        _fadeController.forward();
-      }
-      if (!_dotsController.isAnimating) {
-        _dotsController.repeat();
-      }
-      if (!_floatController.isAnimating) {
-        _floatController.repeat(reverse: true);
-      }
+      return;
+    }
+
+    if (!_tickerEnabled) {
+      _fadeController.stop();
+      _dotsController.stop();
+      _floatController.stop();
+      return;
+    }
+
+    if (!_fadeController.isAnimating && _fadeController.value < 1.0) {
+      _fadeController.forward();
+    }
+    if (!_dotsController.isAnimating) {
+      _dotsController.repeat();
+    }
+    if (!_floatController.isAnimating) {
+      _floatController.repeat(reverse: true);
     }
   }
 

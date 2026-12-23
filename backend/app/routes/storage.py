@@ -56,17 +56,19 @@ async def get_storage_usage(current_user_id: str = Depends(get_current_user_id))
                 if chat.get("chat_id"):
                     chat_ids.append(chat["chat_id"])
             if chat_ids:
-                msg_agg = db.messages.aggregate([
-                    {"$match": {"chat_id": {"$in": chat_ids}, "deleted": {"$ne": True}}},
-                    {"$group": {
-                        "_id": None,
-                        "count": {"$sum": 1},
-                        "bytes": {"$sum": {"$strLenBytes": {"$ifNull": ["$content", ""]}}},
-                    }},
-                ])
-                async for row in msg_agg:
-                    messages_count = int(row.get("count", 0))
-                    conversations_bytes = int(row.get("bytes", 0))
+                for start in range(0, len(chat_ids), 200):
+                    batch_ids = chat_ids[start : start + 200]
+                    msg_agg = db.messages.aggregate([
+                        {"$match": {"chat_id": {"$in": batch_ids}, "deleted": {"$ne": True}}},
+                        {"$group": {
+                            "_id": None,
+                            "count": {"$sum": 1},
+                            "bytes": {"$sum": {"$strLenBytes": {"$ifNull": ["$content", ""]}}},
+                        }},
+                    ])
+                    async for row in msg_agg:
+                        messages_count += int(row.get("count", 0))
+                        conversations_bytes += int(row.get("bytes", 0))
         else:
             async for chat in db.chats.find({"user_id": current_user_id}):
                 chats_count += 1

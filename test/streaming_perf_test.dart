@@ -70,6 +70,8 @@ class _FakePlanningProvider extends ChangeNotifier implements PlanningProvider {
   @override
   bool get hasActivePlan => false;
   @override
+  bool get isRunning => false;
+  @override
   List<String> get clarifyingQuestions => const [];
   @override
   Future<void> loadUserPlans(String userId, String? token) async {}
@@ -202,7 +204,7 @@ void main() {
     await chatProvider.sendMessage(prompt: 'Warmup turn');
     streamService.controller!.add(StreamChunk(text: 'Completed reply.', done: false));
     streamService.controller!.add(StreamChunk(text: '', done: true, messageId: 'done-1'));
-    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump(const Duration(milliseconds: 250));
 
     // Start a long streaming reply with 4 code blocks.
     await chatProvider.sendMessage(prompt: 'Long multi-code benchmark');
@@ -250,7 +252,9 @@ void main() {
 
     // Complete stream and confirm all buffered content is flushed.
     streamService.controller!.add(StreamChunk(text: '', done: true, messageId: 'done-2'));
-    await tester.pump(const Duration(milliseconds: 50));
+    for (var tick = 0; tick < 100 && chatProvider.isStreaming; tick++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
 
     expect(chatProvider.isStreaming, isFalse);
     expect(chatProvider.streamingText.value, isEmpty);

@@ -1,4 +1,5 @@
 import os
+import shlex
 import subprocess
 import asyncio
 import logging
@@ -71,6 +72,13 @@ COMPILED_BLOCKED = [re.compile(p, re.IGNORECASE) for p in BLOCKED_COMMAND_PATTER
 
 # File extensions that agents must never write to
 PROTECTED_EXTENSIONS = {".env", ".pem", ".key", ".crt", ".p12", ".pfx", ".jks"}
+
+# Explicit executable allowlist for agent commands (executed with no shell).
+ALLOWED_COMMAND_BINARIES = {
+    "python", "python3", "pytest", "node", "npm", "dart", "flutter",
+    "git", "flake8", "ruff", "mypy", "black", "ls", "dir", "pwd", "echo",
+}
+_INLINE_CODE_FLAGS = {"-c", "-e", "--eval"}
 
 # Directories agents cannot touch (relative to workspace root)
 PROTECTED_DIRS = {".git", ".ssh", ".gnupg", "node_modules", "__pycache__", ".venv", "venv"}
@@ -162,33 +170,48 @@ class AgentToolsService:
     # COMMAND SECURITY
     # ============================================================
 
-    def _sanitize_command(self, command: str) -> str:
+    def _sanitize_command(self, command: str) -> List[str]:
         """
-        Multi-layer command sanitization:
-        1. Pattern blocklist matching
-        2. Shell metacharacter neutralization for chained attacks
+        Validate an agent command strictly before direct exec (no shell):
+        1. Block null bytes, newlines, shell metacharacters, and substitutions
+        2. Enforce compiled blocklist patterns
+        3. Tokenize via shlex.split and enforce executable allowlist
+        4. Block inline eval flags (-c / -e / --eval) on interpreters
         """
-        # Strip null bytes (common bypass technique)
+        if not command or not command.strip():
+            raise PermissionError("Command blocked: empty command.")
+
         command = command.replace("\x00", "")
+        if any(tok in command for tok in ("\n", "\r", "`", "$(", "|", ";", "&", "<", ">")):
+            logger.warning(f"🚨 [COMMAND METACHAR] Blocked shell metacharacter in: {command[:80]}")
+            raise PermissionError("Command blocked: shell metacharacters are not permitted.")
 
         # Check against compiled blocklist patterns
         for i, pattern in enumerate(COMPILED_BLOCKED):
             if pattern.search(command):
                 blocked_desc = BLOCKED_COMMAND_PATTERNS[i]
                 logger.warning(f"🚨 [COMMAND BLOCKED] Pattern '{blocked_desc}' matched in: {command[:80]}")
-                raise PermissionError(f"Command blocked: matches dangerous pattern.")
+                raise PermissionError("Command blocked: matches dangerous pattern.")
 
-        # Block command chaining that could bypass individual checks
-        # Detect: cmd1 && cmd2, cmd1 || cmd2, cmd1 ; cmd2, cmd1 | cmd2 (pipe)
-        # We allow single pipes for grep-like usage, but block double operators
-        if re.search(r'[;&]|&&|\|\|', command):
-            # Allow semicolons inside quoted strings (common in echo/printf)
-            stripped = re.sub(r'"[^"]*"|\'[^\']*\'', '', command)
-            if re.search(r'[;&]|&&|\|\|', stripped):
-                logger.warning(f"🚨 [COMMAND CHAIN] Blocked chained command: {command[:80]}")
-                raise PermissionError("Command blocked: command chaining is not permitted.")
+        try:
+            argv = shlex.split(command, posix=(os.name != "nt"))
+        except ValueError as exc:
+            raise PermissionError(f"Command blocked: invalid quoting ({exc}).") from exc
 
-        return command
+        if not argv:
+            raise PermissionError("Command blocked: empty command.")
+
+        exe = os.path.basename(argv[0]).lower()
+        if exe.endswith(".exe"):
+            exe = exe[:-4]
+        if exe not in ALLOWED_COMMAND_BINARIES:
+            logger.warning(f"🚨 [COMMAND ALLOWLIST] Blocked executable: {exe}")
+            raise PermissionError(f"Command blocked: '{exe}' is not in the allowed command list.")
+
+        if exe in {"python", "python3", "node"} and any(a in _INLINE_CODE_FLAGS for a in argv[1:]):
+            raise PermissionError("Command blocked: inline code execution flags are not permitted.")
+
+        return argv
 
     def _build_scrubbed_env(self) -> Dict[str, str]:
         """
@@ -328,19 +351,19 @@ class AgentToolsService:
         - Timeout enforcement
         """
         try:
-            # Phase 1: Sanitize the command
-            command = self._sanitize_command(command)
+            # Phase 1: Validate & tokenize (no shell)
+            argv = self._sanitize_command(command)
 
             # Phase 2: Build a scrubbed environment
             clean_env = self._build_scrubbed_env()
 
             # Redact command in logs (don't log raw user input verbatim)
             safe_log = command[:100] + ("..." if len(command) > 100 else "")
-            logger.info(f"🐚 Agent command (sanitized): {safe_log}")
+            logger.info(f"🐚 Agent command (exec, sanitized): {safe_log}")
 
-            # Phase 3: Execute with scrubbed env
-            process = await asyncio.create_subprocess_shell(
-                command,
+            # Phase 3: Execute directly without a shell
+            process = await asyncio.create_subprocess_exec(
+                *argv,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=self.workspace_root,

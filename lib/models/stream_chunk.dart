@@ -15,6 +15,7 @@ class StreamChunk {
   final String? role;
   final String? roleState; // waiting, working, done, failed
   final String? roleError;
+  final String? roleDetail;
   final String? webState; // searching, done, empty, error
   final int? webCount;
   final List<Map<String, String>>? sources;
@@ -32,6 +33,7 @@ class StreamChunk {
     this.role,
     this.roleState,
     this.roleError,
+    this.roleDetail,
     this.webState,
     this.webCount,
     this.sources,
@@ -62,19 +64,23 @@ class StreamChunk {
       }
     }
 
+    final isAgentStatus = json['type'] == 'agent_status';
     return StreamChunk(
       text: json['text'] ?? json['token'] ?? '',
       done: json['done'] ?? false,
       chatId: json['chat_id'],
       messageId: json['message_id'],
-      error: json['error'],
+      error: isAgentStatus ? null : json['error'] as String?,
       modelName: json['model_name'],
       status: json['status'],
       eventType: json['type'] as String?,
       role: json['role'] as String?,
       roleState: json['state'] as String?,
-      roleError: json['error'] is String && json['type'] == 'agent_status'
+      roleError: isAgentStatus && json['error'] is String
           ? json['error'] as String
+          : null,
+      roleDetail: isAgentStatus && json['detail'] is String
+          ? json['detail'] as String
           : null,
       webState: json['type'] == 'web_search' ? json['state'] as String? : null,
       webCount: (json['count'] as num?)?.toInt(),

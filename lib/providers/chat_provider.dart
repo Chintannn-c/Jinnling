@@ -57,6 +57,10 @@ class ChatProvider extends ChangeNotifier {
   final ValueNotifier<String> streamingText = ValueNotifier<String>('');
   String? _streamingMessageId;
   String? get streamingMessageId => _streamingMessageId;
+  int _messagesVersion = 0;
+  /// Monotonic counter bumped when message content/status changes in place so
+  /// list `Selector`s repaint reliably even when `messages.length` is unchanged.
+  int get messagesVersion => _messagesVersion;
 
   /// Live structured progress notifiers (never faked; updated directly from SSE).
   final ValueNotifier<List<Map<String, String>>> activeAgentStatuses =
@@ -225,7 +229,9 @@ class ChatProvider extends ChangeNotifier {
     if (type == 'chat_updated' || type == 'chat_created') {
       loadChats();
     } else if (type == 'message_received') {
-      if (_currentChatId == event['chat_id']) {
+      // Never overwrite the active chat's in-progress streaming message list
+      // when the backend echoes the saved user/AI message over WebSocket.
+      if (_currentChatId == event['chat_id'] && !_isStreaming) {
         loadMessages(_currentChatId!);
       }
       loadChats();
@@ -463,6 +469,32 @@ class ChatProvider extends ChangeNotifier {
     _onSessionExpiredCallback = callback;
   }
 
+  int? _streamingMessageIndex() {
+    final targetId = _streamingMessageId;
+    if (targetId != null && targetId.isNotEmpty) {
+      final idx = _messages.lastIndexWhere((m) => m.messageId == targetId);
+      if (idx != -1 && _messages[idx].role == 'ai') {
+        return idx;
+      }
+    }
+    if (_messages.isNotEmpty && _messages.last.role == 'ai') {
+      return _messages.length - 1;
+    }
+    return null;
+  }
+
+  void _updateStreamingMessage(
+    Message Function(Message msg) updater, {
+    bool bumpVersion = true,
+  }) {
+    final idx = _streamingMessageIndex();
+    if (idx == null) return;
+    _messages[idx] = updater(_messages[idx]);
+    if (bumpVersion) {
+      _messagesVersion++;
+    }
+  }
+
   void handleSessionExpired() {
     if (_isSessionExpired) return;
     _isSessionExpired = true;
@@ -478,12 +510,19 @@ class ChatProvider extends ChangeNotifier {
     _wsService.disconnect();
     notifyListeners();
 
-    Timer(const Duration(milliseconds: 2500), () {
-      clearAllState();
-      if (_onSessionExpiredCallback != null) {
-        _onSessionExpiredCallback!();
-      }
-    });
+    _localExpiryTimer?.cancel();
+    _localExpiryTimer = Timer(const Duration(milliseconds: 2500), completeSessionExpiryNow);
+  }
+
+  /// Immediately clears local state and triggers the sign-in redirect without
+  /// waiting for the session-expiry countdown timer.
+  void completeSessionExpiryNow() {
+    _localExpiryTimer?.cancel();
+    _localExpiryTimer = null;
+    clearAllState();
+    if (_onSessionExpiredCallback != null) {
+      _onSessionExpiredCallback!();
+    }
   }
 
   void clearAllState() {
@@ -606,7 +645,11 @@ class ChatProvider extends ChangeNotifier {
 
   Future<void> loadMessages(String chatId) async {
     try {
-      _messages = await _apiService.getMessages(chatId);
+      final fetched = await _apiService.getMessages(chatId);
+      // Discard stale loads if user switched chats or started streaming meanwhile.
+      if (_currentChatId != chatId || _isStreaming) return;
+      _messages = fetched;
+      _messagesVersion++;
       await _updateLatestCode();
       notifyListeners();
     } catch (e) {
@@ -1037,6 +1080,74 @@ class ChatProvider extends ChangeNotifier {
     );
   }
 
+  String? _planPlaceholderUserMsgId;
+  String? _planPlaceholderAiMsgId;
+
+  /// Immediately displays the user turn and a live process placeholder when
+  /// Plan mode starts fetching clarifying questions or generating a plan.
+  void beginPlanDraftPlaceholder(String prompt) {
+    final userMsg = Message.userMessage(
+      content: prompt,
+      type: 'generate',
+      language: _selectedLanguage,
+      modes: const ['plan'],
+    );
+    final aiMsg = Message.aiStreaming(
+      type: 'generate',
+      language: _selectedLanguage,
+      retryPrompt: prompt,
+      modes: const ['plan'],
+    );
+    _planPlaceholderUserMsgId = userMsg.messageId;
+    _planPlaceholderAiMsgId = aiMsg.messageId;
+    _messages.add(userMsg);
+    _messages.add(aiMsg);
+    _streamingMessageId = aiMsg.messageId;
+    streamingText.value = '';
+    activeWebSearchStatus.value = null;
+    activeAgentStatuses.value = const [
+      {
+        'role': 'questions',
+        'state': 'working',
+        'detail': 'Checking if any clarifying questions are needed',
+      },
+    ];
+    _isStreaming = true;
+    _isStalled = false;
+    _activityLabel = 'Preparing plan';
+    notifyListeners();
+  }
+
+  /// Updates the live process rows shown while a plan draft is being prepared.
+  void updatePlanDraftStages(List<Map<String, String>> stages) {
+    if (_planPlaceholderAiMsgId == null) return;
+    activeAgentStatuses.value = stages;
+    notifyListeners();
+  }
+
+  /// Removes temporary plan-draft placeholder messages once persisted history
+  /// loads, the user cancels questions, or a fallback stream starts.
+  void clearPlanDraftPlaceholder({bool removeUserMessage = true}) {
+    final aiId = _planPlaceholderAiMsgId;
+    final userId = _planPlaceholderUserMsgId;
+    _planPlaceholderAiMsgId = null;
+    _planPlaceholderUserMsgId = null;
+    if (aiId != null) {
+      _messages.removeWhere((m) => m.messageId == aiId);
+      if (_streamingMessageId == aiId) {
+        _streamingMessageId = null;
+        _isStreaming = false;
+        streamingText.value = '';
+      }
+    }
+    if (removeUserMessage && userId != null) {
+      _messages.removeWhere((m) => m.messageId == userId);
+    }
+    activeAgentStatuses.value = const [];
+    _activityLabel = 'Ready';
+    notifyListeners();
+  }
+
   Future<void> _streamMessage(
     String prompt,
     String code,
@@ -1062,7 +1173,15 @@ class ChatProvider extends ChangeNotifier {
       retryPrompt: prompt,
       modes: activeModes,
     );
-    activeAgentStatuses.value = const [];
+    activeAgentStatuses.value = _useParallelOrchestration
+        ? const [
+            {
+              'role': 'security',
+              'state': 'working',
+              'detail': 'Connecting to Deep orchestrator',
+            },
+          ]
+        : const [];
     activeWebSearchStatus.value = null;
     _streamingMessageId = aiMessage.messageId;
     streamingText.value = '';
@@ -1075,9 +1194,12 @@ class ChatProvider extends ChangeNotifier {
     _resetHeartbeat();
     notifyListeners();
     final fullBuffer = StringBuffer();
+    var handledTerminalEvent = false;
     HapticService.instance.resetThrottle();
     final revealBuffer = WordRevealBuffer(
-      stepInterval: const Duration(milliseconds: 35),
+      // Keep the active bubble responsive without driving Markdown layout at
+      // nearly 20 updates per second for long responses.
+      stepInterval: const Duration(milliseconds: 90),
       onEmit: (revealed, wordsAdded) {
         if (requestId != _activeRequestId) return;
         if (streamingText.value != revealed) {
@@ -1131,6 +1253,7 @@ class ChatProvider extends ChangeNotifier {
             : const Stream<StreamChunk>.empty(),
         onAbort: _streamService.cancel,
         initialTimeout: _aiTimeout,
+        idleTimeout: const Duration(seconds: 60),
         isConfigured: isAiReady,
       );
 
@@ -1139,6 +1262,13 @@ class ChatProvider extends ChangeNotifier {
               // Discard late chunks from cancelled/superseded requests (e.g. edit/unsend).
               if (requestId != _activeRequestId) return;
 
+              // Server keep-alive heartbeat: reset silence watchdog without touching UI.
+              if (chunk.eventType == 'ping') {
+                _isStalled = false;
+                _resetHeartbeat();
+                return;
+              }
+
               // Real per-role progress events from Deep orchestrator
               if (chunk.eventType == 'agent_status' && chunk.role != null) {
                 final list = List<Map<String, String>>.from(activeAgentStatuses.value);
@@ -1146,6 +1276,8 @@ class ChatProvider extends ChangeNotifier {
                 final entry = <String, String>{
                   'role': role,
                   'state': chunk.roleState ?? 'waiting',
+                  if (chunk.roleDetail != null && chunk.roleDetail!.isNotEmpty)
+                    'detail': chunk.roleDetail!,
                   if (chunk.roleError != null && chunk.roleError!.isNotEmpty)
                     'error': chunk.roleError!,
                 };
@@ -1193,6 +1325,7 @@ class ChatProvider extends ChangeNotifier {
               }
 
               if (chunk.error != null) {
+                handledTerminalEvent = true;
                 _cancelHeartbeat();
                 _currentContextStatus = null;
                 stopDocumentAnalysisStages();
@@ -1226,15 +1359,26 @@ class ChatProvider extends ChangeNotifier {
                     : fullBuffer.toString().trim();
                 final errorText =
                     partial.isNotEmpty ? partial : noAiFallbackMessage;
-                if (_messages.isNotEmpty && _messages.last.role == 'ai') {
-                  _messages[_messages.length - 1] = _messages.last.copyWith(
+                if (_currentChatId != null && partial.isEmpty) {
+                  final synced = await _trySyncCompletedMessageFromServer(
+                    _currentChatId!,
+                    requestId: requestId,
+                  );
+                  if (synced) return;
+                }
+                if (requestId != _activeRequestId) return;
+                _updateStreamingMessage(
+                  (m) => m.copyWith(
                     content: errorText,
                     isError: true,
                     retryPrompt: prompt,
-                  );
-                }
+                    agentStatuses: activeAgentStatuses.value,
+                  ),
+                );
                 _streamingMessageId = null;
                 streamingText.value = '';
+                activeAgentStatuses.value = const [];
+                activeWebSearchStatus.value = null;
                 _isStreaming = false;
                 _activityLabel = 'Ready';
                 final errSub = _streamSubscription;
@@ -1245,6 +1389,7 @@ class ChatProvider extends ChangeNotifier {
               }
 
               if (chunk.done) {
+                handledTerminalEvent = true;
                 _cancelHeartbeat();
                 _currentContextStatus = null;
                 _isOffline = false;
@@ -1255,19 +1400,23 @@ class ChatProvider extends ChangeNotifier {
                     _promoteDraftModePrefs(chunk.chatId!);
                   }
                 }
-                revealBuffer.markStreamEnded();
-                revealBuffer.flush();
+                if (revealBuffer.hasPending) {
+                  await revealBuffer.drain();
+                } else {
+                  revealBuffer.markStreamEnded();
+                }
+                if (requestId != _activeRequestId) return;
                 _cancelActiveReveal = null;
                 _activeRevealBuffer = null;
                 final finalText = fullBuffer.toString();
                 final isEmptyAnswer = finalText.trim().isEmpty;
-                if (_messages.isNotEmpty && _messages.last.role == 'ai') {
-                  final ws = activeWebSearchStatus.value;
-                  final finalSources = (ws?['sources'] as List?)
-                          ?.whereType<Map<String, String>>()
-                          .toList() ??
-                      const <Map<String, String>>[];
-                  _messages[_messages.length - 1] = _messages.last.copyWith(
+                final ws = activeWebSearchStatus.value;
+                final finalSources = (ws?['sources'] as List?)
+                        ?.whereType<Map<String, String>>()
+                        .toList() ??
+                    const <Map<String, String>>[];
+                _updateStreamingMessage(
+                  (m) => m.copyWith(
                     content: isEmptyAnswer ? noAiFallbackMessage : finalText,
                     messageId: chunk.messageId,
                     modelName: chunk.modelName,
@@ -1276,8 +1425,8 @@ class ChatProvider extends ChangeNotifier {
                     sources: finalSources,
                     notWebVerified: ws?['not_verified'] == true,
                     agentStatuses: activeAgentStatuses.value,
-                  );
-                }
+                  ),
+                );
                 _streamingMessageId = null;
                 streamingText.value = '';
                 activeAgentStatuses.value = const [];
@@ -1303,14 +1452,22 @@ class ChatProvider extends ChangeNotifier {
               revealBuffer.push(chunk.text);
             },
             onError: (e) async {
-              if (requestId != _activeRequestId) return;
+              if (requestId != _activeRequestId || handledTerminalEvent) return;
               revealBuffer.cancel();
               _cancelHeartbeat();
               _currentContextStatus = null;
               _isOffline = _looksLikeOfflineError(e);
               
               if (_currentChatId != null) {
-                // Attempt Stream Recovery
+                // First check if the server already completed and saved the reply
+                // (never resends the prompt automatically).
+                final synced = await _trySyncCompletedMessageFromServer(
+                  _currentChatId!,
+                  requestId: requestId,
+                );
+                if (synced) return;
+                if (requestId != _activeRequestId) return;
+                // Attempt Stream Recovery if the stream is still live server-side
                 _activityLabel = 'Reconnecting and recovering stream...';
                 notifyListeners();
                 
@@ -1319,24 +1476,32 @@ class ChatProvider extends ChangeNotifier {
                 try {
                   await _streamSubscription?.cancel();
                   final recoveryStream = _streamService.resumeStream(chatId: _currentChatId!);
-                  _streamSubscription = recoveryStream.listen((chunk) {
+                  _streamSubscription = recoveryStream.listen((chunk) async {
+                     if (requestId != _activeRequestId) return;
                      if (chunk.text.isNotEmpty) {
                         fullBuffer.write(chunk.text);
                         revealBuffer.push(chunk.text);
                      }
                      if (chunk.done) {
-                        revealBuffer.markStreamEnded();
-                        revealBuffer.flush();
+                        if (revealBuffer.hasPending) {
+                          await revealBuffer.drain();
+                        } else {
+                          revealBuffer.markStreamEnded();
+                        }
+                        if (requestId != _activeRequestId) return;
                         _cancelActiveReveal = null;
                         _activeRevealBuffer = null;
                         final recovered = fullBuffer.toString();
-                        if (_messages.isNotEmpty && _messages.last.role == 'ai') {
-                          _messages[_messages.length - 1] = _messages.last.copyWith(
+                        _updateStreamingMessage(
+                          (m) => m.copyWith(
                             content: recovered,
-                          );
-                        }
+                            agentStatuses: activeAgentStatuses.value,
+                          ),
+                        );
                         _streamingMessageId = null;
                         streamingText.value = '';
+                        activeAgentStatuses.value = const [];
+                        activeWebSearchStatus.value = null;
                         _isStreaming = false;
                         _isOffline = false;
                         _activityLabel = 'Ready';
@@ -1350,17 +1515,26 @@ class ChatProvider extends ChangeNotifier {
                         }
                      }
                   }, onError: (e) {
+                     if (requestId != _activeRequestId) return;
                      revealBuffer.cancel();
                      _handleFinalError(partial: revealBuffer.revealedText, prompt: prompt);
                   }, onDone: () {
+                     if (requestId != _activeRequestId) return;
                      revealBuffer.cancel();
                      if (_isStreaming) {
                        final partial = revealBuffer.revealedText;
-                       if (partial.isNotEmpty && _messages.isNotEmpty && _messages.last.role == 'ai') {
-                         _messages[_messages.length - 1] = _messages.last.copyWith(content: partial);
+                       if (partial.isNotEmpty) {
+                         _updateStreamingMessage(
+                           (m) => m.copyWith(
+                             content: partial,
+                             agentStatuses: activeAgentStatuses.value,
+                           ),
+                         );
                        }
                        _streamingMessageId = null;
                        streamingText.value = '';
+                       activeAgentStatuses.value = const [];
+                       activeWebSearchStatus.value = null;
                        _isStreaming = false;
                        _activityLabel = 'Ready';
                        notifyListeners();
@@ -1373,28 +1547,48 @@ class ChatProvider extends ChangeNotifier {
               }
               _handleFinalError(partial: revealBuffer.revealedText, prompt: prompt);
             },
-            onDone: () {
+            onDone: () async {
+              // If chunk.done or chunk.error already arrived, let that handler
+              // finish draining the word reveal buffer and saving final metadata
+              // (never wipe activeAgentStatuses/sources mid-drain!).
+              if (requestId != _activeRequestId || handledTerminalEvent) return;
               revealBuffer.cancel();
               _cancelActiveReveal = null;
               _activeRevealBuffer = null;
               _cancelHeartbeat();
               _currentContextStatus = null;
-              _streamingMessageId = null;
-              streamingText.value = '';
               if (_isStreaming) {
                 final doneText = fullBuffer.toString();
-                if (doneText.trim().isEmpty &&
-                    _messages.isNotEmpty &&
-                    _messages.last.role == 'ai') {
-                  _messages[_messages.length - 1] = _messages.last.copyWith(
-                    content: noAiFallbackMessage,
-                    isError: true,
-                    retryPrompt: prompt,
+                if (doneText.trim().isEmpty && _currentChatId != null) {
+                  final synced = await _trySyncCompletedMessageFromServer(
+                    _currentChatId!,
+                    requestId: requestId,
+                  );
+                  if (synced) return;
+                  if (requestId != _activeRequestId) return;
+                }
+                if (doneText.trim().isEmpty) {
+                  _updateStreamingMessage(
+                    (m) => m.copyWith(
+                      content: noAiFallbackMessage,
+                      isError: true,
+                      retryPrompt: prompt,
+                      agentStatuses: activeAgentStatuses.value,
+                    ),
                   );
                 }
+                _streamingMessageId = null;
+                streamingText.value = '';
+                activeAgentStatuses.value = const [];
+                activeWebSearchStatus.value = null;
                 _isStreaming = false;
                 _activityLabel = 'Ready';
                 notifyListeners();
+              } else {
+                _streamingMessageId = null;
+                streamingText.value = '';
+                activeAgentStatuses.value = const [];
+                activeWebSearchStatus.value = null;
               }
             },
           );
@@ -1411,6 +1605,47 @@ class ChatProvider extends ChangeNotifier {
     }
   }
 
+  /// Checks the server for an already-saved AI reply after a dropped or
+  /// silent stream, without ever resending the prompt automatically.
+  Future<bool> _trySyncCompletedMessageFromServer(
+    String chatId, {
+    required int requestId,
+  }) async {
+    try {
+      final serverMessages = await _apiService.getMessages(chatId);
+      if (requestId != _activeRequestId) return false;
+      if (serverMessages.isEmpty) return false;
+      final latest = serverMessages.last;
+      if (latest.role != 'ai' || latest.content.trim().isEmpty) return false;
+
+      // Only accept if the server message is newer than our last completed message
+      final existingAiIds = _messages
+          .where((m) => m.role == 'ai' && !m.messageId.startsWith('streaming_'))
+          .map((m) => m.messageId)
+          .toSet();
+      if (existingAiIds.contains(latest.messageId)) return false;
+
+      _messages = serverMessages;
+      _messagesVersion++;
+      _streamingMessageId = null;
+      streamingText.value = '';
+      activeAgentStatuses.value = const [];
+      activeWebSearchStatus.value = null;
+      _isStreaming = false;
+      _isOffline = false;
+      _errorMessage = null;
+      _activityLabel = 'Ready';
+      final sub = _streamSubscription;
+      _streamSubscription = null;
+      unawaited(sub?.cancel());
+      notifyListeners();
+      await _updateLatestCode();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   void _handleFinalError({String partial = '', String? prompt}) {
     _activeRequestId++;
     _cancelActiveReveal?.call();
@@ -1421,15 +1656,18 @@ class ChatProvider extends ChangeNotifier {
     stopDocumentAnalysisStages();
     final trimmed = partial.trim();
     final errorText = trimmed.isNotEmpty ? trimmed : noAiFallbackMessage;
-    if (_messages.isNotEmpty && _messages.last.role == 'ai') {
-      _messages[_messages.length - 1] = _messages.last.copyWith(
+    _updateStreamingMessage(
+      (m) => m.copyWith(
         content: errorText,
         isError: true,
         retryPrompt: prompt ?? _lastPrompt,
-      );
-    }
+        agentStatuses: activeAgentStatuses.value,
+      ),
+    );
     _streamingMessageId = null;
     streamingText.value = '';
+    activeAgentStatuses.value = const [];
+    activeWebSearchStatus.value = null;
     _isStreaming = false;
     _activityLabel = 'Ready';
     notifyListeners();
@@ -1442,13 +1680,12 @@ class ChatProvider extends ChangeNotifier {
 
     _activeRequestId++;
     // Cancel timer and discard unshown buffered words (keep only already revealed text).
+    final targetIdx = _streamingMessageIndex();
     final partial = (_activeRevealBuffer?.revealedText.isNotEmpty ?? false)
         ? _activeRevealBuffer!.revealedText
         : (streamingText.value.isNotEmpty
             ? streamingText.value
-            : (_messages.isNotEmpty && _messages.last.role == 'ai'
-                ? _messages.last.content
-                : ''));
+            : (targetIdx != null ? _messages[targetIdx].content : ''));
     _cancelActiveReveal?.call();
     _cancelActiveReveal = null;
     _activeRevealBuffer = null;
@@ -1457,11 +1694,10 @@ class ChatProvider extends ChangeNotifier {
     stopDocumentAnalysisStages();
 
     _streamService.cancel();
-    if (_messages.isNotEmpty && _messages.last.role == 'ai') {
-      _messages[_messages.length - 1] = _messages.last.copyWith(
-        content: partial,
-      );
-    }
+    _updateStreamingMessage(
+      (m) => m.copyWith(content: partial),
+      bumpVersion: false,
+    );
     _streamingMessageId = null;
     streamingText.value = '';
     _isStreaming = false;
@@ -1923,12 +2159,13 @@ class ChatProvider extends ChangeNotifier {
               _handleFinalError(prompt: promptLabel);
               return;
             }
-            if (_messages.isNotEmpty && _messages.last.role == 'ai') {
-              _messages[_messages.length - 1] = _messages.last.copyWith(
+            _updateStreamingMessage(
+              (m) => m.copyWith(
                 content: fullResponse,
                 messageId: chunk.messageId,
-              );
-            }
+              ),
+              bumpVersion: false,
+            );
             _streamingMessageId = null;
             streamingText.value = '';
             _isStreaming = false;
@@ -1940,11 +2177,10 @@ class ChatProvider extends ChangeNotifier {
           }
           fullResponse += chunk.text;
           streamingText.value = fullResponse;
-          if (_messages.isNotEmpty && _messages.last.role == 'ai') {
-            _messages[_messages.length - 1] = _messages.last.copyWith(
-              content: fullResponse,
-            );
-          }
+          _updateStreamingMessage(
+            (m) => m.copyWith(content: fullResponse),
+            bumpVersion: false,
+          );
           notifyListeners();
         },
         onError: (_) =>
@@ -1962,9 +2198,12 @@ class ChatProvider extends ChangeNotifier {
 
   @override
   void dispose() {
+    _activeRequestId++;
     _cancelActiveReveal?.call();
     _cancelActiveReveal = null;
     _activeRevealBuffer = null;
+    _streamSubscription?.cancel();
+    _streamSubscription = null;
     streamingText.dispose();
     activeAgentStatuses.dispose();
     activeWebSearchStatus.dispose();

@@ -206,7 +206,17 @@ class ProductionSecurityMiddleware:
                 headers["X-Frame-Options"] = "DENY"
                 if is_https:
                     headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-                headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' ws: wss: http: https:; frame-ancestors 'none';"
+                from app.config import get_settings
+                connect_src = "'self' wss: https:" if get_settings().is_production else "'self' ws: wss: http: https:"
+                headers["Content-Security-Policy"] = (
+                    "default-src 'self'; "
+                    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com; "
+                    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+                    "font-src 'self' data: https://fonts.gstatic.com; "
+                    "img-src 'self' data: https:; "
+                    f"connect-src {connect_src}; "
+                    "object-src 'none'; base-uri 'self'; frame-ancestors 'none';"
+                )
                 headers["X-XSS-Protection"] = "1; mode=block"
                 headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
                 headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=(), magnetometer=(), gyroscope=()"

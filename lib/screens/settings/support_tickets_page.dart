@@ -127,7 +127,7 @@ class _SupportTicketsPageState extends State<SupportTicketsPage> {
                 16,
                 16,
                 16,
-                MediaQuery.of(ctx).viewInsets.bottom + 16,
+                MediaQuery.viewInsetsOf(ctx).bottom + 16,
               ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,

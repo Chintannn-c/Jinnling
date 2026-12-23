@@ -131,6 +131,24 @@ async def test_single_conversation_holds_normal_web_deep_and_plan_with_one_sideb
     assert ordered[7]["plan"]["run_state"] == "completed"
     assert ordered[7]["plan"]["files"][0]["path"] == "hello.py"
 
+    # Regression: FastAPI response model PaginatedMessages / MessageItem must NOT strip metadata
+    from app.models.responses import PaginatedMessages
+
+    payload = PaginatedMessages(
+        messages=ordered,
+        total=len(ordered),
+        page=1,
+        limit=50,
+        has_more=False,
+    ).model_dump()
+    assert payload["messages"][3]["modes"] == ["web"]
+    assert payload["messages"][3]["sources"][0]["url"] == "https://fastapi.tiangolo.com"
+    assert payload["messages"][5]["modes"] == ["deep"]
+    assert payload["messages"][5]["agent_statuses"][0]["role"] == "coder"
+    assert payload["messages"][7]["plan_id"] == "plan_uni_1"
+    assert payload["messages"][7]["plan"]["run_state"] == "completed"
+    assert payload["messages"][7]["plan"]["files"][0]["path"] == "hello.py"
+
 
 @pytest.mark.asyncio
 async def test_first_message_in_plan_mode_creates_exactly_one_chat(monkeypatch):

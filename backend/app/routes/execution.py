@@ -504,8 +504,13 @@ async def hotpatch_file(
         )
     
     try:
-        with open(file_path, "w", encoding="utf-8") as f:
-            f.write(request.code)
+        import asyncio
+
+        def _patch_sync() -> None:
+            with open(file_path, "w", encoding="utf-8") as f:
+                f.write(request.code)
+
+        await asyncio.to_thread(_patch_sync)
         
         logger.info(f"⚡ [HOT-PATCH] User {current_user_id} patched: {file_path}")
         return {

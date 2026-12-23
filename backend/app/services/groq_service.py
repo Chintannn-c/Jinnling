@@ -2,6 +2,7 @@ import json
 import logging
 import time
 import httpx
+from app.services.http_client import get_http_client
 from typing import AsyncGenerator
 from app.config import get_settings
 from app.prompts.templates import SYSTEM_INSTRUCTION
@@ -68,48 +69,48 @@ async def stream_generate(
     reported_model = None
     in_tok = out_tok = tot_tok = None
     try:
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            async with client.stream("POST", GROQ_API_BASE, headers=headers, json=payload) as response:
-                if response.status_code != 200:
-                    text = await response.aread()
-                    log_llm_call(
-                        provider="groq",
-                        model_requested=model,
-                        elapsed_s=time.perf_counter() - t0,
-                        status="error",
-                        status_code=response.status_code,
-                        error=text.decode("utf-8", errors="ignore")[:80],
-                    )
-                    yield f"[Error: Groq API returned {response.status_code} - {text.decode('utf-8')}]"
-                    return
+        client = get_http_client(60.0)
+        async with client.stream("POST", GROQ_API_BASE, headers=headers, json=payload) as response:
+            if response.status_code != 200:
+                text = await response.aread()
+                log_llm_call(
+                    provider="groq",
+                    model_requested=model,
+                    elapsed_s=time.perf_counter() - t0,
+                    status="error",
+                    status_code=response.status_code,
+                    error=text.decode("utf-8", errors="ignore")[:80],
+                )
+                yield f"[Error: Groq API returned {response.status_code} - {text.decode('utf-8')}]"
+                return
 
-                async for line in response.aiter_lines():
-                    line = line.strip()
-                    if line.startswith("data: "):
-                        data_str = line[6:]
-                        if data_str == "[DONE]":
-                            break
-                        try:
-                            data = json.loads(data_str)
-                            if data.get("model"):
-                                reported_model = data["model"]
-                            usage = data.get("usage")
-                            if isinstance(usage, dict):
-                                in_tok = usage.get("prompt_tokens")
-                                out_tok = usage.get("completion_tokens")
-                                tot_tok = usage.get("total_tokens")
-                                if meta_out is not None:
-                                    meta_out["model"] = reported_model or model
-                                    meta_out["input_tokens"] = in_tok
-                                    meta_out["output_tokens"] = out_tok
-                                    meta_out["total_tokens"] = tot_tok
-                            choices = data.get("choices") or []
-                            if choices:
-                                content = choices[0].get("delta", {}).get("content", "")
-                                if content:
-                                    yield content
-                        except json.JSONDecodeError:
-                            continue
+            async for line in response.aiter_lines():
+                line = line.strip()
+                if line.startswith("data: "):
+                    data_str = line[6:]
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        data = json.loads(data_str)
+                        if data.get("model"):
+                            reported_model = data["model"]
+                        usage = data.get("usage")
+                        if isinstance(usage, dict):
+                            in_tok = usage.get("prompt_tokens")
+                            out_tok = usage.get("completion_tokens")
+                            tot_tok = usage.get("total_tokens")
+                            if meta_out is not None:
+                                meta_out["model"] = reported_model or model
+                                meta_out["input_tokens"] = in_tok
+                                meta_out["output_tokens"] = out_tok
+                                meta_out["total_tokens"] = tot_tok
+                        choices = data.get("choices") or []
+                        if choices:
+                            content = choices[0].get("delta", {}).get("content", "")
+                            if content:
+                                yield content
+                    except json.JSONDecodeError:
+                        continue
         log_llm_call(
             provider="groq",
             model_requested=model,
@@ -154,32 +155,32 @@ async def generate(messages: list[dict], model: str = "qwen/qwen3.8-27b") -> str
 
     t0 = time.perf_counter()
     try:
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            response = await client.post(GROQ_API_BASE, headers=headers, json=payload)
-            if response.status_code != 200:
-                log_llm_call(
-                    provider="groq",
-                    model_requested=model,
-                    elapsed_s=time.perf_counter() - t0,
-                    status="error",
-                    status_code=response.status_code,
-                    error=response.text[:80],
-                )
-                return f"[Error: Groq API returned {response.status_code} - {response.text}]"
-            
-            data = response.json()
-            usage = data.get("usage") or {}
+        client = get_http_client(60.0)
+        response = await client.post(GROQ_API_BASE, headers=headers, json=payload)
+        if response.status_code != 200:
             log_llm_call(
                 provider="groq",
                 model_requested=model,
-                model_reported=data.get("model"),
-                input_tokens=usage.get("prompt_tokens"),
-                output_tokens=usage.get("completion_tokens"),
-                total_tokens=usage.get("total_tokens"),
                 elapsed_s=time.perf_counter() - t0,
-                status="ok",
+                status="error",
+                status_code=response.status_code,
+                error=response.text[:80],
             )
-            return data["choices"][0]["message"].get("content", "")
+            return f"[Error: Groq API returned {response.status_code} - {response.text}]"
+            
+        data = response.json()
+        usage = data.get("usage") or {}
+        log_llm_call(
+            provider="groq",
+            model_requested=model,
+            model_reported=data.get("model"),
+            input_tokens=usage.get("prompt_tokens"),
+            output_tokens=usage.get("completion_tokens"),
+            total_tokens=usage.get("total_tokens"),
+            elapsed_s=time.perf_counter() - t0,
+            status="ok",
+        )
+        return data["choices"][0]["message"].get("content", "")
     except Exception as e:
         log_llm_call(
             provider="groq",

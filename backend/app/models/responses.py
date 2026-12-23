@@ -29,10 +29,19 @@ class MessageItem(BaseModel):
     content: str
     type: str = "generate"
     language: str = "python"
+    file_id: str | None = None
+    is_image: bool = False
+    model_name: str | None = None
     edited: bool = False
     edited_at: datetime | None = None
     feedback: int = 0
     usage: dict | None = None
+    modes: list[str] = []
+    sources: list[dict] = []
+    not_web_verified: bool = False
+    agent_statuses: list[dict] = []
+    plan_id: str | None = None
+    plan: dict | None = None
     timestamp: datetime
 
 

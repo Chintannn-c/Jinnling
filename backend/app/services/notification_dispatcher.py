@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import logging
 import socket
@@ -102,6 +103,11 @@ def validate_webhook_url(url: str, *, resolve_dns: bool = True) -> str:
     return cleaned
 
 
+async def validate_webhook_url_async(url: str, *, resolve_dns: bool = True) -> str:
+    """Non-blocking wrapper around validate_webhook_url so DNS lookup never stalls the event loop."""
+    return await asyncio.to_thread(validate_webhook_url, url, resolve_dns=resolve_dns)
+
+
 def _parse_hhmm(value: str) -> int:
     try:
         parts = value.strip().split(":")
@@ -179,7 +185,7 @@ async def dispatch_webhooks(
         if not raw_url:
             continue
         try:
-            safe_url = validate_webhook_url(raw_url)
+            safe_url = await validate_webhook_url_async(raw_url)
             targets.append((field, safe_url))
         except ValueError as e:
             logger.warning("Skipping unsafe webhook %s: %s", field, e)
@@ -189,7 +195,7 @@ async def dispatch_webhooks(
         return results
 
     owns_client = client is None
-    http_client = client or httpx.AsyncClient(timeout=5.0)
+    http_client = client or httpx.AsyncClient(timeout=5.0, follow_redirects=False)
     try:
         for field, url in targets:
             try:

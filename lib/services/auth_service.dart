@@ -55,6 +55,8 @@ class AuthService {
 
   bool _isSigningIn = false;
 
+  void dispose() => _client.close();
+
   String _extractErrorMessage(http.Response response, String fallback) {
     try {
       final body = jsonDecode(response.body);

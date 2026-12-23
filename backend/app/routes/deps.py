@@ -12,6 +12,7 @@ from app.services.redis_service import redis_service
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
+_background_tasks: set[asyncio.Task] = set()
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 
@@ -71,7 +72,9 @@ async def get_current_user_id(token: str = Depends(oauth2_scheme)) -> str:
                 except Exception as ex:
                     logger.error("Failed to update session last_seen: %s", ex)
 
-            asyncio.create_task(_touch_last_seen())
+            task = asyncio.create_task(_touch_last_seen())
+            _background_tasks.add(task)
+            task.add_done_callback(_background_tasks.discard)
 
         return user_id
     except JWTError as e:

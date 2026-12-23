@@ -475,7 +475,8 @@ class PlanningProvider extends ChangeNotifier {
         .replace(queryParameters: {'since_seq': '$_lastSeq'});
     final request = http.Request('GET', uri)
       ..headers['Accept'] = 'text/event-stream'
-      ..headers['Cache-Control'] = 'no-cache';
+      ..headers['Cache-Control'] = 'no-cache'
+      ..headers['ngrok-skip-browser-warning'] = 'true';
     if (token != null && token.isNotEmpty) {
       request.headers['Authorization'] = 'Bearer $token';
     }
@@ -491,7 +492,8 @@ class PlanningProvider extends ChangeNotifier {
           .listen((chunk) {
             buffer.write(chunk);
             final text = buffer.toString();
-            final blocks = text.split('\n\n');
+            // sse_starlette uses CRLF (\r\n\r\n); handle both LF and CRLF delimiters.
+            final blocks = text.split(RegExp(r'\r?\n\r?\n'));
             buffer.clear();
             buffer.write(blocks.removeLast());
             for (final block in blocks) {
@@ -500,15 +502,24 @@ class PlanningProvider extends ChangeNotifier {
           }, onError: (_) {
             if (_sseReconnectAllowed && _currentPlan?.runState == PlanRunState.running) {
               Future.delayed(const Duration(seconds: 2), () {
-                if (_sseReconnectAllowed && _currentPlan?.id == planId) {
+                if (_sseReconnectAllowed &&
+                    _currentPlan?.id == planId &&
+                    _currentPlan?.runState == PlanRunState.running) {
                   _connectEventStream(planId, token: token);
                 }
               });
             }
           }, onDone: () {
+            final trailing = buffer.toString().trim();
+            if (trailing.isNotEmpty) {
+              _handleSseBlock(planId, trailing, token: token);
+              buffer.clear();
+            }
             if (_sseReconnectAllowed && _currentPlan?.runState == PlanRunState.running) {
               Future.delayed(const Duration(seconds: 2), () {
-                if (_sseReconnectAllowed && _currentPlan?.id == planId) {
+                if (_sseReconnectAllowed &&
+                    _currentPlan?.id == planId &&
+                    _currentPlan?.runState == PlanRunState.running) {
                   _connectEventStream(planId, token: token);
                 }
               });
@@ -651,7 +662,7 @@ class PlanningProvider extends ChangeNotifier {
               .map(PlanCheckResult.fromJson)
               .toList();
         }
-        _sseReconnectAllowed = false;
+        _stopSse();
         _pollTimer?.cancel();
         fetchProjectFiles(planId, token: token);
         break;

@@ -258,17 +258,60 @@ class AIOrchestrator:
             if event_callback is not None:
                 await event_callback(payload)
 
+        # 1. Security scan
+        await _emit({
+            "type": "agent_status",
+            "role": "security",
+            "state": "working",
+            "detail": "Scanning request for unsafe instructions",
+        })
         security_result = await security_gateway.scan_prompt(prompt, user_id)
         if security_result["verdict"] == "BLOCKED":
+            await _emit({
+                "type": "agent_status",
+                "role": "security",
+                "state": "failed",
+                "error": "Blocked by Security Gateway",
+                "detail": "Request blocked due to unsafe content",
+            })
             yield "⚠️ Your request was blocked by the Security Gateway due to potentially unsafe content."
             return
+        await _emit({
+            "type": "agent_status",
+            "role": "security",
+            "state": "done",
+            "detail": "Passed safety check",
+        })
 
+        # 2 & 3. Run task analysis and workspace context search concurrently to cut TTFT
         clean_prompt = security_result["cleaned_prompt"]
-        analysis = await task_analyzer.analyze(clean_prompt)
+        await _emit({
+            "type": "agent_status",
+            "role": "analyzer",
+            "state": "working",
+            "detail": "Classifying request and selecting specialist roles",
+        })
+        await _emit({
+            "type": "agent_status",
+            "role": "context",
+            "state": "working",
+            "detail": "Searching indexed workspace files for context",
+        })
+        analysis, context_snippets = await asyncio.gather(
+            task_analyzer.analyze(clean_prompt),
+            indexer.search_context(clean_prompt, user_id=user_id),
+        )
+        task_type = str(analysis.get("task_type") or "general")
         selected_agents = [
             r for r in analysis["selected_agents"] if r != AgentRole.SYNTHESIZER.value
         ]
-        context_snippets = await indexer.search_context(clean_prompt, user_id=user_id)
+        role_summary = ", ".join(r.replace("_", " ").title() for r in selected_agents) or "None"
+        await _emit({
+            "type": "agent_status",
+            "role": "analyzer",
+            "state": "done",
+            "detail": f"Task: {task_type} · Selected: {role_summary}",
+        })
         context_str = (
             fence_untrusted_data(
                 "workspace_rag",
@@ -277,36 +320,71 @@ class AIOrchestrator:
             if context_snippets
             else ""
         )
+        if context_snippets:
+            names = [str(c.get("path", "")).replace("\\", "/").split("/")[-1] for c in context_snippets[:3]]
+            names_str = ", ".join(n for n in names if n)
+            await _emit({
+                "type": "agent_status",
+                "role": "context",
+                "state": "done",
+                "detail": f"Loaded {len(context_snippets)} snippet(s){f': {names_str}' if names_str else ''}",
+            })
+        else:
+            await _emit({
+                "type": "agent_status",
+                "role": "context",
+                "state": "done",
+                "detail": "No matching workspace files found",
+            })
 
         # Emit initial waiting status for every selected role.
         role_enums: List[AgentRole] = []
         for agent_role_name in selected_agents:
             try:
                 role_enum = AgentRole(agent_role_name)
+                cfg = get_agent_config(role_enum) or {}
+                model_hint = str(cfg.get("preferred_model_name") or "").strip()
                 role_enums.append(role_enum)
                 await _emit({
                     "type": "agent_status",
                     "role": role_enum.value,
                     "state": "waiting",
+                    "detail": f"Queued{f' ({model_hint})' if model_hint else ''}",
                 })
             except ValueError:
                 continue
 
         async def _run_role(role_enum: AgentRole) -> Dict[str, Any]:
+            cfg = get_agent_config(role_enum) or {}
+            agent_label = str(cfg.get("name") or role_enum.value.replace("_", " ").title())
+            model_hint = str(cfg.get("preferred_model_name") or "").strip()
             await _emit({
                 "type": "agent_status",
                 "role": role_enum.value,
                 "state": "working",
+                "detail": f"Processing as {agent_label}{f' via {model_hint}' if model_hint else ''}",
             })
             try:
                 result = await self._execute_agent(
                     role_enum, clean_prompt, history, context_str, workflow_id
                 )
                 if isinstance(result, dict) and "error" not in result:
+                    used_model = str(result.get("model") or model_hint or "").strip()
+                    latency = result.get("latency")
+                    out_len = len(str(result.get("content") or ""))
+                    parts = []
+                    if latency is not None:
+                        parts.append(f"{latency}s")
+                    if used_model:
+                        parts.append(used_model)
+                    if out_len:
+                        parts.append(f"{out_len:,} chars")
+                    detail_txt = "Completed" + (f" · {' · '.join(parts)}" if parts else "")
                     await _emit({
                         "type": "agent_status",
                         "role": role_enum.value,
                         "state": "done",
+                        "detail": detail_txt,
                     })
                     return result
                 err_msg = result.get("error", "failed") if isinstance(result, dict) else "failed"
@@ -315,6 +393,7 @@ class AIOrchestrator:
                     "role": role_enum.value,
                     "state": "failed",
                     "error": str(err_msg)[:120],
+                    "detail": f"{agent_label} returned an error",
                 })
                 return {"error": str(err_msg), "role": role_enum.value}
             except asyncio.CancelledError:
@@ -323,6 +402,7 @@ class AIOrchestrator:
                     "role": role_enum.value,
                     "state": "failed",
                     "error": "cancelled",
+                    "detail": f"{agent_label} stopped or timed out",
                 })
                 raise
             except Exception as exc:
@@ -331,6 +411,7 @@ class AIOrchestrator:
                     "role": role_enum.value,
                     "state": "failed",
                     "error": str(exc)[:120],
+                    "detail": f"{agent_label} encountered an unexpected error",
                 })
                 return {"error": str(exc), "role": role_enum.value}
 
@@ -349,7 +430,8 @@ class AIOrchestrator:
                         "type": "agent_status",
                         "role": role.value,
                         "state": "failed",
-                        "error": "timed out",
+                        "error": "timed out after 6.5s",
+                        "detail": "Skipped after 6.5s timeout so response stays fast",
                     })
                     continue
                 try:
@@ -366,13 +448,31 @@ class AIOrchestrator:
                 meta_out["agents"] = [o.get("agent_name", "agent") for o in agent_outputs]
                 if failed_roles:
                     meta_out["failed_agents"] = failed_roles
+            await _emit({
+                "type": "agent_status",
+                "role": "synthesizer",
+                "state": "working",
+                "detail": f"Merging outputs from {len(agent_outputs)} role(s) into one answer",
+            })
             if failed_roles:
                 yield f"*Note: Partial multi-role synthesis — unavailable role(s): {', '.join(failed_roles)}.*\n\n"
             async for chunk in synthesis_engine.stream_synthesize(
                 clean_prompt, agent_outputs, workflow_id, meta_out=meta_out
             ):
                 yield chunk
+            await _emit({
+                "type": "agent_status",
+                "role": "synthesizer",
+                "state": "done",
+                "detail": f"Merged {len(agent_outputs)} role output(s)",
+            })
         else:
+            await _emit({
+                "type": "agent_status",
+                "role": "synthesizer",
+                "state": "working",
+                "detail": "All roles unavailable — streaming direct fallback response",
+            })
             if failed_roles:
                 yield f"*Note: Specialist role(s) failed ({', '.join(failed_roles)}); falling back to direct response.*\n\n"
             contents = [
@@ -385,6 +485,12 @@ class AIOrchestrator:
             with llm_stage("deep/fallback"):
                 async for chunk in gemini_mod.stream_generate(contents, meta_out=meta_out):
                     yield chunk
+            await _emit({
+                "type": "agent_status",
+                "role": "synthesizer",
+                "state": "done",
+                "detail": "Completed via direct fallback",
+            })
 
     # ============================================================
     # AGENT EXECUTION

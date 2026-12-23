@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 
 from app.config import get_settings
+from app.services.http_client import get_http_client
 
 logger = logging.getLogger(__name__)
 
@@ -34,20 +35,20 @@ async def search_web(query: str, max_results: int = 5) -> list[dict[str, Any]]:
 
     limit = max(1, min(int(max_results), 8))
 
-    async with httpx.AsyncClient(timeout=8.0) as client:
-        response = await client.post(
-            TAVILY_SEARCH_URL,
-            json={
-                "api_key": api_key,
-                "query": cleaned_query,
-                "search_depth": "basic",
-                "max_results": limit,
-                "include_answer": False,
-                "include_raw_content": False,
-            },
-        )
-        response.raise_for_status()
-        payload = response.json()
+    client = get_http_client(8.0)
+    response = await client.post(
+        TAVILY_SEARCH_URL,
+        json={
+            "api_key": api_key,
+            "query": cleaned_query,
+            "search_depth": "basic",
+            "max_results": limit,
+            "include_answer": False,
+            "include_raw_content": False,
+        },
+    )
+    response.raise_for_status()
+    payload = response.json()
 
     results: list[dict[str, Any]] = []
     for item in payload.get("results") or []:

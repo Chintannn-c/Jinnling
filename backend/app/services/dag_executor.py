@@ -204,8 +204,8 @@ class DAGExecutor:
                         "status": status,
                         "detail": detail,
                     })
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("DAG progress callback failed for step %s: %s", step_id, exc)
 
         async def _exec_step(step: PlanStep) -> tuple[str, AgentOutput | None, StepMetric]:
             metric = StepMetric(step_id=step.id, target=step.canonical_role, status="running")

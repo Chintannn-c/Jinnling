@@ -26,6 +26,10 @@ class _WebCodeEditorController implements CodeEditorPlatformController {
     );
 
     _listener = ((web.MessageEvent event) {
+      if (event.origin.isNotEmpty &&
+          event.origin != web.window.location.origin) {
+        return;
+      }
       final raw = event.data;
       if (raw == null) return;
       String? jsonStr;
@@ -58,7 +62,8 @@ class _WebCodeEditorController implements CodeEditorPlatformController {
     final win = _iframe.contentWindow;
     if (win == null) return;
     final payload = jsonEncode({'editorId': editorId, ...command});
-    win.postMessage(payload.toJS, '*'.toJS);
+    final targetOrigin = web.window.location.origin;
+    win.postMessage(payload.toJS, targetOrigin.toJS);
   }
 
   @override

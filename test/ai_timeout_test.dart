@@ -138,6 +138,8 @@ class _StubPlanningProvider extends ChangeNotifier implements PlanningProvider {
   @override
   bool get hasActivePlan => false;
   @override
+  bool get isRunning => false;
+  @override
   List<String> get clarifyingQuestions => const [];
   @override
   Future<void> loadUserPlans(String userId, String? token) async {}

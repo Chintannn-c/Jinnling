@@ -83,7 +83,7 @@ For local Firebase builds, place your own private config files locally (all giti
 ```bash
 cd backend
 pip install -r requirements.txt
-python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir app
 ```
 Health check: `http://localhost:8000/api/health`.
 

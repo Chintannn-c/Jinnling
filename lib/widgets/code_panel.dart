@@ -54,7 +54,18 @@ class _CodePanelState extends State<CodePanel> {
 
       if (hasHTML && widget.code.trim().isNotEmpty) {
         _webController = WebViewController()
-          ..setJavaScriptMode(JavaScriptMode.unrestricted)
+          ..setJavaScriptMode(JavaScriptMode.disabled)
+          ..setNavigationDelegate(
+            NavigationDelegate(
+              onNavigationRequest: (request) {
+                final url = request.url;
+                if (url == 'about:blank' || url.startsWith('data:')) {
+                  return NavigationDecision.navigate;
+                }
+                return NavigationDecision.prevent;
+              },
+            ),
+          )
           ..setBackgroundColor(widget.isDark ? AppPalette.dark.bg : AppPalette.light.surface)
           ..loadHtmlString(widget.code);
         _isPreviewReady = true;

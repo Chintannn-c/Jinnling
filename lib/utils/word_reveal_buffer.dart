@@ -16,6 +16,7 @@ class WordRevealBuffer {
   final StringBuffer _revealed = StringBuffer();
   String _pending = '';
   Timer? _timer;
+  Completer<void>? _drainCompleter;
   bool _streamEnded = false;
   bool _cancelled = false;
 
@@ -40,6 +41,17 @@ class WordRevealBuffer {
     }
   }
 
+  /// Smoothly finish revealing every remaining buffered word at the normal
+  /// cadence, resolving once the last word has been emitted (or cancelled).
+  Future<void> drain() {
+    markStreamEnded();
+    if (_cancelled || _pending.isEmpty) {
+      return Future.value();
+    }
+    _drainCompleter ??= Completer<void>();
+    return _drainCompleter!.future;
+  }
+
   /// Synchronously emit one reveal step (public for deterministic unit tests).
   int stepOnce() {
     if (_cancelled || _pending.isEmpty) {
@@ -62,18 +74,31 @@ class WordRevealBuffer {
 
     if (_pending.isEmpty) {
       _stopTimer();
+      _completeDrain();
     }
     return emitted;
+  }
+
+  void _completeDrain() {
+    final c = _drainCompleter;
+    _drainCompleter = null;
+    if (c != null && !c.isCompleted) {
+      c.complete();
+    }
   }
 
   /// Immediately reveal every remaining buffered word and stop the timer.
   void flush() {
     _stopTimer();
-    if (_cancelled || _pending.isEmpty) return;
+    if (_cancelled || _pending.isEmpty) {
+      _completeDrain();
+      return;
+    }
     final remaining = _pending;
     _pending = '';
     _revealed.write(remaining);
     onEmit(_revealed.toString(), _estimateWordCount(remaining).clamp(1, 999));
+    _completeDrain();
   }
 
   /// Cancel the timer and discard all unshown pending text.
@@ -82,6 +107,7 @@ class WordRevealBuffer {
     _cancelled = true;
     _stopTimer();
     _pending = '';
+    _completeDrain();
   }
 
   /// Reset buffer for reuse.
@@ -106,10 +132,10 @@ class WordRevealBuffer {
     _timer = null;
   }
 
-  /// Scale words revealed per tick as backlog grows so UI never lags behind.
+  /// Keep reveal cadence smooth even on fast bursts so the entire reply animates.
   int _computeBatchSize(String buffer) {
     final backlog = _estimateWordCount(buffer);
-    if (backlog > 60) return (backlog ~/ 10).clamp(4, 16);
+    if (backlog > 60) return 4;
     if (backlog > 30) return 4;
     if (backlog > 12) return 2;
     return 1;

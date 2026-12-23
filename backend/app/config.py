@@ -93,6 +93,7 @@ class Settings(BaseSettings):
     JWT_SECRET: str = DEFAULT_JWT_SECRET
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7
+    SESSION_TTL_DAYS: int = 30
 
     # Optional SMTP settings for 2FA email OTP delivery (stdlib smtplib)
     SMTP_HOST: str = ""
@@ -130,7 +131,11 @@ class Settings(BaseSettings):
         if not self.is_production:
             return
 
-        if self.JWT_SECRET == DEFAULT_JWT_SECRET or len(self.JWT_SECRET) < 32:
+        if (
+            self.JWT_SECRET == DEFAULT_JWT_SECRET
+            or len(self.JWT_SECRET) < 32
+            or len(set(self.JWT_SECRET)) < 8
+        ):
             raise RuntimeError(
                 "JWT_SECRET must be replaced with a strong secret before running in production."
             )
@@ -150,6 +155,9 @@ class Settings(BaseSettings):
 
         if self.ALLOW_NATIVE_CODE_EXECUTION:
             raise RuntimeError("ALLOW_NATIVE_CODE_EXECUTION must stay disabled in production.")
+
+        if self.ALLOW_EXECUTION_AUTO_INSTALL:
+            raise RuntimeError("ALLOW_EXECUTION_AUTO_INSTALL must stay disabled in production.")
 
         if not os.environ.get("GENIE_AES_KEY"):
             raise RuntimeError("GENIE_AES_KEY must be set in production to avoid data loss on restart.")

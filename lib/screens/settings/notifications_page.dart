@@ -294,7 +294,7 @@ class _NotificationsPageState extends State<NotificationsPage>
         SettingsToggle(
           label: 'AI workflow alerts',
           subtitle: 'Long-running generation and orchestration updates',
-          icon: Icons.auto_awesome_outlined,
+          icon: Icons.notifications_active_outlined,
           value: np.aiAlerts,
           onChanged: (v) => np.updateSettings(aiAlertsVal: v),
           accentColor: palette.accent,

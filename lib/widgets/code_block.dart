@@ -33,7 +33,24 @@ class CodeBlock extends StatefulWidget {
 class _CodeBlockState extends State<CodeBlock> {
   bool _showCritique = false;
   bool _copied = false;
+  bool? _wrapOverride;
   Timer? _copiedTimer;
+
+  static final Map<int, Map<String, TextStyle>> _themeCache = {};
+
+  static Map<String, TextStyle> _resolveHighlightTheme(bool isDark, Color textColor) {
+    final key = (isDark ? 1 : 0) ^ (textColor.toARGB32() << 1);
+    return _themeCache.putIfAbsent(key, () {
+      final map = Map<String, TextStyle>.from(
+        isDark ? atomOneDarkTheme : atomOneLightTheme,
+      );
+      map['root'] = TextStyle(
+        backgroundColor: Colors.transparent,
+        color: textColor,
+      );
+      return map;
+    });
+  }
 
   @override
   void dispose() {
@@ -53,17 +70,17 @@ class _CodeBlockState extends State<CodeBlock> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final isNarrow = MediaQuery.sizeOf(context).width < 600;
+    final wrapLines = _wrapOverride ?? isNarrow;
+    final codeFontSize = isNarrow ? 11.5 : 13.0;
+    final codePadding = isNarrow
+        ? const EdgeInsets.symmetric(horizontal: 10, vertical: 10)
+        : const EdgeInsets.symmetric(horizontal: 14, vertical: 12);
     final bgColor = palette.codeSurface;
     final langDisplay =
         widget.language.isNotEmpty ? widget.language.toLowerCase() : 'code';
     final displayCode = widget.code.trimRight();
-    final highlightTheme = Map<String, TextStyle>.from(
-      widget.isDark ? atomOneDarkTheme : atomOneLightTheme,
-    );
-    highlightTheme['root'] = TextStyle(
-      backgroundColor: Colors.transparent,
-      color: palette.text,
-    );
+    final highlightTheme = _resolveHighlightTheme(widget.isDark, palette.text);
 
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 12),
@@ -97,6 +114,18 @@ class _CodeBlockState extends State<CodeBlock> {
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    // Wrap / Horizontal scroll toggle
+                    IconButton(
+                      onPressed: () => setState(() => _wrapOverride = !wrapLines),
+                      icon: Icon(
+                        Icons.wrap_text_rounded,
+                        size: 16,
+                        color: wrapLines ? palette.accent : palette.muted,
+                      ),
+                      tooltip: wrapLines ? 'Disable word wrap' : 'Fit code to screen',
+                      constraints: const BoxConstraints(),
+                      padding: const EdgeInsets.all(6),
+                    ),
                     // AI Critique button
                     IconButton(
                       onPressed: () {
@@ -184,31 +213,56 @@ class _CodeBlockState extends State<CodeBlock> {
               ],
             ),
           ),
-          // Lightweight code view: plain text while streaming, highlighted once closed.
+          // Lightweight code view: fits narrow screens with word wrap by default;
+          // plain text while streaming, highlighted once closed.
           RepaintBoundary(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              child: widget.isStreaming
-                  ? Text(
-                      displayCode,
-                      style: GoogleFonts.jetBrainsMono(
-                        fontSize: 13,
-                        height: 1.5,
-                        color: palette.text,
-                      ),
-                    )
-                  : HighlightView(
-                      displayCode,
-                      language: _mapLanguage(widget.language),
-                      theme: highlightTheme,
-                      padding: EdgeInsets.zero,
-                      textStyle: GoogleFonts.jetBrainsMono(
-                        fontSize: 13,
-                        height: 1.5,
-                      ),
-                    ),
-            ),
+            child: wrapLines
+                ? Padding(
+                    padding: codePadding,
+                    child: widget.isStreaming
+                        ? Text(
+                            displayCode,
+                            softWrap: true,
+                            style: GoogleFonts.jetBrainsMono(
+                              fontSize: codeFontSize,
+                              height: 1.45,
+                              color: palette.text,
+                            ),
+                          )
+                        : HighlightView(
+                            displayCode,
+                            language: _mapLanguage(widget.language),
+                            theme: highlightTheme,
+                            padding: EdgeInsets.zero,
+                            textStyle: GoogleFonts.jetBrainsMono(
+                              fontSize: codeFontSize,
+                              height: 1.45,
+                            ),
+                          ),
+                  )
+                : SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    padding: codePadding,
+                    child: widget.isStreaming
+                        ? Text(
+                            displayCode,
+                            style: GoogleFonts.jetBrainsMono(
+                              fontSize: codeFontSize,
+                              height: 1.5,
+                              color: palette.text,
+                            ),
+                          )
+                        : HighlightView(
+                            displayCode,
+                            language: _mapLanguage(widget.language),
+                            theme: highlightTheme,
+                            padding: EdgeInsets.zero,
+                            textStyle: GoogleFonts.jetBrainsMono(
+                              fontSize: codeFontSize,
+                              height: 1.5,
+                            ),
+                          ),
+                  ),
           ),
           // Critique Card section
           if (_showCritique)

@@ -61,15 +61,23 @@ void main() {
     await tester.pumpWidget(_wrapComposer(cp: cp, width: 720));
     await tester.pump();
 
-    // Compact: single row 56px high with icon-only mode buttons
-    final containerSize = tester.getSize(find.byType(AnimatedContainer).first);
+    // Compact: single row 56px high with '+' modes button beside mic & send
+    final containerSize = tester.getSize(find.byType(AnimatedSize).first);
     expect(containerSize.height, closeTo(58.0, 2.0)); // 56px + 2px border
-    expect(find.text('Plan'), findsNothing);
-    expect(find.text('Deep'), findsNothing);
-    expect(find.text('Web'), findsNothing);
-    expect(find.byIcon(Icons.flag_outlined), findsOneWidget);
+    expect(find.byKey(const ValueKey('modes_menu_button')), findsOneWidget);
+    expect(find.byIcon(Icons.flag_outlined), findsNothing);
+    expect(find.byIcon(Icons.psychology_outlined), findsNothing);
+    expect(find.byIcon(Icons.public_rounded), findsNothing);
+
+    // Tapping '+' modes button opens Deep, Plan, and Web icons
+    await tester.tap(find.byKey(const ValueKey('modes_menu_button')));
+    await tester.pumpAndSettle();
     expect(find.byIcon(Icons.psychology_outlined), findsOneWidget);
+    expect(find.byIcon(Icons.flag_outlined), findsOneWidget);
     expect(find.byIcon(Icons.public_rounded), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.flag_outlined), findsNothing);
     expect(tester.takeException(), isNull);
 
     // Focus and type long wrapping text -> expands, keeps focus & cursor
@@ -83,23 +91,23 @@ void main() {
     final tf = tester.widget<TextField>(fieldFinder);
     expect(tf.focusNode!.hasFocus, isTrue);
     expect(tf.maxLines, 6);
-    expect(tester.getSize(find.byType(AnimatedContainer).first).height, greaterThan(70.0));
+    expect(tester.getSize(find.byType(AnimatedSize).first).height, greaterThan(70.0));
     expect(tester.takeException(), isNull);
 
     // Clear text -> collapses back to compact single row
     await tester.enterText(fieldFinder, '');
     await tester.pumpAndSettle();
-    expect(tester.getSize(find.byType(AnimatedContainer).first).height, closeTo(58.0, 2.0));
+    expect(tester.getSize(find.byType(AnimatedSize).first).height, closeTo(58.0, 2.0));
 
     // Multiline text expands cleanly (newlines are preserved)
     await tester.enterText(fieldFinder, 'line 1\nline 2\nline 3');
     await tester.pumpAndSettle();
     expect(tester.widget<TextField>(fieldFinder).controller!.text, 'line 1\nline 2\nline 3');
-    expect(tester.getSize(find.byType(AnimatedContainer).first).height, greaterThan(90.0));
+    expect(tester.getSize(find.byType(AnimatedSize).first).height, greaterThan(90.0));
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('narrow width shows Plan, Deep, Web as icons only with zero overflow', (tester) async {
+  testWidgets('narrow width shows collapsed modes button and opens Deep/Plan/Web with zero overflow', (tester) async {
     final cp = ChatProvider();
     addTearDown(cp.dispose);
 
@@ -109,6 +117,8 @@ void main() {
     expect(find.text('Plan'), findsNothing);
     expect(find.text('Deep'), findsNothing);
     expect(find.text('Web'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('modes_menu_button')));
+    await tester.pumpAndSettle();
     expect(find.byIcon(Icons.flag_outlined), findsOneWidget);
     expect(find.byIcon(Icons.psychology_outlined), findsOneWidget);
     expect(find.byIcon(Icons.public_rounded), findsOneWidget);

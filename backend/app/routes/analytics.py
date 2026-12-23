@@ -35,30 +35,32 @@ async def get_analytics_summary(current_user_id: str = Depends(get_current_user_
         prompt_counter: Counter[str] = Counter()
 
         if chat_ids:
-            cursor = db.messages.find(
-                {"chat_id": {"$in": chat_ids}, "deleted": {"$ne": True}},
-                {"role": 1, "content": 1, "feedback": 1, "usage": 1},
-            )
-            async for msg in cursor:
-                total_messages += 1
-                fb = msg.get("feedback", 0)
-                if fb == 1:
-                    helpful += 1
-                elif fb == -1:
-                    not_helpful += 1
-                usage = msg.get("usage")
-                if isinstance(usage, dict):
-                    total_tokens += int(usage.get("total_tokens") or 0)
-                    total_cost += float(usage.get("est_cost_usd") or 0.0)
-                if msg.get("role") == "user":
-                    text = str(msg.get("content") or "").strip()
-                    if text:
-                        words = [
-                            w for w in re.findall(r"[a-zA-Z0-9_]{3,}", text.lower())
-                            if w not in _STOPWORDS
-                        ]
-                        for w in words[:15]:
-                            prompt_counter[w] += 1
+            for start in range(0, len(chat_ids), 200):
+                batch_ids = chat_ids[start : start + 200]
+                cursor = db.messages.find(
+                    {"chat_id": {"$in": batch_ids}, "deleted": {"$ne": True}},
+                    {"role": 1, "content": 1, "feedback": 1, "usage": 1},
+                )
+                async for msg in cursor:
+                    total_messages += 1
+                    fb = msg.get("feedback", 0)
+                    if fb == 1:
+                        helpful += 1
+                    elif fb == -1:
+                        not_helpful += 1
+                    usage = msg.get("usage")
+                    if isinstance(usage, dict):
+                        total_tokens += int(usage.get("total_tokens") or 0)
+                        total_cost += float(usage.get("est_cost_usd") or 0.0)
+                    if msg.get("role") == "user":
+                        text = str(msg.get("content") or "").strip()
+                        if text:
+                            words = [
+                                w for w in re.findall(r"[a-zA-Z0-9_]{3,}", text.lower())
+                                if w not in _STOPWORDS
+                            ]
+                            for w in words[:15]:
+                                prompt_counter[w] += 1
 
         rated = helpful + not_helpful
         satisfaction_rate = round((helpful / rated) * 100.0, 1) if rated > 0 else None

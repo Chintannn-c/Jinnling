@@ -6,6 +6,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import 'package:record/record.dart';
 import '../models/plan_model.dart';
+import '../providers/auth_provider.dart';
 import '../providers/chat_provider.dart';
 import '../providers/planning_provider.dart';
 import '../services/audio_recorder_helper.dart';
@@ -294,6 +295,11 @@ class _ChatInputState extends State<ChatInput>
   @override
   Widget build(BuildContext context) {
     final cp = context.watch<ChatProvider>();
+    bool isPlanRunning = false;
+    try {
+      isPlanRunning =
+          context.select<PlanningProvider, bool>((pp) => pp.isRunning);
+    } on ProviderNotFoundException catch (_) {}
     final palette = AppPalette.of(context);
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
     final animDuration =
@@ -303,8 +309,8 @@ class _ChatInputState extends State<ChatInput>
       top: false,
       child: LayoutBuilder(
         builder: (context, constraints) {
-          // Reserve width for [+], 3 icon-only mode buttons, mic, send, gaps, and padding
-          const rightControlsEstimate = 36 * 5 + 16;
+          // Reserve width for [+ modes], mic, send, gaps, and padding
+          const rightControlsEstimate = 36 * 3 + 12;
           final leftControlEstimate = widget.attachmentButton != null ? 44 : 12;
           final compactFieldWidth = math.max(
             72.0,
@@ -329,35 +335,36 @@ class _ChatInputState extends State<ChatInput>
             maxLines: 6,
             minLines: 1,
             textInputAction: TextInputAction.newline,
+            textAlignVertical: TextAlignVertical.center,
             style: GoogleFonts.inter(
               fontSize: 15,
-              height: 1.4,
+              height: 1.35,
               color: palette.text,
             ),
             decoration: InputDecoration(
               hintText: _hintFor(cp),
+              hintMaxLines: 1,
               hintStyle: GoogleFonts.inter(
                 fontSize: 15,
+                height: 1.35,
                 color: palette.muted,
-              ),
+              ).copyWith(overflow: TextOverflow.ellipsis),
               border: InputBorder.none,
               isDense: true,
-              contentPadding: EdgeInsets.zero,
+              contentPadding: EdgeInsets.symmetric(vertical: isExpanded ? 4 : 0),
             ),
           );
 
           final rightControls = Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              _ModeToggleChip(
-                label: 'Plan',
-                tooltip: 'Review steps before running',
-                icon: Icons.flag_outlined,
-                iconOnly: true,
-                isActive: cp.isMissionMode,
-                enabled: !cp.isSessionExpired && !cp.isBusy,
+              _ModesMenuButton(
                 palette: palette,
-                onTap: () {
+                enabled: !cp.isSessionExpired && !cp.isBusy,
+                isPlanActive: cp.isMissionMode,
+                isDeepActive: cp.useParallelOrchestration,
+                isWebActive: cp.webSearchEnabled,
+                onTogglePlan: () {
                   HapticFeedback.selectionClick();
                   cp.toggleMissionMode();
                   try {
@@ -374,31 +381,11 @@ class _ChatInputState extends State<ChatInput>
                     }
                   } on ProviderNotFoundException catch (_) {}
                 },
-              ),
-              const SizedBox(width: 2),
-              _ModeToggleChip(
-                label: 'Deep',
-                tooltip: 'Several AI roles work together',
-                icon: Icons.psychology_outlined,
-                iconOnly: true,
-                isActive: cp.useParallelOrchestration,
-                enabled: !cp.isSessionExpired && !cp.isBusy,
-                palette: palette,
-                onTap: () {
+                onToggleDeep: () {
                   HapticFeedback.selectionClick();
                   cp.toggleParallelOrchestration();
                 },
-              ),
-              const SizedBox(width: 2),
-              _ModeToggleChip(
-                label: 'Web',
-                tooltip: 'Search the web with sources',
-                icon: Icons.public_rounded,
-                iconOnly: true,
-                isActive: cp.webSearchEnabled,
-                enabled: !cp.isSessionExpired && !cp.isBusy,
-                palette: palette,
-                onTap: () {
+                onToggleWeb: () {
                   HapticFeedback.selectionClick();
                   cp.toggleWebSearch();
                 },
@@ -406,7 +393,12 @@ class _ChatInputState extends State<ChatInput>
               const SizedBox(width: 2),
               _buildMicButton(palette, cp),
               const SizedBox(width: 4),
-              _buildSendStopButton(palette, disableAnimations, cp),
+              _buildSendStopButton(
+                palette,
+                disableAnimations,
+                cp,
+                isPlanRunning: isPlanRunning,
+              ),
             ],
           );
 
@@ -484,9 +476,7 @@ class _ChatInputState extends State<ChatInput>
           return Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              AnimatedContainer(
-                duration: animDuration,
-                curve: Curves.easeOutCubic,
+              Container(
                 decoration: BoxDecoration(
                   color: palette.surface,
                   borderRadius: BorderRadius.circular(isExpanded ? 24 : 28),
@@ -567,9 +557,15 @@ class _ChatInputState extends State<ChatInput>
   Widget _buildSendStopButton(
     AppPalette palette,
     bool disableAnimations,
-    ChatProvider cp,
-  ) {
-    final isStop = widget.isStreaming;
+    ChatProvider cp, {
+    required bool isPlanRunning,
+  }) {
+    PlanningProvider? pp;
+    try {
+      pp = context.read<PlanningProvider>();
+    } on ProviderNotFoundException catch (_) {}
+
+    final isStop = widget.isStreaming || isPlanRunning;
     final enabled = isStop || _canSend;
     final fillColor = enabled ? palette.buttonBg : palette.disabledBg;
     final iconColor = enabled ? palette.buttonFg : palette.muted;
@@ -590,7 +586,13 @@ class _ChatInputState extends State<ChatInput>
             ? null
             : () {
                 HapticFeedback.mediumImpact();
-                if (isStop) {
+                if (isPlanRunning && pp != null) {
+                  String? token;
+                  try {
+                    token = context.read<AuthProvider>().user?.token;
+                  } on ProviderNotFoundException catch (_) {}
+                  pp.stopPlan(token);
+                } else if (widget.isStreaming) {
                   widget.onStop();
                 } else {
                   _send();
@@ -624,6 +626,214 @@ class _ChatInputState extends State<ChatInput>
                   color: iconColor,
                 ),
               ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ModesMenuButton extends StatefulWidget {
+  final AppPalette palette;
+  final bool enabled;
+  final bool isPlanActive;
+  final bool isDeepActive;
+  final bool isWebActive;
+  final VoidCallback onTogglePlan;
+  final VoidCallback onToggleDeep;
+  final VoidCallback onToggleWeb;
+
+  const _ModesMenuButton({
+    required this.palette,
+    required this.enabled,
+    required this.isPlanActive,
+    required this.isDeepActive,
+    required this.isWebActive,
+    required this.onTogglePlan,
+    required this.onToggleDeep,
+    required this.onToggleWeb,
+  });
+
+  @override
+  State<_ModesMenuButton> createState() => _ModesMenuButtonState();
+}
+
+class _ModesMenuButtonState extends State<_ModesMenuButton> {
+  final LayerLink _layerLink = LayerLink();
+  final OverlayPortalController _portalCtrl = OverlayPortalController();
+  final FocusNode _menuFocus = FocusNode();
+  bool _isOpen = false;
+
+  bool get _anyActive =>
+      widget.isPlanActive || widget.isDeepActive || widget.isWebActive;
+
+  @override
+  void dispose() {
+    _menuFocus.dispose();
+    super.dispose();
+  }
+
+  void _toggle() {
+    if (!widget.enabled) return;
+    if (_isOpen) {
+      _close();
+    } else {
+      _portalCtrl.show();
+      setState(() => _isOpen = true);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _isOpen) _menuFocus.requestFocus();
+      });
+    }
+  }
+
+  void _close() {
+    if (!_isOpen) return;
+    _portalCtrl.hide();
+    setState(() => _isOpen = false);
+  }
+
+  Widget _buildOverlay(BuildContext context) {
+    final palette = widget.palette;
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onTap: _close,
+            child: const SizedBox.expand(),
+          ),
+        ),
+        CompositedTransformFollower(
+          link: _layerLink,
+          showWhenUnlinked: false,
+          targetAnchor: Alignment.topCenter,
+          followerAnchor: Alignment.bottomCenter,
+          offset: const Offset(0, -8),
+          child: Focus(
+            focusNode: _menuFocus,
+            onKeyEvent: (_, event) {
+              if (event is KeyDownEvent &&
+                  event.logicalKey == LogicalKeyboardKey.escape) {
+                _close();
+                return KeyEventResult.handled;
+              }
+              return KeyEventResult.ignored;
+            },
+            child: Material(
+              color: Colors.transparent,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                decoration: BoxDecoration(
+                  color: palette.surface,
+                  borderRadius: BorderRadius.circular(22),
+                  border: Border.all(color: palette.border),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black
+                          .withValues(alpha: palette.isDark ? 0.42 : 0.12),
+                      blurRadius: 16,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _ModeToggleChip(
+                      label: 'Deep',
+                      tooltip: 'Several AI roles work together',
+                      icon: Icons.psychology_outlined,
+                      iconOnly: true,
+                      isActive: widget.isDeepActive,
+                      enabled: widget.enabled,
+                      palette: palette,
+                      onTap: widget.onToggleDeep,
+                    ),
+                    const SizedBox(width: 4),
+                    _ModeToggleChip(
+                      label: 'Plan',
+                      tooltip: 'Review steps before running',
+                      icon: Icons.flag_outlined,
+                      iconOnly: true,
+                      isActive: widget.isPlanActive,
+                      enabled: widget.enabled,
+                      palette: palette,
+                      onTap: widget.onTogglePlan,
+                    ),
+                    const SizedBox(width: 4),
+                    _ModeToggleChip(
+                      label: 'Web',
+                      tooltip: 'Search the web with sources',
+                      icon: Icons.public_rounded,
+                      iconOnly: true,
+                      isActive: widget.isWebActive,
+                      enabled: widget.enabled,
+                      palette: palette,
+                      onTap: widget.onToggleWeb,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = widget.palette;
+    final fg = widget.enabled
+        ? ((_isOpen || _anyActive) ? palette.accent : palette.muted)
+        : palette.muted.withValues(alpha: 0.42);
+
+    return OverlayPortal(
+      controller: _portalCtrl,
+      overlayChildBuilder: _buildOverlay,
+      child: CompositedTransformTarget(
+        link: _layerLink,
+        child: Tooltip(
+          message: 'Modes (Deep, Plan, Web)',
+          child: SizedBox(
+            width: 36,
+            height: 36,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Material(
+                  color: (_isOpen || _anyActive)
+                      ? palette.accent.withValues(alpha: widget.enabled ? 0.14 : 0.06)
+                      : Colors.transparent,
+                  shape: const CircleBorder(),
+                  child: InkWell(
+                    key: const ValueKey('modes_menu_button'),
+                    customBorder: const CircleBorder(),
+                    onTap: widget.enabled ? _toggle : null,
+                    child: Center(
+                      child: Icon(
+                        _isOpen ? Icons.close_rounded : Icons.tune_rounded,
+                        size: 19,
+                        color: fg,
+                      ),
+                    ),
+                  ),
+                ),
+                if (_anyActive && !_isOpen)
+                  Positioned(
+                    top: 6,
+                    right: 6,
+                    child: Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        color: palette.accent,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
         ),

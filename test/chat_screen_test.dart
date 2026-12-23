@@ -223,6 +223,8 @@ class FakePlanningProvider extends ChangeNotifier implements PlanningProvider {
   @override
   bool get hasActivePlan => false;
   @override
+  bool get isRunning => false;
+  @override
   List<String> get clarifyingQuestions => const [];
   @override
   Future<void> loadUserPlans(String userId, String? token) async {}
@@ -339,7 +341,7 @@ void main() {
       streamService.controller!.add(
         StreamChunk(text: '', done: true, messageId: 'ai-1', modelName: 'Gemini'),
       );
-      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 250));
 
       // Post-stream action bar is now visible
       expect(find.byTooltip('Copy response'), findsOneWidget);
@@ -373,7 +375,7 @@ void main() {
       streamService.controller!.add(
         StreamChunk(text: '', done: true, messageId: 'ai-done-1'),
       );
-      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 250));
 
       // Start second turn
       await chatProvider.sendMessage(prompt: 'Second prompt');
@@ -388,13 +390,13 @@ void main() {
           )
           .widget;
 
-      // Send multiple chunks into second turn (paced ~1 word / 35ms)
+      // Send multiple chunks into second turn (paced ~1 word / 55ms)
       streamService.controller!.add(StreamChunk(text: 'Chunk 1 ', done: false));
-      await tester.pump(const Duration(milliseconds: 80));
+      await tester.pump(const Duration(milliseconds: 120));
       streamService.controller!.add(StreamChunk(text: 'Chunk 2 ', done: false));
-      await tester.pump(const Duration(milliseconds: 80));
+      await tester.pump(const Duration(milliseconds: 120));
       streamService.controller!.add(StreamChunk(text: 'Chunk 3', done: false));
-      await tester.pump(const Duration(milliseconds: 80));
+      await tester.pump(const Duration(milliseconds: 120));
 
       // Neither ListView nor completed MessageBubbles rebuilt per chunk
       final listAfterChunks = tester.widget<ListView>(find.byType(ListView));
@@ -445,7 +447,7 @@ void main() {
       streamService.controller!.add(
         StreamChunk(text: 'Partial explanation kept cleanly.', done: false),
       );
-      await tester.pump(const Duration(milliseconds: 80));
+      await tester.pump(const Duration(milliseconds: 120));
 
       // Tap Stop mid-stream: keeps only already-revealed text and discards unshown buffer
       await tester.tap(find.bySemanticsLabel('Stop generating'));
@@ -505,7 +507,7 @@ void main() {
       streamService.controller!.add(
         StreamChunk(text: '', done: true, messageId: 'ai-recovered'),
       );
-      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 250));
 
       expect(find.text('Recovered successfully.'), findsOneWidget);
       // Prompt was not duplicated

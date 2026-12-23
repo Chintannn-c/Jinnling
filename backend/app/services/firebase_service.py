@@ -55,7 +55,11 @@ async def verify_firebase_id_token(id_token: str) -> dict:
         raise ValueError("Firebase Admin is not configured on the backend.")
     from firebase_admin import auth as fb_auth
 
-    return await asyncio.to_thread(fb_auth.verify_id_token, id_token)
+    return await asyncio.to_thread(
+        fb_auth.verify_id_token,
+        id_token,
+        clock_skew_seconds=60,
+    )
 
 
 async def send_fcm_notification(

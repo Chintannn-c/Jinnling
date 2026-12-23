@@ -319,7 +319,9 @@ void main() {
       expect(chatProvider.isMissionMode, isFalse);
       expect(find.text('Refactor widget tree'), findsNothing);
 
-      // Toggle Plan ON via composer chip -> active + timeline shows for chat-1
+      // Open '+' modes menu and toggle Plan ON -> active + timeline shows for chat-1
+      await tester.tap(find.byKey(const ValueKey('modes_menu_button')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byIcon(Icons.flag_outlined));
       await tester.pump();
       expect(chatProvider.isMissionMode, isTrue);
@@ -345,7 +347,7 @@ void main() {
         isFalse,
       );
 
-      // Toggle Deep ON then OFF via chip
+      // Toggle Deep ON then OFF via chip (menu is still open)
       await tester.tap(find.byIcon(Icons.psychology_outlined));
       await tester.pump();
       expect(chatProvider.useParallelOrchestration, isTrue);

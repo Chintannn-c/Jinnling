@@ -22,11 +22,16 @@ if not ENCRYPTION_KEY:
                 ENCRYPTION_KEY = f.read().strip()
             logger.info("🔑 [AES-KEY] Loaded persisted AES encryption key from file.")
         else:
-            # Generate and persist the key
+            # Generate and persist the key with owner-only permissions
             os.makedirs(os.path.dirname(KEY_FILE_PATH), exist_ok=True)
             ENCRYPTION_KEY = Fernet.generate_key().decode()
-            with open(KEY_FILE_PATH, "w") as f:
+            fd = os.open(KEY_FILE_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
                 f.write(ENCRYPTION_KEY)
+            try:
+                os.chmod(KEY_FILE_PATH, 0o600)
+            except OSError:
+                pass
             logger.info("🔑 [AES-KEY] Generated and persisted new AES encryption key.")
     except Exception as e:
         logger.error(f"❌ [AES-KEY] Failed to load/save encryption key: {e}")

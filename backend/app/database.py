@@ -53,43 +53,47 @@ async def connect_to_mongo() -> None:
         _database = None
         raise
 
-    # Create indexes for uniqueness, lookup performance, and session TTL cleanup
-    await _database.users.create_index([("email", ASCENDING)], unique=True)
-    await _database.chats.create_index([("chat_id", ASCENDING)], unique=True)
-    await _database.chats.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)])
-    await _database.chats.create_index([("user_id", ASCENDING), ("updated_at", DESCENDING)])
-    await _database.messages.create_index([("message_id", ASCENDING)], unique=True)
-    await _database.messages.create_index([("chat_id", ASCENDING), ("timestamp", ASCENDING)])
-    await _database.messages.create_index(
-        [("chat_id", ASCENDING), ("deleted", ASCENDING), ("timestamp", ASCENDING)]
+    import asyncio
+
+    # Create independent indexes concurrently to speed up server cold start
+    await asyncio.gather(
+        _database.users.create_index([("email", ASCENDING)], unique=True),
+        _database.chats.create_index([("chat_id", ASCENDING)], unique=True),
+        _database.chats.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)]),
+        _database.chats.create_index([("user_id", ASCENDING), ("updated_at", DESCENDING)]),
+        _database.messages.create_index([("message_id", ASCENDING)], unique=True),
+        _database.messages.create_index([("chat_id", ASCENDING), ("timestamp", ASCENDING)]),
+        _database.messages.create_index(
+            [("chat_id", ASCENDING), ("deleted", ASCENDING), ("timestamp", ASCENDING)]
+        ),
+        _database.notifications.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)]),
+        _database.files.create_index([("file_id", ASCENDING)], unique=True),
+        _database.files.create_index([("user_id", ASCENDING)]),
+        _database.files.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)]),
+        _database.plans.create_index([("id", ASCENDING)], unique=True),
+        _database.plans.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)]),
+        _database.plan_events.create_index([("run_id", ASCENDING), ("seq", ASCENDING)], unique=True),
+        _database.plan_events.create_index([("plan_id", ASCENDING), ("seq", ASCENDING)]),
+        _database.sync_logs.create_index(
+            [("user_id", ASCENDING), ("device_id", ASCENDING), ("vector_clock", ASCENDING)]
+        ),
+        _database.security_logs.create_index([("timestamp", DESCENDING)]),
+        _database.audit_logs.create_index([("timestamp", DESCENDING)]),
+        _database.orchestration_events.create_index([("workflow_id", ASCENDING)]),
+        _database.orchestration_logs.create_index([("timestamp", DESCENDING)]),
+        _database.workflows.create_index([("workflow_id", ASCENDING)], unique=True),
+        _database.workflow_runs.create_index([("user_id", ASCENDING), ("run_id", ASCENDING)]),
+        _database.user_sessions.create_index([("user_id", ASCENDING)]),
+        _database.user_sessions.create_index([("user_id", ASCENDING), ("revoked", ASCENDING)]),
+        _database.user_sessions.create_index([("session_token_hash", ASCENDING)]),
+        _database.user_sessions.create_index(
+            [("created_at", ASCENDING)],
+            expireAfterSeconds=settings.SESSION_TTL_DAYS * 86400,
+        ),
+        _database.support_tickets.create_index([("ticket_id", ASCENDING)], unique=True),
+        _database.support_tickets.create_index([("user_id", ASCENDING), ("updated_at", DESCENDING)]),
+        _database.support_tickets.create_index([("status", ASCENDING), ("updated_at", DESCENDING)]),
     )
-    await _database.notifications.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)])
-    await _database.files.create_index([("file_id", ASCENDING)], unique=True)
-    await _database.files.create_index([("user_id", ASCENDING)])
-    await _database.files.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)])
-    await _database.plans.create_index([("id", ASCENDING)], unique=True)
-    await _database.plans.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)])
-    await _database.plan_events.create_index([("run_id", ASCENDING), ("seq", ASCENDING)], unique=True)
-    await _database.plan_events.create_index([("plan_id", ASCENDING), ("seq", ASCENDING)])
-    await _database.sync_logs.create_index(
-        [("user_id", ASCENDING), ("device_id", ASCENDING), ("vector_clock", ASCENDING)]
-    )
-    await _database.security_logs.create_index([("timestamp", DESCENDING)])
-    await _database.audit_logs.create_index([("timestamp", DESCENDING)])
-    await _database.orchestration_events.create_index([("workflow_id", ASCENDING)])
-    await _database.orchestration_logs.create_index([("timestamp", DESCENDING)])
-    await _database.workflows.create_index([("workflow_id", ASCENDING)], unique=True)
-    await _database.workflow_runs.create_index([("user_id", ASCENDING), ("run_id", ASCENDING)])
-    await _database.user_sessions.create_index([("user_id", ASCENDING)])
-    await _database.user_sessions.create_index([("user_id", ASCENDING), ("revoked", ASCENDING)])
-    await _database.user_sessions.create_index([("session_token_hash", ASCENDING)])
-    await _database.user_sessions.create_index(
-        [("created_at", ASCENDING)],
-        expireAfterSeconds=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-    )
-    await _database.support_tickets.create_index([("ticket_id", ASCENDING)], unique=True)
-    await _database.support_tickets.create_index([("user_id", ASCENDING), ("updated_at", DESCENDING)])
-    await _database.support_tickets.create_index([("status", ASCENDING), ("updated_at", DESCENDING)])
 
     logger.info(f"Connected to MongoDB database: {settings.DB_NAME}")
 

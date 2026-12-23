@@ -125,8 +125,20 @@ abstract class AiStreamService {
               return;
             }
 
-            // Status-only event; reset optional idle watch if content started.
-            if (receivedContent) {
+            // Liveness / progress event (agent_status, web_search, ping, status):
+            // reset silence timers so long-running Deep roles are never aborted.
+            final isProgressEvent = chunk.eventType == 'agent_status' ||
+                chunk.eventType == 'web_search' ||
+                chunk.eventType == 'ping' ||
+                (chunk.status != null && chunk.status!.isNotEmpty);
+            if (isProgressEvent) {
+              if (!receivedContent) {
+                ttftTimer?.cancel();
+                ttftTimer = Timer(idleTimeout ?? const Duration(seconds: 60), abortWithFallback);
+              } else {
+                armIdleTimer();
+              }
+            } else if (receivedContent) {
               armIdleTimer();
             }
             controller.add(chunk);
@@ -232,7 +244,7 @@ class StreamService implements AiStreamService {
     String? baseUrl,
     http.Client Function()? clientFactory,
     Duration initialTimeout = AiStreamService.defaultInitialTimeout,
-    Duration? idleTimeout = const Duration(seconds: 30),
+    Duration? idleTimeout = const Duration(seconds: 60),
     bool enabled = true,
   }) : _baseUrlOverride = baseUrl,
        _clientFactory = clientFactory ?? http.Client.new,
@@ -355,6 +367,26 @@ class StreamService implements AiStreamService {
         }
       }
 
+      // Flush a trailing data line if the server closed without a final newline.
+      final trailing = buffer.trim();
+      if (trailing.startsWith('data:')) {
+        final data = trailing.substring(5).trim();
+        if (data.isNotEmpty && data != '[DONE]') {
+          final chunk = StreamChunk.fromSSEData(data);
+          if (chunk.error != null) {
+            yield StreamChunk.error(
+              chunk.error!.contains('401') || chunk.error!.contains('403')
+                  ? chunk.error!
+                  : AiStreamService.fallbackMessage,
+            );
+            return;
+          }
+          if (chunk.text.isNotEmpty) hasEmittedToken = true;
+          yield chunk;
+          if (chunk.done) return;
+        }
+      }
+
       if (!hasEmittedToken && _client != null) {
         yield StreamChunk.error(AiStreamService.fallbackMessage);
       }
@@ -424,7 +456,7 @@ class StreamService implements AiStreamService {
   @override
   Stream<StreamChunk> resumeStream({required String chatId}) {
     return _openStream(
-      path: '/api/chat/resume-stream?chat_id=$chatId',
+      path: '/api/resume-stream?chat_id=${Uri.encodeQueryComponent(chatId)}',
     );
   }
 

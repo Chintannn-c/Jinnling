@@ -624,7 +624,7 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          forLogin ? 'Hello, Sign in!' : 'Create your account',
+          forLogin ? 'Sign in to Jinnling' : 'Create your account',
           style: GoogleFonts.sourceSerif4(
             fontSize: 30,
             fontWeight: FontWeight.w700,

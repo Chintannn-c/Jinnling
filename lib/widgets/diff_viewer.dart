@@ -78,12 +78,12 @@ class DiffViewer extends StatelessWidget {
           scrollDirection: Axis.horizontal,
           child: ConstrainedBox(
             constraints: BoxConstraints(
-              minWidth: MediaQuery.of(context).size.width - 64,
+              minWidth: MediaQuery.sizeOf(context).width - 64,
             ),
             child: parsedLines.length > 40
                 ? SizedBox(
                     height: 420,
-                    width: MediaQuery.of(context).size.width - 64,
+                    width: MediaQuery.sizeOf(context).width - 64,
                     child: ListView.builder(
                       itemCount: parsedLines.length,
                       itemBuilder: (context, index) =>

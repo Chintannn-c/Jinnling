@@ -161,7 +161,7 @@ void main() {
 
     stream.ctrl!.add(StreamChunk(text: 'Answer', done: false));
     stream.ctrl!.add(StreamChunk(text: '', done: true, messageId: 'm1'));
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await Future<void>.delayed(const Duration(milliseconds: 120));
     expect(cp.isBusy, isFalse);
     expect(cp.setModes(plan: true), isTrue); // unlocked once finished
   });

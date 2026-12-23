@@ -16,6 +16,19 @@ class _MobileCodeEditorController implements CodeEditorPlatformController {
     }
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setNavigationDelegate(
+        NavigationDelegate(
+          onNavigationRequest: (request) {
+            final url = request.url;
+            if (url == 'about:blank' ||
+                url.startsWith('file://') ||
+                url.startsWith('data:')) {
+              return NavigationDecision.navigate;
+            }
+            return NavigationDecision.prevent;
+          },
+        ),
+      )
       ..addJavaScriptChannel(
         'JinnlingEditor',
         onMessageReceived: (JavaScriptMessage message) {

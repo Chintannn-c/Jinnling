@@ -77,8 +77,8 @@ class Message {
               .toList() ??
           const [],
       planId: json['plan_id']?.toString(),
-      planData: json['plan'] is Map<String, dynamic>
-          ? Map<String, dynamic>.from(json['plan'] as Map<String, dynamic>)
+      planData: json['plan'] is Map
+          ? Map<String, dynamic>.from(json['plan'] as Map)
           : null,
     );
   }
@@ -163,6 +163,8 @@ class Message {
     List<Map<String, String>>? sources,
     bool? notWebVerified,
     List<Map<String, String>>? agentStatuses,
+    String? planId,
+    Map<String, dynamic>? planData,
   }) {
     return Message(
       messageId: messageId ?? this.messageId,
@@ -183,6 +185,8 @@ class Message {
       sources: sources ?? this.sources,
       notWebVerified: notWebVerified ?? this.notWebVerified,
       agentStatuses: agentStatuses ?? this.agentStatuses,
+      planId: planId ?? this.planId,
+      planData: planData ?? this.planData,
     );
   }
 }

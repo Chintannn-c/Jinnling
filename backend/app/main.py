@@ -139,6 +139,8 @@ async def lifespan(app: FastAPI):
     if redis_sub_task is not None:
         redis_sub_task.cancel()
     await task_engine.stop()
+    from app.services.http_client import close_http_clients
+    await close_http_clients()
     await close_mongo_connection()
     shutdown_tracing()
     logger.info("🛑 [SHUTDOWN] Finished.")
