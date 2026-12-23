@@ -50,7 +50,18 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Jinnling needs camera access to capture code snippets for real-time AI analysis.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Jinnling needs microphone access for future voice-to-code features.</string>
+	<string>Jinnling needs microphone access for voice-to-text input.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.googleusercontent.apps.725571310802-osp0p3cmqoqer4iq7turol9ok1f9klk0</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

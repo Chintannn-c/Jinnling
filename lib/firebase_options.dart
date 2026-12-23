@@ -22,10 +22,7 @@ class DefaultFirebaseOptions {
       case TargetPlatform.android:
         return android;
       case TargetPlatform.iOS:
-        throw UnsupportedError(
-          'DefaultFirebaseOptions have not been configured for ios - '
-          'register an iOS app in Firebase project jinnling-35639 or run FlutterFire CLI.',
-        );
+        return ios;
       case TargetPlatform.macOS:
         throw UnsupportedError(
           'DefaultFirebaseOptions have not been configured for macos - '
@@ -64,5 +61,15 @@ class DefaultFirebaseOptions {
     messagingSenderId: '725571310802',
     projectId: 'jinnling-35639',
     storageBucket: 'jinnling-35639.firebasestorage.app',
+  );
+
+  static const FirebaseOptions ios = FirebaseOptions(
+    apiKey: 'AIzaSyCf4gp75tDi2U6LDuixdKGrWPVabYG4JDY',
+    appId: '1:725571310802:ios:79249c2a921d7f0f89090b',
+    messagingSenderId: '725571310802',
+    projectId: 'jinnling-35639',
+    storageBucket: 'jinnling-35639.firebasestorage.app',
+    iosClientId: '725571310802-osp0p3cmqoqer4iq7turol9ok1f9klk0.apps.googleusercontent.com',
+    iosBundleId: 'com.chintan.jinnling',
   );
 }

@@ -57,6 +57,7 @@ class ApiConfig {
   static const String login = '/api/auth/login';
   static const String register = '/api/auth/register';
   static const String googleLogin = '/api/auth/google';
+  static const String firebaseLogin = '/api/auth/firebase';
   static const String logout = '/api/auth/logout';
   static const String deleteAccount = '/api/auth/account';
 

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:firebase_auth/firebase_auth.dart' as fb_auth;
 import 'package:google_sign_in/google_sign_in.dart';
 import '../config/api_config.dart';
 
@@ -87,63 +88,57 @@ class AuthService {
                     : (defaultTargetPlatform == TargetPlatform.linux ? 'Linux Desktop' : 'Native Client'))),
       };
 
-  /// Login with Google (Direct OAuth2, no Firebase)
+  /// Login with Google via Firebase Auth (works reliably on both Web and Android)
   Future<User> loginWithGoogle() async {
     if (_isSigningIn) {
       throw Exception('Sign-in already in progress');
     }
-    
+
     _isSigningIn = true;
     final stopwatch = Stopwatch()..start();
     try {
-      debugPrint('🚀 [AuthService] Initiating Google Sign-In...');
-      
-      // Try silent sign-in first with a more reasonable timeout
-      GoogleSignInAccount? googleUser;
-      try {
-        debugPrint('📡 [AuthService] Attempting silent sign-in...');
-        googleUser = await _googleSignIn.signInSilently().timeout(
-          const Duration(seconds: 5), // Increased from 1s to 5s for better reliability
-          onTimeout: () {
-            debugPrint('📡 [AuthService] Silent sign-in timed out after 5s');
-            return null;
-          },
+      debugPrint('🚀 [AuthService] Initiating Google Sign-In via Firebase...');
+      fb_auth.UserCredential userCredential;
+
+      if (kIsWeb) {
+        final provider = fb_auth.GoogleAuthProvider()
+          ..addScope('email')
+          ..addScope('profile')
+          ..setCustomParameters({'prompt': 'select_account'});
+        userCredential = await fb_auth.FirebaseAuth.instance.signInWithPopup(provider);
+      } else {
+        GoogleSignInAccount? googleUser;
+        try {
+          googleUser = await _googleSignIn.signInSilently().timeout(
+            const Duration(seconds: 5),
+            onTimeout: () => null,
+          );
+        } catch (e) {
+          debugPrint('📡 [AuthService] Silent sign-in error: $e');
+        }
+        googleUser ??= await _googleSignIn.signIn();
+        if (googleUser == null) {
+          throw Exception('Google sign-in cancelled');
+        }
+        final googleAuth = await googleUser.authentication;
+        final credential = fb_auth.GoogleAuthProvider.credential(
+          accessToken: googleAuth.accessToken,
+          idToken: googleAuth.idToken,
         );
-      } catch (e) {
-        debugPrint('📡 [AuthService] Silent sign-in error: $e');
-      }
-      
-      if (googleUser == null) {
-        debugPrint('📡 [AuthService] No silent session, launching interactive popup...');
-        googleUser = await _googleSignIn.signIn();
-      }
-      
-      if (googleUser == null) {
-        debugPrint('⚠️ [AuthService] Sign-in cancelled by user.');
-        throw Exception('Google sign-in cancelled');
-      }
-      
-      debugPrint('✅ [AuthService] Google account selected (${stopwatch.elapsedMilliseconds}ms): ${googleUser.email}');
-      
-      final authStart = stopwatch.elapsedMilliseconds;
-      final GoogleSignInAuthentication googleAuth = await googleUser.authentication;
-      debugPrint('🛡️ [AuthService] Google Tokens retrieved (${stopwatch.elapsedMilliseconds - authStart}ms)');
-      
-      final String? idToken = googleAuth.idToken;
-      if (idToken == null) {
-        throw Exception('Failed to get ID token from Google.');
+        userCredential = await fb_auth.FirebaseAuth.instance.signInWithCredential(credential);
       }
 
-      // Send ID token to our backend
-      debugPrint('📤 [AuthService] Verifying with backend...');
-      final backendStart = stopwatch.elapsedMilliseconds;
+      final String? idToken = await userCredential.user?.getIdToken(true);
+      if (idToken == null || idToken.isEmpty) {
+        throw Exception('Failed to get Firebase ID token.');
+      }
+
+      debugPrint('📤 [AuthService] Verifying Firebase token with backend...');
       final response = await _client.post(
-        Uri.parse('${ApiConfig.baseUrl}${ApiConfig.googleLogin}'),
+        Uri.parse('${ApiConfig.baseUrl}${ApiConfig.firebaseLogin}'),
         headers: _authHeaders,
         body: jsonEncode({'id_token': idToken}),
-      ).timeout(const Duration(seconds: 15)); // Add timeout to backend call
-
-      debugPrint('📥 [AuthService] Backend responded (${stopwatch.elapsedMilliseconds - backendStart}ms) with status: ${response.statusCode}');
+      ).timeout(const Duration(seconds: 15));
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -156,6 +151,12 @@ class AuthService {
         debugPrint('❌ [AuthService] Backend Auth Error: $errorDetail');
         throw Exception(errorDetail);
       }
+    } on fb_auth.FirebaseAuthException catch (e) {
+      debugPrint('❌ [AuthService] Firebase Auth Failed (${e.code}): ${e.message}');
+      if (e.code == 'popup-closed-by-user' || e.code == 'cancelled-popup-request') {
+        throw Exception('Sign-in was cancelled.');
+      }
+      throw Exception(e.message ?? 'Google sign-in failed (${e.code}).');
     } catch (e) {
       debugPrint('❌ [AuthService] Google Login Failed: $e');
       if (e.toString().contains('cancelled')) {
@@ -300,9 +301,12 @@ class AuthService {
     await prefs.remove('email');
     await prefs.remove('full_name');
     await prefs.remove('picture_url');
-    // Also sign out from Google to allow switching accounts
+    // Also sign out from Google & Firebase to allow switching accounts
     try {
       await _googleSignIn.signOut();
+    } catch (_) {}
+    try {
+      await fb_auth.FirebaseAuth.instance.signOut();
     } catch (_) {}
   }
 }

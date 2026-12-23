@@ -290,6 +290,64 @@ async def login(request: Request, user_in: UserLogin):
         full_name=user.get("full_name"),
     )
 
+async def _upsert_oauth_user_and_issue_token(
+    db,
+    request: Request,
+    *,
+    email: str,
+    name: str | None,
+    picture: str | None,
+    email_verified: bool,
+    provider: str,
+) -> Token:
+    """Create or update a verified OAuth user and issue a revocable JWT session."""
+    if not email_verified:
+        raise HTTPException(status_code=400, detail=f"Security: Unverified {provider} email address.")
+
+    normalized_email = email.strip().lower()
+    user = await db.users.find_one({"email": normalized_email})
+    if not user:
+        user_id = str(uuid4())
+        now = datetime.now(timezone.utc)
+        user = {
+            "_id": user_id,
+            "email": normalized_email,
+            "full_name": name,
+            "picture_url": picture,
+            "hashed_password": auth_service.get_password_hash(str(uuid4())),
+            "email_verified": True,
+            "auth_provider": provider,
+            "created_at": now,
+            "updated_at": now,
+        }
+        try:
+            await db.users.insert_one(user)
+        except DuplicateKeyError:
+            user = await db.users.find_one({"email": normalized_email})
+    else:
+        updates = {}
+        if picture and user.get("picture_url") != picture:
+            updates["picture_url"] = picture
+            user["picture_url"] = picture
+        if not user.get("email_verified"):
+            updates["email_verified"] = True
+        if updates:
+            updates["updated_at"] = datetime.now(timezone.utc)
+            await db.users.update_one({"_id": user["_id"]}, {"$set": updates})
+
+    access_token = auth_service.create_access_token(subject=user["_id"])
+    await register_session(db, request, user["_id"], access_token)
+
+    return Token(
+        access_token=access_token,
+        token_type="bearer",
+        user_id=user["_id"],
+        email=normalized_email,
+        full_name=name or user.get("full_name"),
+        picture_url=picture or user.get("picture_url"),
+    )
+
+
 @router.post("/google", response_model=Token)
 @limiter.limit("10/minute")
 async def google_login(request: Request, body_req: GoogleLoginRequest):
@@ -298,59 +356,50 @@ async def google_login(request: Request, body_req: GoogleLoginRequest):
 
     try:
         id_info = await auth_service.verify_google_token(body_req.id_token)
-        if not id_info.get("email_verified"):
-            raise HTTPException(status_code=400, detail="Security: Unverified Google email address.")
-
-        email = id_info["email"].strip().lower()
-        name = id_info.get("name")
-        picture = id_info.get("picture")
-
-        user = await db.users.find_one({"email": email})
-        if not user:
-            user_id = str(uuid4())
-            now = datetime.now(timezone.utc)
-            user = {
-                "_id": user_id,
-                "email": email,
-                "full_name": name,
-                "picture_url": picture,
-                "hashed_password": auth_service.get_password_hash(str(uuid4())),
-                "email_verified": True,
-                "auth_provider": "google",
-                "created_at": now,
-                "updated_at": now,
-            }
-            try:
-                await db.users.insert_one(user)
-            except DuplicateKeyError:
-                user = await db.users.find_one({"email": email})
-        else:
-            updates = {}
-            if user.get("picture_url") != picture:
-                updates["picture_url"] = picture
-                user["picture_url"] = picture
-            if not user.get("email_verified"):
-                updates["email_verified"] = True
-            if updates:
-                updates["updated_at"] = datetime.now(timezone.utc)
-                await db.users.update_one({"_id": user["_id"]}, {"$set": updates})
-
-        access_token = auth_service.create_access_token(subject=user["_id"])
-        await register_session(db, request, user["_id"], access_token)
-
-        return Token(
-            access_token=access_token,
-            token_type="bearer",
-            user_id=user["_id"],
-            email=email,
-            full_name=name,
-            picture_url=picture,
+        return await _upsert_oauth_user_and_issue_token(
+            db,
+            request,
+            email=id_info["email"],
+            name=id_info.get("name"),
+            picture=id_info.get("picture"),
+            email_verified=bool(id_info.get("email_verified")),
+            provider="google",
         )
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Google login failed: {e}")
         raise HTTPException(status_code=401, detail="Authentication with Google failed. Please try again.")
+
+
+@router.post("/firebase", response_model=Token)
+@limiter.limit("10/minute")
+async def firebase_login(request: Request, body_req: GoogleLoginRequest):
+    """Verify a Firebase Auth ID token (Google on web/Android) and issue a JWT session."""
+    from app.services.firebase_service import verify_firebase_id_token
+
+    db = await get_db()
+    try:
+        claims = await verify_firebase_id_token(body_req.id_token)
+        email = claims.get("email")
+        if not email:
+            raise HTTPException(status_code=400, detail="Firebase account did not provide an email address.")
+        fb_meta = claims.get("firebase") or {}
+        provider = str(fb_meta.get("sign_in_provider") or "firebase")
+        return await _upsert_oauth_user_and_issue_token(
+            db,
+            request,
+            email=email,
+            name=claims.get("name"),
+            picture=claims.get("picture"),
+            email_verified=bool(claims.get("email_verified")),
+            provider=provider,
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Firebase login failed: {e}")
+        raise HTTPException(status_code=401, detail="Firebase authentication failed. Please try again.")
 
 
 @router.post("/logout")
