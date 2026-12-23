@@ -430,7 +430,7 @@ class PlanningProvider extends ChangeNotifier {
         if (token != null) 'Authorization': 'Bearer $token',
       });
       if (response.statusCode == 200) {
-        return triggerBrowserDownload(
+        return await triggerBrowserDownload(
           response.bodyBytes,
           '${_currentPlan?.title.replaceAll(RegExp(r'[^a-zA-Z0-9_\-]'), '_') ?? planId}.zip',
           'application/zip',
@@ -452,7 +452,7 @@ class PlanningProvider extends ChangeNotifier {
       });
       if (response.statusCode == 200) {
         final name = path.split('/').last;
-        return triggerBrowserDownload(
+        return await triggerBrowserDownload(
           response.bodyBytes,
           name,
           'text/plain; charset=utf-8',
