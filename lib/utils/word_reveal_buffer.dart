@@ -16,6 +16,7 @@ class WordRevealBuffer {
   final StringBuffer _revealed = StringBuffer();
   String _pending = '';
   Timer? _timer;
+  Timer? _drainTimer;
   Completer<void>? _drainCompleter;
   bool _streamEnded = false;
   bool _cancelled = false;
@@ -41,15 +42,24 @@ class WordRevealBuffer {
     }
   }
 
-  /// Smoothly finish revealing every remaining buffered word at the normal
-  /// cadence, resolving once the last word has been emitted (or cancelled).
-  Future<void> drain() {
+  /// Smoothly finish revealing every remaining buffered word, with a bounded
+  /// total drain time so very long replies never stall completion.
+  Future<void> drain({Duration maxWait = const Duration(milliseconds: 450)}) {
     markStreamEnded();
     if (_cancelled || _pending.isEmpty) {
       return Future.value();
     }
     _drainCompleter ??= Completer<void>();
-    return _drainCompleter!.future;
+    final completer = _drainCompleter!;
+    if (maxWait > Duration.zero && _drainTimer == null) {
+      _drainTimer = Timer(maxWait, () {
+        _drainTimer = null;
+        if (!_cancelled && _pending.isNotEmpty && !completer.isCompleted) {
+          flush();
+        }
+      });
+    }
+    return completer.future;
   }
 
   /// Synchronously emit one reveal step (public for deterministic unit tests).
@@ -80,6 +90,8 @@ class WordRevealBuffer {
   }
 
   void _completeDrain() {
+    _drainTimer?.cancel();
+    _drainTimer = null;
     final c = _drainCompleter;
     _drainCompleter = null;
     if (c != null && !c.isCompleted) {
@@ -130,6 +142,8 @@ class WordRevealBuffer {
   void _stopTimer() {
     _timer?.cancel();
     _timer = null;
+    _drainTimer?.cancel();
+    _drainTimer = null;
   }
 
   /// Keep reveal cadence smooth even on fast bursts so the entire reply animates.

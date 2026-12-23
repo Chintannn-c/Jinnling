@@ -11,7 +11,7 @@ from app.config import get_settings
 from app.database import connect_to_mongo, close_mongo_connection, get_db, get_database
 from app.routes.deps import get_current_user_id, hash_token
 from app.services.task_engine import task_engine
-from app.routes import chat, history, upload, auth, notifications, storage, execution, planning, sync, security, critic, editor, analytics, tools, support
+from app.routes import chat, history, upload, auth, notifications, storage, execution, planning, sync, security, critic, editor, analytics, tools, support, collections
 from app.services.socket_manager import manager as socket_manager
 from app.logging_config import setup_logging
 from app.middleware import ProductionSecurityMiddleware, RateLimitMiddleware
@@ -312,6 +312,7 @@ app.include_router(editor.router)
 app.include_router(analytics.router)
 app.include_router(tools.router)
 app.include_router(support.router)
+app.include_router(collections.router)
 
 @app.websocket("/ws/{user_id}")
 async def websocket_endpoint(websocket: WebSocket, user_id: str, token: str | None = None):

@@ -27,10 +27,25 @@ logger = logging.getLogger(__name__)
 active_streams: Dict[str, asyncio.Event] = {}
 
 # Stream Recovery Buffer: chat_id -> List[str]
-# Stores the ongoing generation so a dropped connection can resume
+# Stores the ongoing generation so a dropped connection can resume & tail live.
 stream_buffers: Dict[str, List[str]] = {}
+stream_conditions: Dict[str, asyncio.Condition] = {}
 
 STREAM_CANCEL_CHANNEL = "stream:cancel"
+
+
+async def _notify_stream_listeners(chat_id: str) -> None:
+    cond = stream_conditions.get(chat_id)
+    if cond is not None:
+        async with cond:
+            cond.notify_all()
+
+
+async def _append_stream_chunk(chat_id: str, chunk: str) -> None:
+    buf = stream_buffers.get(chat_id)
+    if buf is not None:
+        buf.append(chunk)
+    await _notify_stream_listeners(chat_id)
 
 
 async def _close_gen(gen) -> None:
@@ -252,6 +267,7 @@ async def stream_with_failover(
     cancel_event = asyncio.Event()
     active_streams[chat_id] = cancel_event
     stream_buffers[chat_id] = []
+    stream_conditions[chat_id] = asyncio.Condition()
     
     last_heartbeat = time.time()
 
@@ -563,7 +579,7 @@ async def stream_with_failover(
                             last_heartbeat = time.time()
 
                         full_response.append(chunk)
-                        stream_buffers[chat_id].append(chunk)
+                        await _append_stream_chunk(chat_id, chunk)
                         yield ServerSentEvent(data=json.dumps({"text": chunk, "done": False}))
                 finally:
                     await _close_gen(stream)
@@ -617,7 +633,7 @@ async def stream_with_failover(
                             last_heartbeat = time.time()
 
                         full_response.append(chunk)
-                        stream_buffers[chat_id].append(chunk)
+                        await _append_stream_chunk(chat_id, chunk)
                         yield ServerSentEvent(data=json.dumps({"text": chunk, "done": False}))
                 finally:
                     await _close_gen(stream)
@@ -749,8 +765,11 @@ async def stream_with_failover(
             )
         finally:
             active_streams.pop(chat_id, None)
+            await _notify_stream_listeners(chat_id)
             if chat_id in stream_buffers and not cancel_event.is_set():
                 asyncio.create_task(_delayed_buffer_cleanup(chat_id))
+            else:
+                stream_conditions.pop(chat_id, None)
 
 async def generate_with_failover(
     prompt_text: str,
@@ -798,4 +817,6 @@ async def generate_with_failover(
 
 async def _delayed_buffer_cleanup(chat_id: str, delay: int = 300):
     await asyncio.sleep(delay)
-    stream_buffers.pop(chat_id, None)
+    if chat_id not in active_streams:
+        stream_buffers.pop(chat_id, None)
+        stream_conditions.pop(chat_id, None)

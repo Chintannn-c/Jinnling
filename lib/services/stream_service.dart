@@ -454,9 +454,10 @@ class StreamService implements AiStreamService {
   }
 
   @override
-  Stream<StreamChunk> resumeStream({required String chatId}) {
+  Stream<StreamChunk> resumeStream({required String chatId, int fromIndex = 0}) {
+    final safeIdx = fromIndex < 0 ? 0 : fromIndex;
     return _openStream(
-      path: '/api/resume-stream?chat_id=${Uri.encodeQueryComponent(chatId)}',
+      path: '/api/resume-stream?chat_id=${Uri.encodeQueryComponent(chatId)}&from_index=$safeIdx',
     );
   }
 

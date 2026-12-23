@@ -55,6 +55,7 @@ backend/env/
 backend/.env
 backend/.env.*
 backend/data/
+backend/app/static_web/
 data/
 **/__pycache__/
 **/*.pyc

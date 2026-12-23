@@ -1197,9 +1197,9 @@ class ChatProvider extends ChangeNotifier {
     var handledTerminalEvent = false;
     HapticService.instance.resetThrottle();
     final revealBuffer = WordRevealBuffer(
-      // Keep the active bubble responsive without driving Markdown layout at
-      // nearly 20 updates per second for long responses.
-      stepInterval: const Duration(milliseconds: 90),
+      // Crisp 35ms cadence with adaptive batching keeps fast models snappy
+      // without waiting behind a sluggish typewriter queue.
+      stepInterval: const Duration(milliseconds: 35),
       onEmit: (revealed, wordsAdded) {
         if (requestId != _activeRequestId) return;
         if (streamingText.value != revealed) {
@@ -1227,6 +1227,15 @@ class ChatProvider extends ChangeNotifier {
 
       final isAiReady =
           _streamService.isConfigured && _selectedProvider.trim().isNotEmpty;
+      final effectiveInitialTimeout =
+          (_useParallelOrchestration || _isMissionMode) &&
+                  _aiTimeout < const Duration(seconds: 30)
+              ? const Duration(seconds: 30)
+              : _aiTimeout;
+      final effectiveIdleTimeout =
+          (_useParallelOrchestration || _isMissionMode)
+              ? const Duration(seconds: 25)
+              : const Duration(seconds: 60);
       final stream = AiStreamService.guardStream(
         isAiReady
             ? _streamService.streamResponse(
@@ -1252,8 +1261,8 @@ class ChatProvider extends ChangeNotifier {
               )
             : const Stream<StreamChunk>.empty(),
         onAbort: _streamService.cancel,
-        initialTimeout: _aiTimeout,
-        idleTimeout: const Duration(seconds: 60),
+        initialTimeout: effectiveInitialTimeout,
+        idleTimeout: effectiveIdleTimeout,
         isConfigured: isAiReady,
       );
 
@@ -1471,7 +1480,7 @@ class ChatProvider extends ChangeNotifier {
                 _activityLabel = 'Reconnecting and recovering stream...';
                 notifyListeners();
                 
-                await Future.delayed(const Duration(seconds: 2));
+                await Future.delayed(const Duration(milliseconds: 500));
                 
                 try {
                   await _streamSubscription?.cancel();

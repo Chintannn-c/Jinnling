@@ -395,6 +395,156 @@ class AgentToolsService:
             logger.error(f"❌ Command failed: {e}")
             return {"status": "error", "message": str(e)}
 
+    # ============================================================
+    # PROJECT RULES, CHECKPOINTS & PRE-WRITE DIFF APPROVAL (Phase 5)
+    # ============================================================
+
+    def load_project_rules(self, *, base_root: str | None = None, max_bytes: int = 8192) -> str:
+        """Read optional `.jinnlingrules` inside the workspace root, fenced as untrusted data."""
+        from app.services.tool_registry import fence_untrusted_data
+
+        try:
+            rules_path = self._get_safe_path(".jinnlingrules", base_root=base_root)
+        except PermissionError:
+            return ""
+        if not os.path.isfile(rules_path):
+            return ""
+        try:
+            with open(rules_path, "rb") as f:
+                raw = f.read(max_bytes)
+            text = raw.decode("utf-8", errors="ignore").replace("\x00", "").strip()
+            if not text:
+                return ""
+            return fence_untrusted_data("project_rules", text)
+        except Exception as exc:
+            logger.warning("Failed to read .jinnlingrules: %s", exc)
+            return ""
+
+    def _checkpoint_dir(self, project_id: str, step_id: str) -> str:
+        safe_step = re.sub(r"[^a-zA-Z0-9_\-]", "_", str(step_id or "step")).strip("._-") or "step"
+        proj_root = self.get_project_root(project_id)
+        cp_dir = os.path.join(proj_root, ".jinnling_checkpoints", safe_step)
+        return cp_dir
+
+    def save_checkpoint(self, project_id: str, step_id: str, paths: List[str]) -> Dict[str, Any]:
+        """Snapshot current contents (or non-existence) of target files before a step writes them."""
+        import json as _json
+
+        proj_root = self.get_project_root(project_id)
+        cp_dir = self._checkpoint_dir(project_id, step_id)
+        os.makedirs(cp_dir, exist_ok=True)
+        entries: List[Dict[str, Any]] = []
+        for idx, rel in enumerate(paths):
+            full_path = self._get_safe_path(rel, base_root=proj_root)
+            existed = os.path.isfile(full_path)
+            backup_name = f"{idx}.bak" if existed else None
+            if existed and backup_name:
+                with open(full_path, "rb") as src, open(os.path.join(cp_dir, backup_name), "wb") as dst:
+                    dst.write(src.read())
+            entries.append({"path": rel.replace("\\", "/"), "existed": existed, "backup": backup_name})
+        manifest = {"project_id": project_id, "step_id": step_id, "files": entries}
+        with open(os.path.join(cp_dir, "manifest.json"), "w", encoding="utf-8") as mf:
+            _json.dump(manifest, mf)
+        return manifest
+
+    def rollback_checkpoint(self, project_id: str, step_id: str) -> Dict[str, Any]:
+        """Restore files from a saved step checkpoint (or remove files newly created by that step)."""
+        import json as _json
+        import shutil as _shutil
+
+        proj_root = self.get_project_root(project_id)
+        cp_dir = self._checkpoint_dir(project_id, step_id)
+        manifest_path = os.path.join(cp_dir, "manifest.json")
+        if not os.path.isfile(manifest_path):
+            raise FileNotFoundError(f"Checkpoint not found for step '{step_id}'.")
+        with open(manifest_path, "r", encoding="utf-8") as mf:
+            manifest = _json.load(mf)
+        restored: List[str] = []
+        removed: List[str] = []
+        for entry in manifest.get("files", []):
+            rel = entry["path"]
+            full_path = self._get_safe_path(rel, base_root=proj_root)
+            if entry.get("existed") and entry.get("backup"):
+                bak_path = os.path.join(cp_dir, os.path.basename(entry["backup"]))
+                if os.path.isfile(bak_path):
+                    os.makedirs(os.path.dirname(full_path), exist_ok=True)
+                    with open(bak_path, "rb") as src, open(full_path, "wb") as dst:
+                        dst.write(src.read())
+                    restored.append(rel)
+            else:
+                if os.path.isfile(full_path):
+                    os.remove(full_path)
+                    removed.append(rel)
+        _shutil.rmtree(cp_dir, ignore_errors=True)
+        return {"step_id": step_id, "restored": restored, "removed": removed}
+
+    async def preview_write_diff(
+        self,
+        path: str,
+        content: str,
+        *,
+        base_root: str | None = None,
+    ) -> Dict[str, Any]:
+        """Compute unified diff for a proposed write without touching disk."""
+        full_path = self._get_safe_path(path, base_root=base_root)
+        self._check_protected_extension(path)
+
+        def _diff_sync() -> tuple[str, bool]:
+            existed = os.path.isfile(full_path)
+            prev = ""
+            if existed:
+                with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
+                    prev = f.read()
+            diff_lines = difflib.unified_diff(
+                prev.splitlines(),
+                content.splitlines(),
+                fromfile=f"a/{path}" if existed else "/dev/null",
+                tofile=f"b/{path}",
+                lineterm="",
+            )
+            return "\n".join(diff_lines), existed
+
+        diff, existed = await asyncio.to_thread(_diff_sync)
+        return {"path": path.replace("\\", "/"), "is_new": not existed, "diff": diff}
+
+    async def write_file_with_approval(
+        self,
+        path: str,
+        content: str,
+        *,
+        user_id: str,
+        agent: str = "coder",
+        base_root: str | None = None,
+        project_id: str | None = None,
+        checkpoint_step_id: str | None = None,
+        require_approval: bool = True,
+        timeout_s: float = 120.0,
+    ) -> Dict[str, Any]:
+        """Preview diff, optionally block on user approval, snapshot checkpoint, then write."""
+        preview = await self.preview_write_diff(path, content, base_root=base_root)
+        if require_approval:
+            from app.services.approval_gates import approval_gate_manager
+
+            req = await approval_gate_manager.request_approval(
+                action="write_file",
+                agent=agent,
+                description=f"Apply proposed changes to {preview['path']}",
+                affected_files=[preview["path"]],
+                user_id=user_id,
+                metadata={"diff": preview["diff"], "is_new": preview["is_new"]},
+            )
+            approved = await approval_gate_manager.wait_for_decision(req.request_id, timeout_s=timeout_s)
+            if not approved:
+                return {
+                    "status": "rejected",
+                    "path": preview["path"],
+                    "request_id": req.request_id,
+                    "message": "Write rejected or approval timed out.",
+                }
+        if project_id and checkpoint_step_id:
+            self.save_checkpoint(project_id, checkpoint_step_id, [preview["path"]])
+        return await self.write_file(path, content, base_root=base_root)
+
 
 # Singleton instance
 agent_tools = AgentToolsService()

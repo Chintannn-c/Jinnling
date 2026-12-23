@@ -2,6 +2,7 @@ import json
 import logging
 import asyncio
 from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
+from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse, ServerSentEvent
 from app.models.requests import GenerateRequest, DebugRequest, ExplainRequest, StreamRequest, StopGenerationRequest, SearchRequest, TransformRequest
 from app.models.responses import ChatResponse
@@ -486,25 +487,67 @@ async def transform_content(
 
 
 @router.get("/resume-stream")
-async def resume_stream(chat_id: str, current_user_id: str = Depends(get_current_user_id)):
-    """Resume a dropped SSE stream using the in-memory buffer."""
+async def resume_stream(
+    chat_id: str,
+    from_index: int = 0,
+    current_user_id: str = Depends(get_current_user_id),
+):
+    """Resume a dropped SSE stream from `from_index` and tail live chunks until done."""
     if not await chat_service.is_chat_owner(chat_id, current_user_id):
         raise HTTPException(status_code=403, detail="Not authorized to access this chat")
-        
-    from app.services.llm_gateway import active_streams, stream_buffers
-    
+
+    from app.services.llm_gateway import active_streams, stream_buffers, stream_conditions
+
     async def buffer_generator():
-        # First yield everything in the buffer
-        buffer = stream_buffers.get(chat_id, [])
-        for chunk in buffer:
-            yield ServerSentEvent(data=json.dumps({"text": chunk, "done": False}))
-            await asyncio.sleep(0.01)
-            
-        # If the stream is still active, wait for new chunks? 
-        # For simplicity, we'll just yield the buffer and let the client know we recovered.
-        # True stream continuation requires hooking back into the generator queue, which is complex.
-        # This yields the buffered state.
-        if chat_id not in active_streams:
-            yield ServerSentEvent(data=json.dumps({"text": "", "done": True, "chat_id": chat_id}))
-            
+        idx = max(0, int(from_index))
+        while True:
+            buffer = stream_buffers.get(chat_id, [])
+            if idx < len(buffer):
+                batch = buffer[idx:]
+                idx = len(buffer)
+                for chunk in batch:
+                    yield ServerSentEvent(data=json.dumps({"text": chunk, "done": False}))
+                continue
+
+            if chat_id not in active_streams:
+                yield ServerSentEvent(data=json.dumps({"text": "", "done": True, "chat_id": chat_id}))
+                return
+
+            cond = stream_conditions.get(chat_id)
+            if cond is None:
+                await asyncio.sleep(0.1)
+                continue
+
+            try:
+                async with cond:
+                    await asyncio.wait_for(cond.wait(), timeout=15.0)
+            except asyncio.TimeoutError:
+                yield ServerSentEvent(data=json.dumps({"type": "ping", "text": "", "done": False}))
+
     return EventSourceResponse(buffer_generator(), headers={"X-Accel-Buffering": "no"})
+
+
+class BranchChatRequest(BaseModel):
+    from_message_id: str = Field(..., min_length=1, max_length=128)
+    title: str | None = Field(None, max_length=80)
+
+
+@router.post("/chat/{chat_id}/branch")
+async def branch_chat_endpoint(
+    chat_id: str,
+    body: BranchChatRequest,
+    current_user_id: str = Depends(get_current_user_id),
+):
+    """Fork a conversation up to `from_message_id` into a new independent chat."""
+    try:
+        result = await chat_service.branch_chat(
+            source_chat_id=chat_id,
+            from_message_id=body.from_message_id,
+            current_user_id=current_user_id,
+            title=body.title,
+        )
+        return {"status": "success", **result}
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="Not authorized to branch this chat.")
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))

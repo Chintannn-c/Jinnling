@@ -174,8 +174,10 @@ async def test_groq_stream_enables_include_usage_and_logs_reported_model(capture
             captured_payload.update(json or {})
             return _FakeResponse()
 
+    from app.services import http_client as http_client_mod
+
     meta: dict = {}
-    with patch.object(groq_service.httpx, "AsyncClient", _FakeClient):
+    with patch.object(http_client_mod, "get_http_client", lambda timeout=60.0: _FakeClient()):
         with llm_logger.llm_request_scope(req_id="grq1", stage="fallback/groq"):
             chunks = [
                 c async for c in groq_service.stream_generate(

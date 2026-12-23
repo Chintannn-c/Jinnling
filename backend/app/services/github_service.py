@@ -1,177 +1,45 @@
-import json
-import logging
-import time
-import httpx
-from app.services.http_client import get_http_client
 from typing import AsyncGenerator
-from app.config import get_settings
-from app.prompts.templates import SYSTEM_INSTRUCTION
-from app.services.llm_logger import log_llm_call
 
-logger = logging.getLogger(__name__)
+from app.config import get_settings
+from app.services.openai_compat import (
+    generate_openai_compat,
+    sanitize_openai_messages as sanitize_messages,
+    stream_openai_compat,
+)
 
 GITHUB_API_BASE = "https://models.inference.ai.azure.com/chat/completions"
 
-def sanitize_messages(messages: list[dict]) -> list[dict]:
-    """Ensures roles are compatible with Github/OpenAI API."""
-    sanitized = []
-    for msg in messages:
-        role = msg.get("role", "user")
-        if role == "ai":
-            role = "assistant"
-        elif role not in ["system", "user", "assistant"]:
-            role = "user"
-            
-        sanitized.append({
-            "role": role, 
-            "content": str(msg.get("content", ""))
-        })
-    return sanitized
+__all__ = ["GITHUB_API_BASE", "sanitize_messages", "stream_generate", "generate"]
+
 
 async def stream_generate(
-    messages: list[dict], 
+    messages: list[dict],
     model: str = "gpt-4o-mini",
     temperature: float = None,
     max_tokens: int = None,
-    api_key: str = None
+    api_key: str = None,
 ) -> AsyncGenerator[str, None]:
     settings = get_settings()
-    active_key = api_key or settings.GITHUB_API_KEY
-    if not active_key:
-        yield "[Error: GitHub API Key is missing in .env]"
-        return
+    async for chunk in stream_openai_compat(
+        provider="github",
+        display_name="GitHub",
+        url=GITHUB_API_BASE,
+        api_key=api_key or settings.GITHUB_API_KEY,
+        messages=messages,
+        model=model,
+        temperature=temperature,
+        max_tokens=max_tokens,
+    ):
+        yield chunk
 
-    messages = sanitize_messages(messages)
-    messages.insert(0, {"role": "system", "content": SYSTEM_INSTRUCTION})
-
-    headers = {
-        "Authorization": f"Bearer {active_key}",
-        "Content-Type": "application/json",
-    }
-
-    payload = {
-        "model": model,
-        "messages": messages,
-        "temperature": temperature if temperature is not None else 0.7,
-        "max_tokens": max_tokens if max_tokens is not None else 1024,
-        "stream": True,
-        "stream_options": {"include_usage": True},
-    }
-
-    t0 = time.perf_counter()
-    reported_model = None
-    in_tok = out_tok = tot_tok = None
-    try:
-        client = get_http_client(60.0)
-        async with client.stream("POST", GITHUB_API_BASE, headers=headers, json=payload) as response:
-            if response.status_code != 200:
-                text = await response.aread()
-                log_llm_call(
-                    provider="github",
-                    model_requested=model,
-                    elapsed_s=time.perf_counter() - t0,
-                    status="error",
-                    status_code=response.status_code,
-                    error=text.decode("utf-8", errors="ignore")[:80],
-                )
-                yield f"[Error: GitHub API returned {response.status_code} - {text.decode('utf-8')}]"
-                return
-
-            async for line in response.aiter_lines():
-                line = line.strip()
-                if line.startswith("data: "):
-                    data_str = line[6:]
-                    if data_str == "[DONE]":
-                        break
-                    try:
-                        data = json.loads(data_str)
-                        if data.get("model"):
-                            reported_model = data["model"]
-                        usage = data.get("usage")
-                        if isinstance(usage, dict):
-                            in_tok = usage.get("prompt_tokens")
-                            out_tok = usage.get("completion_tokens")
-                            tot_tok = usage.get("total_tokens")
-                        content = data["choices"][0]["delta"].get("content", "")
-                        if content:
-                            yield content
-                    except json.JSONDecodeError:
-                        continue
-        log_llm_call(
-            provider="github",
-            model_requested=model,
-            model_reported=reported_model,
-            input_tokens=in_tok,
-            output_tokens=out_tok,
-            total_tokens=tot_tok,
-            elapsed_s=time.perf_counter() - t0,
-            status="ok",
-        )
-    except Exception as e:
-        log_llm_call(
-            provider="github",
-            model_requested=model,
-            model_reported=reported_model,
-            elapsed_s=time.perf_counter() - t0,
-            status="error",
-            error=str(e),
-        )
-        yield f"[Error: {str(e)}]"
 
 async def generate(messages: list[dict], model: str = "gpt-4o-mini") -> str:
     settings = get_settings()
-    if not settings.GITHUB_API_KEY:
-        return "[Error: GitHub API Key is missing in .env]"
-
-    headers = {
-        "Authorization": f"Bearer {settings.GITHUB_API_KEY}",
-        "Content-Type": "application/json",
-    }
-
-    messages = sanitize_messages(messages)
-    messages.insert(0, {"role": "system", "content": SYSTEM_INSTRUCTION})
-
-    payload = {
-        "model": model,
-        "messages": messages,
-        "temperature": 0.7,
-        "max_tokens": 1024,
-    }
-
-    t0 = time.perf_counter()
-    try:
-        client = get_http_client(60.0)
-        response = await client.post(GITHUB_API_BASE, headers=headers, json=payload)
-        if response.status_code != 200:
-            log_llm_call(
-                provider="github",
-                model_requested=model,
-                elapsed_s=time.perf_counter() - t0,
-                status="error",
-                status_code=response.status_code,
-                error=response.text[:80],
-            )
-            return f"[Error: GitHub API returned {response.status_code} - {response.text}]"
-            
-        data = response.json()
-        usage = data.get("usage") or {}
-        log_llm_call(
-            provider="github",
-            model_requested=model,
-            model_reported=data.get("model"),
-            input_tokens=usage.get("prompt_tokens"),
-            output_tokens=usage.get("completion_tokens"),
-            total_tokens=usage.get("total_tokens"),
-            elapsed_s=time.perf_counter() - t0,
-            status="ok",
-        )
-        return data["choices"][0]["message"].get("content", "")
-    except Exception as e:
-        log_llm_call(
-            provider="github",
-            model_requested=model,
-            elapsed_s=time.perf_counter() - t0,
-            status="error",
-            error=str(e),
-        )
-        return f"[Error: {str(e)}]"
+    return await generate_openai_compat(
+        provider="github",
+        display_name="GitHub",
+        url=GITHUB_API_BASE,
+        api_key=settings.GITHUB_API_KEY,
+        messages=messages,
+        model=model,
+    )

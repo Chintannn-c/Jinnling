@@ -446,3 +446,23 @@ async def download_plan_zip(
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{safe_name or plan_id}.zip"'},
     )
+
+
+@router.post("/{plan_id}/steps/{step_id}/rollback")
+async def rollback_plan_step(
+    plan_id: str,
+    step_id: str,
+    current_user_id: str = Depends(get_current_user_id),
+):
+    """Rollback files modified by a specific plan step using its saved workspace checkpoint."""
+    from app.services.agent_tools_service import agent_tools
+
+    db = await get_db()
+    await _get_owned_plan(db, plan_id, current_user_id)
+    try:
+        result = agent_tools.rollback_checkpoint(plan_id, step_id)
+        return {"status": "rolled_back", "plan_id": plan_id, **result}
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))

@@ -519,6 +519,65 @@ async def get_chat_context(chat_id: str, max_messages: int = 10) -> list[dict]:
     return messages
 
 
+async def branch_chat(
+    source_chat_id: str,
+    from_message_id: str,
+    current_user_id: str,
+    *,
+    title: str | None = None,
+) -> dict:
+    """Create a child conversation copying messages up to `from_message_id` (non-destructive fork)."""
+    if not await is_chat_owner(source_chat_id, current_user_id):
+        raise PermissionError("Not authorized to branch this chat.")
+
+    db = get_database()
+    source_chat = await db.chats.find_one({"chat_id": source_chat_id})
+    if not source_chat:
+        raise FileNotFoundError("Source chat not found.")
+
+    copied_msgs = []
+    found_target = False
+    async for msg in db.messages.find(
+        {"chat_id": source_chat_id, "deleted": {"$ne": True}}
+    ).sort("timestamp", 1):
+        copied_msgs.append(msg)
+        if msg.get("message_id") == from_message_id:
+            found_target = True
+            break
+
+    if not found_target:
+        raise FileNotFoundError("Target message not found in source chat.")
+
+    now = datetime.now(timezone.utc)
+    new_chat_id = str(uuid4())
+    parent_title = str(source_chat.get("title") or "Chat").strip()
+    new_title = (title or f"{parent_title} (branch)").strip()[:80]
+    await db.chats.insert_one({
+        "chat_id": new_chat_id,
+        "user_id": current_user_id,
+        "title": new_title,
+        "parent_chat_id": source_chat_id,
+        "branch_from_message_id": from_message_id,
+        "created_at": now,
+        "updated_at": now,
+    })
+
+    for msg in copied_msgs:
+        cloned = {k: v for k, v in msg.items() if k != "_id"}
+        cloned["chat_id"] = new_chat_id
+        cloned["message_id"] = str(uuid4())
+        cloned["branched_from_message_id"] = msg.get("message_id")
+        await db.messages.insert_one(cloned)
+
+    return {
+        "chat_id": new_chat_id,
+        "title": new_title,
+        "parent_chat_id": source_chat_id,
+        "branch_from_message_id": from_message_id,
+        "copied_messages": len(copied_msgs),
+    }
+
+
 async def ensure_indexes():
     """Create compound indexes for performance."""
     db = get_database()
