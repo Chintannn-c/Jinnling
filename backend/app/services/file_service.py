@@ -1,6 +1,6 @@
 import asyncio
 import os
-import xml.etree.ElementTree as ET
+from defusedxml import ElementTree as ET
 import zipfile
 import aiofiles
 from uuid import uuid4

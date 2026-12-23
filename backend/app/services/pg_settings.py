@@ -349,14 +349,11 @@ class SQLSettingsStore:
         conn = self._get_connection()
         cursor = conn.cursor()
         try:
-            for table in (
-                "user_preferences",
-                "ai_orchestration_configs",
-                "device_preferences",
-                "temporary_session_overrides",
-                "settings_audit_logs",
-            ):
-                cursor.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+            cursor.execute("DELETE FROM user_preferences WHERE user_id = ?", (user_id,))
+            cursor.execute("DELETE FROM ai_orchestration_configs WHERE user_id = ?", (user_id,))
+            cursor.execute("DELETE FROM device_preferences WHERE user_id = ?", (user_id,))
+            cursor.execute("DELETE FROM temporary_session_overrides WHERE user_id = ?", (user_id,))
+            cursor.execute("DELETE FROM settings_audit_logs WHERE user_id = ?", (user_id,))
             conn.commit()
         finally:
             conn.close()
