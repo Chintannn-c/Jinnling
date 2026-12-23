@@ -3,6 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../providers/theme_provider.dart';
+import '../../services/haptic_service.dart';
 import '../../theme/app_palette.dart';
 import '../../widgets/design/app_primitives.dart';
 import '../../widgets/settings/settings_slider.dart';
@@ -121,6 +122,15 @@ class AppearancePage extends StatelessWidget {
             onChanged: (v) => sp.updateAppearanceSettings(reduceMotion: v),
             accentColor: palette.accent,
           ),
+          if (HapticService.instance.isSupportedPlatform)
+            SettingsToggle(
+              label: 'Haptic feedback',
+              subtitle: 'Subtle vibration while replies stream',
+              icon: Icons.vibration_rounded,
+              value: sp.hapticsEnabled,
+              onChanged: (v) => sp.updateAppearanceSettings(hapticsEnabled: v),
+              accentColor: palette.accent,
+            ),
         ],
       ),
     );

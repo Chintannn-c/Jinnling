@@ -16,6 +16,12 @@ class Message {
   final int feedback; // -1 down, 0 none, 1 up
   final bool edited;
   final DateTime? editedAt;
+  final List<String> modes;
+  final List<Map<String, String>> sources;
+  final bool notWebVerified;
+  final List<Map<String, String>> agentStatuses;
+  final String? planId;
+  final Map<String, dynamic>? planData;
 
   Message({
     required this.messageId,
@@ -32,6 +38,12 @@ class Message {
     this.feedback = 0,
     this.edited = false,
     this.editedAt,
+    this.modes = const [],
+    this.sources = const [],
+    this.notWebVerified = false,
+    this.agentStatuses = const [],
+    this.planId,
+    this.planData,
   });
 
   factory Message.fromJson(Map<String, dynamic> json) {
@@ -52,6 +64,22 @@ class Message {
       editedAt: json['edited_at'] != null
           ? parseServerTimestamp(json['edited_at'])
           : null,
+      modes: (json['modes'] as List?)?.map((e) => e.toString()).toList() ?? const [],
+      sources: (json['sources'] as List?)
+              ?.whereType<Map>()
+              .map((m) => m.map((k, v) => MapEntry(k.toString(), v.toString())))
+              .toList() ??
+          const [],
+      notWebVerified: json['not_web_verified'] == true,
+      agentStatuses: (json['agent_statuses'] as List?)
+              ?.whereType<Map>()
+              .map((m) => m.map((k, v) => MapEntry(k.toString(), v.toString())))
+              .toList() ??
+          const [],
+      planId: json['plan_id']?.toString(),
+      planData: json['plan'] is Map<String, dynamic>
+          ? Map<String, dynamic>.from(json['plan'] as Map<String, dynamic>)
+          : null,
     );
   }
 
@@ -71,6 +99,12 @@ class Message {
       if (feedback != 0) 'feedback': feedback,
       if (edited) 'edited': true,
       if (editedAt != null) 'edited_at': editedAt!.toIso8601String(),
+      if (modes.isNotEmpty) 'modes': modes,
+      if (sources.isNotEmpty) 'sources': sources,
+      if (notWebVerified) 'not_web_verified': true,
+      if (agentStatuses.isNotEmpty) 'agent_statuses': agentStatuses,
+      if (planId != null) 'plan_id': planId,
+      if (planData != null) 'plan': planData,
     };
   }
 
@@ -81,6 +115,7 @@ class Message {
     required String language,
     String? fileId,
     bool isImage = false,
+    List<String> modes = const [],
   }) {
     return Message(
       messageId: DateTime.now().millisecondsSinceEpoch.toString(),
@@ -91,6 +126,7 @@ class Message {
       timestamp: DateTime.now(),
       fileId: fileId,
       isImage: isImage,
+      modes: modes,
     );
   }
 
@@ -99,6 +135,7 @@ class Message {
     required String type,
     required String language,
     String? retryPrompt,
+    List<String> modes = const [],
   }) {
     return Message(
       messageId: 'streaming_${DateTime.now().millisecondsSinceEpoch}',
@@ -108,6 +145,7 @@ class Message {
       language: language,
       timestamp: DateTime.now(),
       retryPrompt: retryPrompt,
+      modes: modes,
     );
   }
 
@@ -121,6 +159,10 @@ class Message {
     int? feedback,
     bool? edited,
     DateTime? editedAt,
+    List<String>? modes,
+    List<Map<String, String>>? sources,
+    bool? notWebVerified,
+    List<Map<String, String>>? agentStatuses,
   }) {
     return Message(
       messageId: messageId ?? this.messageId,
@@ -137,6 +179,10 @@ class Message {
       feedback: feedback ?? this.feedback,
       edited: edited ?? this.edited,
       editedAt: editedAt ?? this.editedAt,
+      modes: modes ?? this.modes,
+      sources: sources ?? this.sources,
+      notWebVerified: notWebVerified ?? this.notWebVerified,
+      agentStatuses: agentStatuses ?? this.agentStatuses,
     );
   }
 }

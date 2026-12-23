@@ -202,9 +202,11 @@ async def analyze_file(
         _require_safe_file(file_meta)
         content = await file_service.read_file_content(file_meta["file_path"])
         
-        # Create chat if needed
-        if not chat_id:
-            chat_id = await chat_service.create_chat(current_user_id, f"Analysis: {file_meta['file_name']}")
+        # Reuse active conversation or create one if unsaved
+        try:
+            chat_id = await chat_service.ensure_chat(current_user_id, chat_id, f"Analysis: {file_meta['file_name']}")
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="Not authorized to access this chat")
             
         # Save user message
         await chat_service.save_message(
@@ -274,8 +276,10 @@ async def debug_file(
         _require_safe_file(file_meta)
         content = await file_service.read_file_content(file_meta["file_path"])
         
-        if not chat_id:
-            chat_id = await chat_service.create_chat(current_user_id, f"Debug: {file_meta['file_name']}")
+        try:
+            chat_id = await chat_service.ensure_chat(current_user_id, chat_id, f"Debug: {file_meta['file_name']}")
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="Not authorized to access this chat")
             
         await chat_service.save_message(
             chat_id=chat_id,
@@ -342,9 +346,10 @@ async def stream_analyze_file(payload: StreamFileAnalysisRequest, current_user_i
         _require_safe_file(file_meta)
         content = await file_service.read_file_content(file_meta["file_path"])
         
-        if not chat_id:
-            title = f"Analysis: {file_meta['file_name']}"
-            chat_id = await chat_service.create_chat(current_user_id, title)
+        try:
+            chat_id = await chat_service.ensure_chat(current_user_id, chat_id, f"Analysis: {file_meta['file_name']}")
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="Not authorized to access this chat")
 
         prompt_text = build_prompt(
             prompt=f"Analyze this file: {file_meta['file_name']}",
@@ -396,9 +401,10 @@ async def stream_debug_file(payload: StreamFileDebugRequest, current_user_id: st
         _require_safe_file(file_meta)
         content = await file_service.read_file_content(file_meta["file_path"])
         
-        if not chat_id:
-            title = f"Debug File: {file_meta['file_name']}"
-            chat_id = await chat_service.create_chat(current_user_id, title)
+        try:
+            chat_id = await chat_service.ensure_chat(current_user_id, chat_id, f"Debug File: {file_meta['file_name']}")
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="Not authorized to access this chat")
 
         prompt_text = build_prompt(
             prompt=f"Debug this file: {file_meta['file_name']}",

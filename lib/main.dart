@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -18,6 +19,9 @@ import 'providers/planning_provider.dart';
 import 'theme/app_palette.dart';
 import 'widgets/floating_mascot.dart';
 import 'firebase_options.dart';
+
+const bool kShowPerfOverlay =
+    !kReleaseMode && bool.fromEnvironment('PERF_OVERLAY', defaultValue: false);
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -140,6 +144,7 @@ class _MyAppState extends State<MyApp> {
     return MaterialApp(
       title: 'Jinnling',
       debugShowCheckedModeBanner: false,
+      showPerformanceOverlay: kShowPerfOverlay,
       themeMode: themeProvider.themeMode,
       themeAnimationDuration: const Duration(milliseconds: 250),
       themeAnimationCurve: Curves.easeOut,

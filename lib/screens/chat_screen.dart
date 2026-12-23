@@ -6,7 +6,6 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import 'package:flutter_animate/flutter_animate.dart';
-import 'history_screen.dart';
 import '../providers/auth_provider.dart';
 import '../providers/chat_provider.dart';
 import '../providers/theme_provider.dart';
@@ -22,10 +21,11 @@ import '../widgets/workspace_search_panel.dart';
 import '../widgets/planning_timeline.dart';
 import '../providers/planning_provider.dart';
 import '../providers/orchestration_provider.dart';
+import '../services/haptic_service.dart';
 import '../services/notification_service.dart';
 import '../widgets/design/app_primitives.dart';
+import '../widgets/thinking_indicator.dart';
 import 'settings_screen.dart';
-import 'orchestration_dashboard.dart';
 
 /// Main chat screen with sidebar and reading-first chat area.
 class ChatScreen extends StatefulWidget {
@@ -41,7 +41,9 @@ class _ChatScreenState extends State<ChatScreen>
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   bool _showScrollButton = false;
   bool _isAtBottom = true;
+  bool _scrollPending = false;
   int _lastMessageCount = 0;
+  AppLifecycleListener? _lifecycleListener;
   bool _showRightPanel = false;
   bool _isSidebarOpen = true;
   bool _showSearchPanel = false;
@@ -59,6 +61,14 @@ class _ChatScreenState extends State<ChatScreen>
   @override
   void initState() {
     super.initState();
+    HapticService.instance.isChatVisible = true;
+    _lifecycleListener = AppLifecycleListener(
+      onResume: () => HapticService.instance.isAppForeground = true,
+      onInactive: () => HapticService.instance.isAppForeground = false,
+      onHide: () => HapticService.instance.isAppForeground = false,
+      onPause: () => HapticService.instance.isAppForeground = false,
+      onDetach: () => HapticService.instance.isAppForeground = false,
+    );
     _scrollController.addListener(_onScroll);
 
     _panelController = AnimationController(
@@ -144,8 +154,10 @@ class _ChatScreenState extends State<ChatScreen>
   }
 
   void _handleStreamingScroll() {
-    if (!mounted) return;
+    if (!mounted || !_isAtBottom || _scrollPending) return;
+    _scrollPending = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollPending = false;
       if (mounted) _scrollToBottom();
     });
   }
@@ -184,7 +196,9 @@ class _ChatScreenState extends State<ChatScreen>
         );
       }
     } else if (_isAtBottom) {
-      _scrollController.jumpTo(maxExtent);
+      if (maxExtent > _scrollController.position.pixels + 1.0) {
+        _scrollController.jumpTo(maxExtent);
+      }
     } else if (cp.isStreaming && !_showScrollButton) {
       setState(() => _showScrollButton = true);
     }
@@ -192,6 +206,8 @@ class _ChatScreenState extends State<ChatScreen>
 
   @override
   void dispose() {
+    HapticService.instance.isChatVisible = false;
+    _lifecycleListener?.dispose();
     _boundChatProvider?.removeListener(_handleProviderUpdates);
     _boundChatProvider?.streamingText.removeListener(_handleStreamingScroll);
     _navSubscription?.cancel();
@@ -366,23 +382,46 @@ class _ChatScreenState extends State<ChatScreen>
     );
   }
 
-  void _sendPrompt(
+  Future<void> _sendPrompt(
     String prompt, {
     String code = '',
     String error = '',
-  }) {
+  }) async {
     final chatProvider = context.read<ChatProvider>();
     if (chatProvider.isMissionMode) {
       final auth = context.read<AuthProvider>();
       final pp = context.read<PlanningProvider>();
+      final userId = auth.user?.userId ?? 'anonymous';
+      final token = auth.user?.token;
+      final questions = await pp.fetchQuestions(
+        prompt,
+        userId,
+        token,
+        chatId: chatProvider.currentChatId,
+      );
+      if (!mounted) return;
+      if (questions.isNotEmpty) {
+        return;
+      }
       pp
           .generatePlan(
         prompt,
-        auth.user?.userId ?? 'anonymous',
-        auth.user?.token,
+        userId,
+        token,
         chatId: chatProvider.currentChatId,
       )
-          .catchError((_) {
+          .then((_) async {
+        if (!mounted) return;
+        final createdChatId = pp.currentPlan?.chatId;
+        if (createdChatId != null && createdChatId.isNotEmpty) {
+          if (chatProvider.currentChatId != createdChatId) {
+            await chatProvider.openChat(createdChatId);
+          } else {
+            await chatProvider.loadMessages(createdChatId);
+          }
+          await chatProvider.loadChats();
+        }
+      }).catchError((_) {
         if (!mounted) return;
         chatProvider.sendMessage(
           prompt: prompt,
@@ -781,22 +820,54 @@ class _ChatScreenState extends State<ChatScreen>
                       MaterialPageRoute(builder: (_) => const SettingsScreen()),
                     );
                   },
-                  borderRadius: BorderRadius.circular(18),
+                  borderRadius: BorderRadius.circular(20),
                   child: Padding(
-                    padding: const EdgeInsets.all(4),
-                    child: CircleAvatar(
-                      radius: 15,
-                      backgroundColor: palette.surface,
-                      backgroundImage: ap.user?.pictureUrl != null
-                          ? NetworkImage(ap.user!.pictureUrl!)
-                          : null,
-                      child: ap.user?.pictureUrl == null
-                          ? Icon(
-                              Icons.person_outline_rounded,
-                              size: 16,
-                              color: palette.muted,
-                            )
-                          : null,
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (MediaQuery.sizeOf(context).width >= 420) ...[
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 140),
+                            child: Text(
+                              (ap.user?.fullName?.trim().isNotEmpty ?? false)
+                                  ? ap.user!.fullName!.trim()
+                                  : (ap.user?.email.split('@').first ?? 'Account'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.inter(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w500,
+                                color: palette.text,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        CircleAvatar(
+                          radius: 15,
+                          backgroundColor: palette.surface,
+                          backgroundImage: ap.user?.pictureUrl != null
+                              ? NetworkImage(ap.user!.pictureUrl!)
+                              : null,
+                          child: ap.user?.pictureUrl == null
+                              ? ((ap.user?.fullName?.trim().isNotEmpty ?? false)
+                                  ? Text(
+                                      ap.user!.fullName!.trim()[0].toUpperCase(),
+                                      style: GoogleFonts.inter(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: palette.accent,
+                                      ),
+                                    )
+                                  : Icon(
+                                      Icons.person_outline_rounded,
+                                      size: 16,
+                                      color: palette.muted,
+                                    ))
+                              : null,
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -978,162 +1049,8 @@ class _ChatScreenState extends State<ChatScreen>
                   : _buildGroupedChatList(cp, isDark),
             ),
           ),
-          Divider(height: 1, color: palette.border),
-          _buildUserProfile(ap, palette),
-          _buildSidebarUtility(context, palette),
-          const SizedBox(height: 8),
         ],
       ),
-    );
-  }
-
-  Widget _buildUserProfile(AuthProvider ap, AppPalette palette) {
-    final user = ap.user;
-    if (user == null) return const SizedBox.shrink();
-
-    final initial = (user.fullName != null && user.fullName!.isNotEmpty)
-        ? user.fullName![0].toUpperCase()
-        : 'U';
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
-      child: InkWell(
-        onTap: () {
-          Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => const SettingsScreen()),
-          );
-        },
-        borderRadius: BorderRadius.circular(12),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-          child: Row(
-            children: [
-              CircleAvatar(
-                radius: 17,
-                backgroundColor: palette.chipSurface,
-                backgroundImage: user.pictureUrl != null
-                    ? NetworkImage(user.pictureUrl!)
-                    : null,
-                child: user.pictureUrl == null
-                    ? Text(
-                        initial,
-                        style: GoogleFonts.inter(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: palette.accent,
-                        ),
-                      )
-                    : null,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      user.fullName ?? 'Developer',
-                      style: GoogleFonts.inter(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: palette.text,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    Text(
-                      user.email,
-                      style: GoogleFonts.inter(
-                        fontSize: 11.5,
-                        color: palette.muted,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                ),
-              ),
-              Icon(Icons.more_horiz_rounded, size: 18, color: palette.muted),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSidebarUtility(BuildContext context, AppPalette palette) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          _utilityIcon(
-            Icons.settings_outlined,
-            'Settings',
-            palette,
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const SettingsScreen()),
-              );
-            },
-          ),
-          _utilityIcon(
-            Icons.dashboard_outlined,
-            'Cockpit',
-            palette,
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => const OrchestrationDashboard(),
-                ),
-              );
-            },
-          ),
-          _utilityIcon(
-            Icons.search_rounded,
-            'Search Workspace (Ctrl+K)',
-            palette,
-            onTap: () => setState(() => _showSearchPanel = true),
-          ),
-          _utilityIcon(
-            Icons.history_rounded,
-            'History',
-            palette,
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const HistoryScreen()),
-              );
-            },
-          ),
-          _utilityIcon(
-            Icons.logout_rounded,
-            'Sign Out',
-            palette,
-            color: palette.danger,
-            onTap: () => _confirmLogout(context),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _utilityIcon(
-    IconData icon,
-    String tooltip,
-    AppPalette palette, {
-    Color? color,
-    VoidCallback? onTap,
-  }) {
-    return IconButton(
-      onPressed: onTap,
-      tooltip: tooltip,
-      icon: Icon(icon, size: 19, color: color ?? palette.muted),
-      constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-      padding: const EdgeInsets.all(6),
     );
   }
 
@@ -1173,19 +1090,9 @@ class _ChatScreenState extends State<ChatScreen>
         separatorBuilder: (_, _) => const SizedBox(height: 32),
         itemBuilder: (context, index) {
           if (showOrchestratingInline && index == cp.messages.length) {
-            return Row(
-              children: [
-                ThreePulsingDots(color: palette.muted),
-                const SizedBox(width: 10),
-                Text(
-                  'Thinking',
-                  style: GoogleFonts.inter(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w500,
-                    color: palette.muted,
-                  ),
-                ),
-              ],
+            return const Align(
+              alignment: Alignment.centerLeft,
+              child: ThinkingIndicator(),
             );
           }
 
@@ -1275,12 +1182,6 @@ class _ChatScreenState extends State<ChatScreen>
   }
 
   Widget _buildEmptyState(AppPalette palette) {
-    const suggestions = [
-      'Explain an architecture trade-off',
-      'Debug a failing function',
-      'Refactor for readability',
-    ];
-
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 32),
@@ -1308,84 +1209,8 @@ class _ChatScreenState extends State<ChatScreen>
                 color: palette.muted,
               ),
             ),
-            const SizedBox(height: 24),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              alignment: WrapAlignment.center,
-              children: suggestions.map((label) {
-                return ActionChip(
-                  label: Text(
-                    label,
-                    style: GoogleFonts.inter(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
-                      color: palette.text,
-                    ),
-                  ),
-                  backgroundColor: palette.surface,
-                  side: BorderSide(color: palette.border),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 6,
-                  ),
-                  onPressed: () => _sendPrompt(label),
-                );
-              }).toList(),
-            ),
           ],
         ),
-      ),
-    );
-  }
-
-  void _confirmLogout(BuildContext context) {
-    final palette = AppPalette.of(context);
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: palette.surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(24),
-          side: BorderSide(color: palette.border),
-        ),
-        title: Text(
-          'Sign out?',
-          style: GoogleFonts.inter(
-            fontSize: 17,
-            fontWeight: FontWeight.w600,
-            color: palette.text,
-          ),
-        ),
-        content: Text(
-          'Are you sure you want to log out of Jinnling?',
-          style: GoogleFonts.inter(fontSize: 14, color: palette.muted),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(
-              'Cancel',
-              style: GoogleFonts.inter(color: palette.muted),
-            ),
-          ),
-          TextButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              context.read<AuthProvider>().signOut();
-            },
-            child: Text(
-              'Sign Out',
-              style: GoogleFonts.inter(
-                color: palette.danger,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-        ],
       ),
     );
   }

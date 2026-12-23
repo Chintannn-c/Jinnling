@@ -222,6 +222,10 @@ class FakePlanningProvider extends ChangeNotifier implements PlanningProvider {
   bool get isLoading => false;
   @override
   bool get hasActivePlan => false;
+  @override
+  List<String> get clarifyingQuestions => const [];
+  @override
+  Future<void> loadUserPlans(String userId, String? token) async {}
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -299,9 +303,9 @@ void main() {
       );
       await tester.pump();
 
-      // Empty state shows 3 clickable suggestion chips
+      // Empty state shows calm greeting (suggestion chips removed)
       expect(find.text('Hello from Jinnling'), findsOneWidget);
-      expect(find.byType(ActionChip), findsNWidgets(3));
+      expect(find.byType(ActionChip), findsNothing);
 
       // Enter text in composer TextField and submit
       final composerField = find.descendant(
@@ -317,15 +321,15 @@ void main() {
       expect(find.text('Thinking'), findsOneWidget);
       expect(find.bySemanticsLabel('Stop generating'), findsOneWidget);
 
-      // Stream unclosed bold + unclosed code fence chunks
+      // Stream unclosed bold + unclosed code fence chunks (reveals ~1 word / 35ms)
       streamService.controller!.add(StreamChunk(text: 'Here is **bold', done: false));
-      await tester.pump(const Duration(milliseconds: 50));
-      expect(find.textContaining('Here is '), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 110));
+      expect(find.textContaining('Here is'), findsOneWidget);
 
       streamService.controller!.add(
         StreamChunk(text: ' guide**\n\n```dart\nvoid hi() {', done: false),
       );
-      await tester.pump(const Duration(milliseconds: 60));
+      await tester.pump(const Duration(milliseconds: 450));
       expect(find.text('dart'), findsOneWidget);
 
       // Finish stream
@@ -384,13 +388,13 @@ void main() {
           )
           .widget;
 
-      // Send multiple chunks into second turn
+      // Send multiple chunks into second turn (paced ~1 word / 35ms)
       streamService.controller!.add(StreamChunk(text: 'Chunk 1 ', done: false));
-      await tester.pump(const Duration(milliseconds: 40));
+      await tester.pump(const Duration(milliseconds: 80));
       streamService.controller!.add(StreamChunk(text: 'Chunk 2 ', done: false));
-      await tester.pump(const Duration(milliseconds: 40));
+      await tester.pump(const Duration(milliseconds: 80));
       streamService.controller!.add(StreamChunk(text: 'Chunk 3', done: false));
-      await tester.pump(const Duration(milliseconds: 60));
+      await tester.pump(const Duration(milliseconds: 80));
 
       // Neither ListView nor completed MessageBubbles rebuilt per chunk
       final listAfterChunks = tester.widget<ListView>(find.byType(ListView));
@@ -403,10 +407,11 @@ void main() {
           .widget;
       expect(identical(listAfterChunks, listBeforeChunks), isTrue);
       expect(identical(firstBubbleAfterChunks, firstBubbleBeforeChunks), isTrue);
-      expect(find.textContaining('Chunk 1 Chunk 2 Chunk 3'), findsOneWidget);
+      expect(find.textContaining('Chunk 1 Chunk 2 '), findsOneWidget);
 
       streamService.controller!.add(StreamChunk(text: '', done: true, messageId: 'ai-done-2'));
       await tester.pump(const Duration(milliseconds: 50));
+      expect(find.textContaining('Chunk 1 Chunk 2 Chunk 3'), findsOneWidget);
     });
 
     testWidgets('stopping mid-stream preserves partial response and shows action bar', (tester) async {
@@ -440,15 +445,16 @@ void main() {
       streamService.controller!.add(
         StreamChunk(text: 'Partial explanation kept cleanly.', done: false),
       );
-      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 80));
 
-      // Tap Stop mid-stream
+      // Tap Stop mid-stream: keeps only already-revealed text and discards unshown buffer
       await tester.tap(find.bySemanticsLabel('Stop generating'));
       await tester.pump(const Duration(milliseconds: 50));
 
       expect(streamService.cancelled, isTrue);
       expect(chatProvider.isStreaming, isFalse);
-      expect(find.textContaining('Partial explanation kept cleanly.'), findsOneWidget);
+      expect(find.textContaining('Partial '), findsOneWidget);
+      expect(find.textContaining('cleanly.'), findsNothing);
       expect(find.byTooltip('Copy response'), findsOneWidget);
       expect(find.byTooltip('Retry'), findsOneWidget);
     });
@@ -700,7 +706,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Upload file'), findsOneWidget);
-        expect(find.text('Upload image / Screenshot-to-Code'), findsOneWidget);
+        expect(find.text('Upload image'), findsOneWidget);
         expect(find.text('Scan workspace'), findsOneWidget);
 
         await tester.tap(find.text('Scan workspace'));

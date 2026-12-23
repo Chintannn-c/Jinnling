@@ -30,7 +30,7 @@ def sec_client(make_isolated_client, monkeypatch):
 
     monkeypatch.setattr(plan_route, "get_db", _fake_get_db)
     monkeypatch.setattr(sync_route, "get_database", lambda: fake_db)
-    monkeypatch.setattr(plan_route.orchestrator, "run_autonomous_plan", _noop)
+    monkeypatch.setattr(plan_route.plan_build_service, "run_plan", _noop)
 
     with make_isolated_client(fake_db) as client:
         yield client, fake_db

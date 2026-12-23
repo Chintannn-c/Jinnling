@@ -21,6 +21,7 @@ def test_production_safety_rejects_missing_aes_key(monkeypatch):
         JWT_SECRET="a" * 40,
         ALLOWED_ORIGINS="https://jinnling.vercel.app",
         MONGO_URI="mongodb+srv://user:pass@cluster.mongodb.net/db",
+        ALLOW_NATIVE_CODE_EXECUTION=False,
     )
     with pytest.raises(RuntimeError, match="GENIE_AES_KEY"):
         s.validate_production_safety()
@@ -33,6 +34,7 @@ def test_production_safety_passes_with_secure_config(monkeypatch):
         JWT_SECRET="a" * 40,
         ALLOWED_ORIGINS="https://jinnling.vercel.app",
         MONGO_URI="mongodb+srv://user:pass@cluster.mongodb.net/db",
+        ALLOW_NATIVE_CODE_EXECUTION=False,
     )
     s.validate_production_safety()
 

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../services/haptic_service.dart';
 import '../services/websocket_service.dart';
 
 /// Global state provider for persistent system settings.
@@ -53,6 +54,7 @@ class SettingsProvider extends ChangeNotifier {
   double _animationSpeed = 0.5;
   bool _particles = true;
   bool _reduceMotion = false;
+  bool _hapticsEnabled = true;
 
   // ── Security Settings ──
   bool _promptInjectionProtection = true;
@@ -106,6 +108,7 @@ class SettingsProvider extends ChangeNotifier {
   double get animationSpeed => _animationSpeed;
   bool get particles => _particles;
   bool get reduceMotion => _reduceMotion;
+  bool get hapticsEnabled => _hapticsEnabled;
 
   // Getters ─ Security Settings
   bool get promptInjectionProtection => _promptInjectionProtection;
@@ -185,6 +188,8 @@ class SettingsProvider extends ChangeNotifier {
         prefs.getDouble('${_prefixAppearance}animation_speed') ?? 0.5;
     _particles = prefs.getBool('${_prefixAppearance}particles') ?? true;
     _reduceMotion = prefs.getBool('${_prefixAppearance}reduce_motion') ?? false;
+    _hapticsEnabled = prefs.getBool('${_prefixAppearance}haptics_enabled') ?? true;
+    HapticService.instance.enabled = _hapticsEnabled;
 
     // Load Security Settings
     _promptInjectionProtection = prefs.getBool('${_prefixSecurity}prompt_injection') ?? true;
@@ -350,6 +355,7 @@ class SettingsProvider extends ChangeNotifier {
     double? animationSpeed,
     bool? particles,
     bool? reduceMotion,
+    bool? hapticsEnabled,
   }) async {
     final prefs = await SharedPreferences.getInstance();
     if (selectedTheme != null) {
@@ -381,6 +387,11 @@ class SettingsProvider extends ChangeNotifier {
     if (reduceMotion != null) {
       _reduceMotion = reduceMotion;
       await prefs.setBool('${_prefixAppearance}reduce_motion', reduceMotion);
+    }
+    if (hapticsEnabled != null) {
+      _hapticsEnabled = hapticsEnabled;
+      HapticService.instance.enabled = hapticsEnabled;
+      await prefs.setBool('${_prefixAppearance}haptics_enabled', hapticsEnabled);
     }
     notifyListeners();
   }

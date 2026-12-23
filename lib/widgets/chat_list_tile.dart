@@ -65,7 +65,9 @@ class ChatListTile extends StatelessWidget {
                         children: [
                           Expanded(
                             child: Text(
-                              chat.title,
+                              chat.title.trim().isNotEmpty
+                                  ? chat.title.trim()
+                                  : 'New Chat',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: GoogleFonts.inter(

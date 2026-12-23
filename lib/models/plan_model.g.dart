@@ -116,6 +116,10 @@ class PlanStepStatusAdapter extends TypeAdapter<PlanStepStatus> {
         return PlanStepStatus.completed;
       case 3:
         return PlanStepStatus.failed;
+      case 4:
+        return PlanStepStatus.retrying;
+      case 5:
+        return PlanStepStatus.skipped;
       default:
         return PlanStepStatus.pending;
     }
@@ -135,6 +139,12 @@ class PlanStepStatusAdapter extends TypeAdapter<PlanStepStatus> {
         break;
       case PlanStepStatus.failed:
         writer.writeByte(3);
+        break;
+      case PlanStepStatus.retrying:
+        writer.writeByte(4);
+        break;
+      case PlanStepStatus.skipped:
+        writer.writeByte(5);
         break;
     }
   }

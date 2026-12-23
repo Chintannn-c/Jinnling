@@ -1,9 +1,11 @@
 import json
 import logging
+import time
 import httpx
 from typing import AsyncGenerator
 from app.config import get_settings
 from app.prompts.templates import SYSTEM_INSTRUCTION
+from app.services.llm_logger import log_llm_call
 
 logger = logging.getLogger(__name__)
 
@@ -37,11 +39,21 @@ async def stream_generate(messages: list[dict]) -> AsyncGenerator[str, None]:
         "stream": True
     }
 
+    t0 = time.perf_counter()
+    model_name = "mistralai/Mistral-7B-Instruct-v0.3"
     try:
         async with httpx.AsyncClient(timeout=60.0) as client:
             async with client.stream("POST", HF_API_BASE, headers=headers, json=payload) as response:
                 if response.status_code != 200:
                     text = await response.aread()
+                    log_llm_call(
+                        provider="huggingface",
+                        model_requested=model_name,
+                        elapsed_s=time.perf_counter() - t0,
+                        status="error",
+                        status_code=response.status_code,
+                        error=text.decode("utf-8", errors="ignore")[:80],
+                    )
                     yield f"[Error: Hugging Face API returned {response.status_code}]"
                     return
 
@@ -53,8 +65,20 @@ async def stream_generate(messages: list[dict]) -> AsyncGenerator[str, None]:
                             content = data.get("token", {}).get("text", "")
                             if content and content != "</s>":
                                 yield content
-                        except:
+                        except Exception:
                             continue
+        log_llm_call(
+            provider="huggingface",
+            model_requested=model_name,
+            elapsed_s=time.perf_counter() - t0,
+            status="ok",
+        )
     except Exception as e:
-        logger.error(f"Hugging Face Stream Error: {e}")
+        log_llm_call(
+            provider="huggingface",
+            model_requested=model_name,
+            elapsed_s=time.perf_counter() - t0,
+            status="error",
+            error=str(e),
+        )
         yield f"[Error: {str(e)}]"

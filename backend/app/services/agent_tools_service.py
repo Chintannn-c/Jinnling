@@ -79,41 +79,66 @@ PROTECTED_DIRS = {".git", ".ssh", ".gnupg", "node_modules", "__pycache__", ".ven
 class AgentToolsService:
     def __init__(self):
         self.settings = get_settings()
-        # Default to the root of the project (one level up from backend)
-        self.workspace_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+        # Isolate autonomous agent file writes to a dedicated sandbox directory
+        # so plan execution can never overwrite Jinnling's own source code.
+        env_root = os.getenv("AGENT_WORKSPACE_ROOT", "").strip()
+        if env_root:
+            self.workspace_root = os.path.abspath(env_root)
+        else:
+            self.workspace_root = os.path.abspath(
+                os.path.join(os.path.dirname(__file__), "..", "..", "data", "agent_workspace")
+            )
+        os.makedirs(self.workspace_root, exist_ok=True)
         logger.info(f"📁 Agent Workspace Root Initialized: {self.workspace_root}")
 
     # ============================================================
     # PATH SECURITY
     # ============================================================
 
-    def _get_safe_path(self, relative_path: str) -> str:
-        """Ensures the path is within the workspace root and not in a protected directory."""
-        # Normalize to prevent path traversal via ../ or symlinks
-        full_path = os.path.realpath(os.path.abspath(os.path.join(self.workspace_root, relative_path)))
+    def _get_safe_path(self, relative_path: str, base_root: str | None = None) -> str:
+        """Ensures the path is relative and within the workspace root (no absolute paths, .., or symlink escapes)."""
+        if not relative_path or "\x00" in relative_path:
+            raise PermissionError("Access denied: invalid path.")
+        raw = str(relative_path).strip().replace("\\", "/")
+        # Explicitly reject absolute POSIX/Windows paths and drive letters
+        if os.path.isabs(relative_path) or raw.startswith("/") or re.match(r"^[a-zA-Z]:", raw):
+            logger.warning(f"🚨 [ABSOLUTE PATH] Blocked: {relative_path}")
+            raise PermissionError("Access denied: absolute paths are not allowed.")
+        path_parts = [p for p in raw.split("/") if p]
+        if any(p == ".." for p in path_parts):
+            logger.warning(f"🚨 [PATH TRAVERSAL] Blocked '..' in: {relative_path}")
+            raise PermissionError("Access denied: parent directory traversal ('..') is not allowed.")
 
-        # Security: Prevent path traversal, including sibling-prefix paths.
-        workspace_root = os.path.realpath(self.workspace_root)
+        root = os.path.realpath(os.path.abspath(base_root or self.workspace_root))
+        candidate = os.path.abspath(os.path.join(root, *path_parts)) if path_parts else root
+        full_path = os.path.realpath(candidate)
+
         try:
             inside_workspace = (
-                os.path.commonpath([os.path.normcase(workspace_root), os.path.normcase(full_path)])
-                == os.path.normcase(workspace_root)
+                os.path.commonpath([os.path.normcase(root), os.path.normcase(full_path)])
+                == os.path.normcase(root)
             )
         except ValueError:
             inside_workspace = False
 
         if not inside_workspace:
             logger.warning(f"🚨 [PATH TRAVERSAL] Blocked: {relative_path}")
-            raise PermissionError(f"Access denied: path traversal detected.")
+            raise PermissionError("Access denied: path traversal detected.")
 
         # Security: Block protected directories
-        path_parts = relative_path.replace("\\", "/").split("/")
         for part in path_parts:
             if part in PROTECTED_DIRS:
                 logger.warning(f"🚨 [PROTECTED DIR] Blocked access to: {part}")
                 raise PermissionError(f"Access denied: '{part}' is a protected directory.")
 
         return full_path
+
+    def get_project_root(self, project_id: str) -> str:
+        """Return a safe isolated subdirectory inside workspace_root for a single plan/project."""
+        safe_id = re.sub(r"[^a-zA-Z0-9_\-]", "_", str(project_id or "default")).strip("._-") or "default"
+        proj_root = self._get_safe_path(f"projects/{safe_id}")
+        os.makedirs(proj_root, exist_ok=True)
+        return proj_root
 
     def _check_protected_extension(self, path: str):
         """Blocks writes to sensitive file types and filenames."""
@@ -191,28 +216,43 @@ class AgentToolsService:
     # FILE OPERATIONS
     # ============================================================
 
-    async def write_file(self, path: str, content: str) -> Dict[str, Any]:
+    async def write_file(
+        self,
+        path: str,
+        content: str,
+        *,
+        base_root: str | None = None,
+        max_bytes: int | None = None,
+    ) -> Dict[str, Any]:
         """Creates or updates a file safely."""
         try:
-            full_path = self._get_safe_path(path)
+            max_limit = max_bytes if max_bytes is not None else int(getattr(self.settings, "PLAN_MAX_FILE_BYTES", 200_000))
+            encoded_len = len(content.encode("utf-8"))
+            if encoded_len > max_limit:
+                return {
+                    "status": "error",
+                    "message": f"File '{path}' exceeds max size limit ({encoded_len} > {max_limit} bytes).",
+                }
+            full_path = self._get_safe_path(path, base_root=base_root)
             self._check_protected_extension(path)
 
             # 1. Capture old content & write new content off the event loop
-            def _write_sync() -> str:
+            def _write_sync() -> tuple[str, bool]:
+                existed = os.path.exists(full_path)
                 prev = ""
-                if os.path.exists(full_path):
+                if existed:
                     with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
                         prev = f.read()
                 os.makedirs(os.path.dirname(full_path), exist_ok=True)
                 with open(full_path, "w", encoding="utf-8") as f:
                     f.write(content)
-                return prev
+                return prev, existed
 
-            old_content = await asyncio.to_thread(_write_sync)
+            old_content, existed = await asyncio.to_thread(_write_sync)
 
             # 3. Generate Unified Diff
             diff = ""
-            if old_content:
+            if existed:
                 diff_lines = difflib.unified_diff(
                     old_content.splitlines(),
                     content.splitlines(),
@@ -225,9 +265,10 @@ class AgentToolsService:
             logger.info(f"💾 File written: {path} (Diff size: {len(diff)})")
             return {
                 "status": "success",
-                "path": path,
+                "path": path.replace("\\", "/"),
                 "diff": diff,
-                "is_new": not bool(old_content)
+                "is_new": not existed,
+                "size": encoded_len,
             }
         except PermissionError as e:
             logger.error(f"🚨 Write blocked: {e}")
@@ -236,10 +277,10 @@ class AgentToolsService:
             logger.error(f"❌ Write error: {e}")
             return {"status": "error", "message": str(e)}
 
-    async def read_file(self, path: str) -> Dict[str, Any]:
+    async def read_file(self, path: str, *, base_root: str | None = None) -> Dict[str, Any]:
         """Reads content from a workspace file."""
         try:
-            full_path = self._get_safe_path(path)
+            full_path = self._get_safe_path(path, base_root=base_root)
             if not os.path.exists(full_path):
                 return {"status": "error", "message": f"File {path} does not exist."}
 

@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from typing import Literal
 
 
@@ -67,12 +67,22 @@ class StreamRequest(BaseModel):
     skip_save_user_message: bool = Field(False, description="Skip persisting user message when regenerating after an edit")
     tone: Literal["concise", "friendly", "formal", "detailed"] | None = None
     response_language: str | None = Field(None, max_length=64)
+
+    @model_validator(mode="after")
+    def _validate_mode_combination(self):
+        """Enforce valid mode combinations: Plan is exclusive of Deep and Web."""
+        if self.plan_mode and (self.deep_mode or self.web_search):
+            raise ValueError(
+                "Invalid mode combination: plan_mode cannot be combined with deep_mode or web_search."
+            )
+        return self
     
 class PlanRequest(BaseModel):
     """Request schema for generating an autonomous plan."""
     user_id: str = Field(..., min_length=1)
     prompt: str = Field(..., min_length=1, max_length=10000, description="The mission goal")
     chat_id: str | None = Field(None, description="Optional chat ID to tie the plan to")
+    answers: dict[str, str] | None = Field(None, description="Optional answers to clarifying questions")
     
 class PlanExecuteRequest(BaseModel):
     """Request schema for executing a generated plan."""

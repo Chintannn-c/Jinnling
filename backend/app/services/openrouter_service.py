@@ -1,9 +1,11 @@
 import json
 import logging
+import time
 import httpx
 from typing import AsyncGenerator
 from app.config import get_settings
 from app.prompts.templates import SYSTEM_INSTRUCTION
+from app.services.llm_logger import log_llm_call
 
 logger = logging.getLogger(__name__)
 
@@ -89,16 +91,28 @@ async def stream_generate(
         "model": model,
         "messages": full_messages,
         "stream": True,
+        "stream_options": {"include_usage": True},
         "temperature": temperature if temperature is not None else 0.7,
     }
     if max_tokens is not None:
         payload["max_tokens"] = max_tokens
 
+    t0 = time.perf_counter()
+    reported_model = None
+    in_tok = out_tok = tot_tok = None
     try:
         async with httpx.AsyncClient(timeout=60.0) as client:
             async with client.stream("POST", OPENROUTER_URL, headers=headers, json=payload) as response:
                 if response.status_code != 200:
                     error_body = await response.aread()
+                    log_llm_call(
+                        provider="openrouter",
+                        model_requested=model,
+                        elapsed_s=time.perf_counter() - t0,
+                        status="error",
+                        status_code=response.status_code,
+                        error=error_body.decode(errors="ignore")[:80],
+                    )
                     yield f"[Error: OpenRouter API returned {response.status_code} - {error_body.decode()}]"
                     return
 
@@ -112,15 +126,38 @@ async def stream_generate(
                     
                     try:
                         data = json.loads(data_str)
+                        if data.get("model"):
+                            reported_model = data["model"]
+                        usage = data.get("usage")
+                        if isinstance(usage, dict):
+                            in_tok = usage.get("prompt_tokens")
+                            out_tok = usage.get("completion_tokens")
+                            tot_tok = usage.get("total_tokens")
                         content = data["choices"][0]["delta"].get("content", "")
                         if content and content.strip():
                             yield content
                     except Exception as e:
                         logger.error(f"Error parsing OpenRouter chunk: {e}")
                         continue
-
+        log_llm_call(
+            provider="openrouter",
+            model_requested=model,
+            model_reported=reported_model,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            total_tokens=tot_tok,
+            elapsed_s=time.perf_counter() - t0,
+            status="ok",
+        )
     except Exception as e:
-        logger.error(f"OpenRouter Connection Error: {e}")
+        log_llm_call(
+            provider="openrouter",
+            model_requested=model,
+            model_reported=reported_model,
+            elapsed_s=time.perf_counter() - t0,
+            status="error",
+            error=str(e),
+        )
         yield f"[Error: Could not connect to OpenRouter. {str(e)}]"
 
 async def generate(messages: list[dict], model: str = "meta-llama/llama-3.3-70b-instruct:free") -> str:
@@ -146,14 +183,40 @@ async def generate(messages: list[dict], model: str = "meta-llama/llama-3.3-70b-
         "temperature": 0.7,
     }
 
+    t0 = time.perf_counter()
     try:
         async with httpx.AsyncClient(timeout=60.0) as client:
             response = await client.post(OPENROUTER_URL, headers=headers, json=payload)
             if response.status_code != 200:
+                log_llm_call(
+                    provider="openrouter",
+                    model_requested=model,
+                    elapsed_s=time.perf_counter() - t0,
+                    status="error",
+                    status_code=response.status_code,
+                    error=response.text[:80],
+                )
                 return f"[Error: OpenRouter API returned {response.status_code}]"
             
             data = response.json()
+            usage = data.get("usage") or {}
+            log_llm_call(
+                provider="openrouter",
+                model_requested=model,
+                model_reported=data.get("model"),
+                input_tokens=usage.get("prompt_tokens"),
+                output_tokens=usage.get("completion_tokens"),
+                total_tokens=usage.get("total_tokens"),
+                elapsed_s=time.perf_counter() - t0,
+                status="ok",
+            )
             return data["choices"][0]["message"]["content"]
     except Exception as e:
-        logger.error(f"OpenRouter Error: {e}")
+        log_llm_call(
+            provider="openrouter",
+            model_requested=model,
+            elapsed_s=time.perf_counter() - t0,
+            status="error",
+            error=str(e),
+        )
         return f"[Error: {str(e)}]"

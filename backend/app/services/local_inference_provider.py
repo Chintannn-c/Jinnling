@@ -1,10 +1,12 @@
 import json
 import logging
+import time
 from typing import AsyncGenerator, Optional
 import httpx
 
 from app.config import get_settings
 from app.prompts.templates import SYSTEM_INSTRUCTION
+from app.services.llm_logger import log_llm_call
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +137,9 @@ class LocalInferenceProvider:
         owns_client = client is None
         active_client = client or httpx.AsyncClient(timeout=30.0)
         emitted = False
+        t0 = time.perf_counter()
+        reported_model = None
+        in_tok = out_tok = tot_tok = None
         try:
             async with active_client.stream(
                 "POST",
@@ -144,6 +149,14 @@ class LocalInferenceProvider:
             ) as response:
                 if response.status_code != 200:
                     detail = (await response.aread()).decode("utf-8", errors="ignore")
+                    log_llm_call(
+                        provider="local",
+                        model_requested=target_model,
+                        elapsed_s=time.perf_counter() - t0,
+                        status="error",
+                        status_code=response.status_code,
+                        error=detail[:80],
+                    )
                     raise RuntimeError(
                         f"Local engine returned {response.status_code}: {detail[:200]}"
                     )
@@ -160,11 +173,18 @@ class LocalInferenceProvider:
                     except json.JSONDecodeError:
                         continue
 
+                    if data.get("model"):
+                        reported_model = data["model"]
                     usage = data.get("usage")
-                    if isinstance(usage, dict) and meta_out is not None:
-                        meta_out["input_tokens"] = usage.get("prompt_tokens")
-                        meta_out["output_tokens"] = usage.get("completion_tokens")
-                        meta_out["total_tokens"] = usage.get("total_tokens")
+                    if isinstance(usage, dict):
+                        in_tok = usage.get("prompt_tokens")
+                        out_tok = usage.get("completion_tokens")
+                        tot_tok = usage.get("total_tokens")
+                        if meta_out is not None:
+                            meta_out["model"] = reported_model or target_model
+                            meta_out["input_tokens"] = in_tok
+                            meta_out["output_tokens"] = out_tok
+                            meta_out["total_tokens"] = tot_tok
 
                     choices = data.get("choices") or []
                     if choices:
@@ -175,7 +195,36 @@ class LocalInferenceProvider:
                             yield content
 
             if not emitted:
+                log_llm_call(
+                    provider="local",
+                    model_requested=target_model,
+                    model_reported=reported_model,
+                    elapsed_s=time.perf_counter() - t0,
+                    status="error",
+                    error="empty stream",
+                )
                 raise RuntimeError("Local engine closed stream without emitting content")
+            log_llm_call(
+                provider="local",
+                model_requested=target_model,
+                model_reported=reported_model,
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                total_tokens=tot_tok,
+                elapsed_s=time.perf_counter() - t0,
+                status="ok",
+            )
+        except Exception as exc:
+            if not isinstance(exc, RuntimeError) or ("returned " not in str(exc) and "empty" not in str(exc) and "closed stream" not in str(exc)):
+                log_llm_call(
+                    provider="local",
+                    model_requested=target_model,
+                    model_reported=reported_model,
+                    elapsed_s=time.perf_counter() - t0,
+                    status="error",
+                    error=str(exc),
+                )
+            raise
         finally:
             if owns_client:
                 await active_client.aclose()

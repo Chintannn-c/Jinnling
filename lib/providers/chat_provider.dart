@@ -16,8 +16,10 @@ import '../models/app_file.dart';
 import '../models/stream_chunk.dart';
 import '../services/api_service.dart';
 import 'package:file_picker/file_picker.dart';
+import '../services/haptic_service.dart';
 import '../services/stream_service.dart';
 import '../services/websocket_service.dart';
+import '../utils/word_reveal_buffer.dart';
 
 /// Top-level function for isolate-safe regex parsing.
 List<Map<String, String>> _parseCodeBlocks(String content) {
@@ -56,6 +58,12 @@ class ChatProvider extends ChangeNotifier {
   String? _streamingMessageId;
   String? get streamingMessageId => _streamingMessageId;
 
+  /// Live structured progress notifiers (never faked; updated directly from SSE).
+  final ValueNotifier<List<Map<String, String>>> activeAgentStatuses =
+      ValueNotifier<List<Map<String, String>>>(const []);
+  final ValueNotifier<Map<String, dynamic>?> activeWebSearchStatus =
+      ValueNotifier<Map<String, dynamic>?>(null);
+
   bool _isOffline = false;
   bool get isOffline => _isOffline;
 
@@ -87,7 +95,8 @@ class ChatProvider extends ChangeNotifier {
   String? _errorMessage;
   StreamSubscription? _streamSubscription;
   int _activeRequestId = 0;
-  VoidCallback? _flushActiveStream;
+  VoidCallback? _cancelActiveReveal;
+  WordRevealBuffer? _activeRevealBuffer;
 
   // Rate Limiting visual state & countdown controls
   bool _isRateLimited = false;
@@ -649,12 +658,36 @@ class ChatProvider extends ChangeNotifier {
     }
   }
 
+  void _abortActiveStreamForSwitch() {
+    _activeRequestId++;
+    _cancelActiveReveal?.call();
+    _cancelActiveReveal = null;
+    _activeRevealBuffer = null;
+    _cancelHeartbeat();
+    _currentContextStatus = null;
+    stopDocumentAnalysisStages();
+    final sub = _streamSubscription;
+    _streamSubscription = null;
+    if (sub != null) {
+      unawaited(sub.cancel());
+    }
+    if (_isStreaming) {
+      _streamService.cancel();
+      _isStreaming = false;
+    }
+    _streamingMessageId = null;
+    streamingText.value = '';
+    _activityLabel = 'Ready';
+  }
+
   Future<void> openChat(String chatId) async {
+    _abortActiveStreamForSwitch();
     _currentChatId = chatId;
     _messages = []; // Clear instantly to enable immediate UI switch
     // Reset mode flags immediately so another chat's mode never bleeds over.
     _useParallelOrchestration = false;
     _isMissionMode = false;
+    _selectedMode = 'generate';
     _isLoading = true;
     notifyListeners();
     await _loadModePrefs(chatId);
@@ -664,13 +697,13 @@ class ChatProvider extends ChangeNotifier {
   }
 
   void newChat() {
+    _abortActiveStreamForSwitch();
     _currentChatId = null;
     _messages = [];
-    _streamingMessageId = null;
-    streamingText.value = '';
     _errorMessage = null;
     _useParallelOrchestration = false;
     _isMissionMode = false;
+    _selectedMode = 'generate';
     unawaited(_saveModePrefs(null));
     notifyListeners();
   }
@@ -714,12 +747,23 @@ class ChatProvider extends ChangeNotifier {
   bool get isMissionMode => _isMissionMode;
   bool get isWebMode => _isWebMode;
   bool get webSearchEnabled => _webSearchEnabled;
+  bool get isBusy => _isStreaming || _isLoading || _isOrchestrating;
 
-  final Map<String, ({bool plan, bool deep})> _chatModeCache = {};
+  /// Active mode labels for attaching to each sent message.
+  List<String> get activeModes {
+    if (_isMissionMode) return const ['plan'];
+    final modes = <String>[];
+    if (_useParallelOrchestration) modes.add('deep');
+    if (_webSearchEnabled) modes.add('web');
+    return modes;
+  }
+
+  final Map<String, ({bool plan, bool deep, bool web})> _chatModeCache = {};
 
   static String _chatKey(String? chatId) => chatId ?? 'draft';
   static String _planKey(String? chatId) => 'chat_plan_mode_${_chatKey(chatId)}';
   static String _deepKey(String? chatId) => 'chat_deep_mode_${_chatKey(chatId)}';
+  static String _webKey(String? chatId) => 'chat_web_mode_${_chatKey(chatId)}';
 
   Future<void> _loadModePrefs(String? chatId) async {
     final key = _chatKey(chatId);
@@ -727,6 +771,7 @@ class ChatProvider extends ChangeNotifier {
     if (cached != null) {
       _isMissionMode = cached.plan;
       _useParallelOrchestration = cached.deep;
+      _webSearchEnabled = cached.web;
       notifyListeners();
       return;
     }
@@ -735,11 +780,13 @@ class ChatProvider extends ChangeNotifier {
       if (_currentChatId != chatId) return;
       final plan = prefs.getBool(_planKey(chatId)) ?? false;
       final deep = prefs.getBool(_deepKey(chatId)) ?? false;
-      // Ensure mutually exclusive even if stale storage had both true.
-      final resolvedPlan = (plan && deep) ? false : plan;
-      _chatModeCache[key] = (plan: resolvedPlan, deep: deep);
+      final web = prefs.getBool(_webKey(chatId)) ?? false;
+      // Enforce valid states even if stale storage had plan + deep/web true.
+      final resolvedPlan = (plan && (deep || web)) ? false : plan;
+      _chatModeCache[key] = (plan: resolvedPlan, deep: deep, web: web);
       _isMissionMode = resolvedPlan;
       _useParallelOrchestration = deep;
+      _webSearchEnabled = web;
       notifyListeners();
     } catch (_) {
       // Leave safe false defaults in tests or restricted storage.
@@ -751,6 +798,7 @@ class ChatProvider extends ChangeNotifier {
     _chatModeCache[key] = (
       plan: _isMissionMode,
       deep: _useParallelOrchestration,
+      web: _webSearchEnabled,
     );
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -758,6 +806,7 @@ class ChatProvider extends ChangeNotifier {
       if (latest == null) return;
       await prefs.setBool(_planKey(chatId), latest.plan);
       await prefs.setBool(_deepKey(chatId), latest.deep);
+      await prefs.setBool(_webKey(chatId), latest.web);
     } catch (_) {}
   }
 
@@ -767,6 +816,7 @@ class ChatProvider extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_planKey(chatId));
       await prefs.remove(_deepKey(chatId));
+      await prefs.remove(_webKey(chatId));
     } catch (_) {}
   }
 
@@ -774,45 +824,53 @@ class ChatProvider extends ChangeNotifier {
     _chatModeCache[newChatId] = (
       plan: _isMissionMode,
       deep: _useParallelOrchestration,
+      web: _webSearchEnabled,
     );
-    _chatModeCache['draft'] = (plan: false, deep: false);
+    _chatModeCache['draft'] = (plan: false, deep: false, web: false);
     unawaited(() async {
       await _saveModePrefs(newChatId);
       try {
         final prefs = await SharedPreferences.getInstance();
         await prefs.setBool(_planKey(null), false);
         await prefs.setBool(_deepKey(null), false);
+        await prefs.setBool(_webKey(null), false);
       } catch (_) {}
     }());
   }
 
-  void setParallelOrchestration(bool active) {
-    _useParallelOrchestration = active;
-    if (_useParallelOrchestration) {
-      _isMissionMode = false;
+  /// Single source of truth for mode transitions.
+  /// Valid states: Normal, Web, Deep, Deep + Web, Plan.
+  /// Locked while a request is running.
+  bool setModes({bool? plan, bool? deep, bool? web}) {
+    if (isBusy) return false;
+    var nextPlan = plan ?? _isMissionMode;
+    var nextDeep = deep ?? _useParallelOrchestration;
+    var nextWeb = web ?? _webSearchEnabled;
+
+    if (plan == true) {
+      nextDeep = false;
+      nextWeb = false;
+    } else if (deep == true || web == true) {
+      nextPlan = false;
     }
+
+    _isMissionMode = nextPlan;
+    _useParallelOrchestration = nextDeep;
+    _webSearchEnabled = nextWeb;
     unawaited(_saveModePrefs(_currentChatId));
     notifyListeners();
+    return true;
   }
 
-  void setMissionMode(bool active) {
-    _isMissionMode = active;
-    if (_isMissionMode) {
-      _useParallelOrchestration = false;
-    }
-    unawaited(_saveModePrefs(_currentChatId));
-    notifyListeners();
-  }
+  void setParallelOrchestration(bool active) => setModes(deep: active);
 
-  void toggleParallelOrchestration() =>
-      setParallelOrchestration(!_useParallelOrchestration);
+  void setMissionMode(bool active) => setModes(plan: active);
 
-  void toggleMissionMode() => setMissionMode(!_isMissionMode);
+  void toggleParallelOrchestration() => setModes(deep: !_useParallelOrchestration);
 
-  void toggleWebSearch() {
-    _webSearchEnabled = !_webSearchEnabled;
-    notifyListeners();
-  }
+  void toggleMissionMode() => setModes(plan: !_isMissionMode);
+
+  void toggleWebSearch() => setModes(web: !_webSearchEnabled);
 
   void setWebMode(bool active) {
     _isWebMode = active;
@@ -839,17 +897,25 @@ class ChatProvider extends ChangeNotifier {
     _lastCode = code;
     _lastError = error;
 
-    final userContent = _selectedMode == 'generate'
+    final effectiveMode = (_selectedMode == 'debug' || _selectedMode == 'explain') &&
+            code.trim().isEmpty &&
+            error.trim().isEmpty &&
+            prompt.trim().isNotEmpty
+        ? 'generate'
+        : _selectedMode;
+
+    final userContent = effectiveMode == 'generate'
         ? prompt
-        : _selectedMode == 'debug'
+        : effectiveMode == 'debug'
         ? '**Code:**\n```$_selectedLanguage\n$code\n```\n\n**Error:** $error'
         : '```$_selectedLanguage\n$code\n```';
 
     final userMessage = Message.userMessage(
       content: userContent,
-      type: _selectedMode,
+      type: effectiveMode,
       language: _selectedLanguage,
       fileId: _selectedFiles.isNotEmpty ? _selectedFiles.first.fileId : null,
+      modes: activeModes,
     );
 
     _messages.add(userMessage);
@@ -865,6 +931,7 @@ class ChatProvider extends ChangeNotifier {
         temperature: temperature,
         maxTokens: maxTokens,
         customApiKeys: customApiKeys,
+        modeOverride: effectiveMode,
       );
 
       // Clear files after successful send
@@ -947,13 +1014,18 @@ class ChatProvider extends ChangeNotifier {
   }
 
   Future<void> fixCode(String code, String language) async {
+    final prevMode = _selectedMode;
     _selectedLanguage = language;
     _selectedMode = 'debug';
-    await sendMessage(
-      prompt: "Fix this code and explain the changes.",
-      code: code,
-      error: "Potential issues or bugs found by user.",
-    );
+    try {
+      await sendMessage(
+        prompt: "Fix this code and explain the changes.",
+        code: code,
+        error: "Potential issues or bugs found by user.",
+      );
+    } finally {
+      _selectedMode = prevMode;
+    }
   }
 
   Future<void> optimizeCode(String code, String language) async {
@@ -974,13 +1046,24 @@ class ChatProvider extends ChangeNotifier {
     int? maxTokens,
     Map<String, String>? customApiKeys,
     bool skipSaveUserMessage = false,
+    String? modeOverride,
   }) async {
+    final effectiveMode = modeOverride ??
+        ((_selectedMode == 'debug' || _selectedMode == 'explain') &&
+                code.trim().isEmpty &&
+                error.trim().isEmpty &&
+                prompt.trim().isNotEmpty
+            ? 'generate'
+            : _selectedMode);
     final requestId = ++_activeRequestId;
     final aiMessage = Message.aiStreaming(
-      type: _selectedMode,
+      type: effectiveMode,
       language: _selectedLanguage,
       retryPrompt: prompt,
+      modes: activeModes,
     );
+    activeAgentStatuses.value = const [];
+    activeWebSearchStatus.value = null;
     _streamingMessageId = aiMessage.messageId;
     streamingText.value = '';
     _messages.add(aiMessage);
@@ -992,25 +1075,23 @@ class ChatProvider extends ChangeNotifier {
     _resetHeartbeat();
     notifyListeners();
     final fullBuffer = StringBuffer();
-    Timer? flushTimer;
-    void flushStreamingText() {
-      flushTimer?.cancel();
-      flushTimer = null;
-      final snap = fullBuffer.toString();
-      if (streamingText.value != snap) {
-        streamingText.value = snap;
-      }
-    }
-    _flushActiveStream = flushStreamingText;
-    bool emittedFirst = false;
-    void scheduleFlush() {
-      if (!emittedFirst) {
-        emittedFirst = true;
-        flushStreamingText();
-        return;
-      }
-      flushTimer ??= Timer(const Duration(milliseconds: 50), flushStreamingText);
-    }
+    HapticService.instance.resetThrottle();
+    final revealBuffer = WordRevealBuffer(
+      stepInterval: const Duration(milliseconds: 35),
+      onEmit: (revealed, wordsAdded) {
+        if (requestId != _activeRequestId) return;
+        if (streamingText.value != revealed) {
+          streamingText.value = revealed;
+        }
+        if (wordsAdded > 0) {
+          HapticService.instance.onWordRevealed();
+        }
+      },
+    );
+    _activeRevealBuffer = revealBuffer;
+    _cancelActiveReveal = () {
+      revealBuffer.cancel();
+    };
 
     if (fileIds != null && fileIds.isNotEmpty) {
       _documentReadingStage = "Initializing indexer...";
@@ -1028,7 +1109,7 @@ class ChatProvider extends ChangeNotifier {
         isAiReady
             ? _streamService.streamResponse(
                 userId: _userId ?? 'anonymous',
-                type: _selectedMode,
+                type: effectiveMode,
                 language: _selectedLanguage,
                 prompt: prompt,
                 code: code,
@@ -1057,6 +1138,44 @@ class ChatProvider extends ChangeNotifier {
             (chunk) async {
               // Discard late chunks from cancelled/superseded requests (e.g. edit/unsend).
               if (requestId != _activeRequestId) return;
+
+              // Real per-role progress events from Deep orchestrator
+              if (chunk.eventType == 'agent_status' && chunk.role != null) {
+                final list = List<Map<String, String>>.from(activeAgentStatuses.value);
+                final role = chunk.role!;
+                final entry = <String, String>{
+                  'role': role,
+                  'state': chunk.roleState ?? 'waiting',
+                  if (chunk.roleError != null && chunk.roleError!.isNotEmpty)
+                    'error': chunk.roleError!,
+                };
+                final existingIdx = list.indexWhere((e) => e['role'] == role);
+                if (existingIdx >= 0) {
+                  list[existingIdx] = entry;
+                } else {
+                  list.add(entry);
+                }
+                activeAgentStatuses.value = list;
+                _isStalled = false;
+                _resetHeartbeat();
+                return;
+              }
+
+              // Real web search progress & citation source events from Tavily
+              if (chunk.eventType == 'web_search') {
+                activeWebSearchStatus.value = {
+                  'state': chunk.webState ?? 'searching',
+                  'count': chunk.webCount ?? 0,
+                  'sources': chunk.sources ?? const <Map<String, String>>[],
+                  'not_verified': chunk.notWebVerified,
+                  'status': chunk.status ?? '',
+                };
+                _currentContextStatus = chunk.status;
+                _isStalled = false;
+                _resetHeartbeat();
+                return;
+              }
+
               // Parse live context awareness status badges
               if (chunk.status != null && chunk.status!.isNotEmpty) {
                 _currentContextStatus = chunk.status;
@@ -1099,8 +1218,12 @@ class ChatProvider extends ChangeNotifier {
                 }
                 _errorMessage = errStr == noAiFallbackMessage ? null : chunk.error;
                 _isOffline = _looksLikeOfflineError(errStr);
-                flushTimer?.cancel();
-                final partial = fullBuffer.toString().trim();
+                revealBuffer.cancel();
+                _cancelActiveReveal = null;
+                _activeRevealBuffer = null;
+                final partial = revealBuffer.revealedText.trim().isNotEmpty
+                    ? revealBuffer.revealedText.trim()
+                    : fullBuffer.toString().trim();
                 final errorText =
                     partial.isNotEmpty ? partial : noAiFallbackMessage;
                 if (_messages.isNotEmpty && _messages.last.role == 'ai') {
@@ -1132,25 +1255,41 @@ class ChatProvider extends ChangeNotifier {
                     _promoteDraftModePrefs(chunk.chatId!);
                   }
                 }
-                flushTimer?.cancel();
+                revealBuffer.markStreamEnded();
+                revealBuffer.flush();
+                _cancelActiveReveal = null;
+                _activeRevealBuffer = null;
                 final finalText = fullBuffer.toString();
                 final isEmptyAnswer = finalText.trim().isEmpty;
                 if (_messages.isNotEmpty && _messages.last.role == 'ai') {
+                  final ws = activeWebSearchStatus.value;
+                  final finalSources = (ws?['sources'] as List?)
+                          ?.whereType<Map<String, String>>()
+                          .toList() ??
+                      const <Map<String, String>>[];
                   _messages[_messages.length - 1] = _messages.last.copyWith(
                     content: isEmptyAnswer ? noAiFallbackMessage : finalText,
                     messageId: chunk.messageId,
                     modelName: chunk.modelName,
                     isError: isEmptyAnswer,
                     retryPrompt: prompt,
+                    sources: finalSources,
+                    notWebVerified: ws?['not_verified'] == true,
+                    agentStatuses: activeAgentStatuses.value,
                   );
                 }
                 _streamingMessageId = null;
                 streamingText.value = '';
+                activeAgentStatuses.value = const [];
+                activeWebSearchStatus.value = null;
                 _isStreaming = false;
                 _activityLabel = 'Ready';
                 final doneSub = _streamSubscription;
                 _streamSubscription = null;
                 notifyListeners();
+                if (!isEmptyAnswer) {
+                  HapticService.instance.onReplyCompleted();
+                }
                 unawaited(doneSub?.cancel());
                 await _updateLatestCode();
                 if (_userId != null) {
@@ -1161,11 +1300,11 @@ class ChatProvider extends ChangeNotifier {
 
               _isOffline = false;
               fullBuffer.write(chunk.text);
-              scheduleFlush();
+              revealBuffer.push(chunk.text);
             },
             onError: (e) async {
               if (requestId != _activeRequestId) return;
-              flushStreamingText();
+              revealBuffer.cancel();
               _cancelHeartbeat();
               _currentContextStatus = null;
               _isOffline = _looksLikeOfflineError(e);
@@ -1183,10 +1322,13 @@ class ChatProvider extends ChangeNotifier {
                   _streamSubscription = recoveryStream.listen((chunk) {
                      if (chunk.text.isNotEmpty) {
                         fullBuffer.write(chunk.text);
-                        scheduleFlush();
+                        revealBuffer.push(chunk.text);
                      }
                      if (chunk.done) {
-                        flushTimer?.cancel();
+                        revealBuffer.markStreamEnded();
+                        revealBuffer.flush();
+                        _cancelActiveReveal = null;
+                        _activeRevealBuffer = null;
                         final recovered = fullBuffer.toString();
                         if (_messages.isNotEmpty && _messages.last.role == 'ai') {
                           _messages[_messages.length - 1] = _messages.last.copyWith(
@@ -1200,17 +1342,20 @@ class ChatProvider extends ChangeNotifier {
                         _activityLabel = 'Ready';
                         _updateLatestCode();
                         notifyListeners();
+                        if (recovered.trim().isNotEmpty) {
+                          HapticService.instance.onReplyCompleted();
+                        }
                         if (_userId != null) {
                           loadChats();
                         }
                      }
                   }, onError: (e) {
-                     flushTimer?.cancel();
-                     _handleFinalError(partial: fullBuffer.toString(), prompt: prompt);
+                     revealBuffer.cancel();
+                     _handleFinalError(partial: revealBuffer.revealedText, prompt: prompt);
                   }, onDone: () {
-                     flushTimer?.cancel();
+                     revealBuffer.cancel();
                      if (_isStreaming) {
-                       final partial = fullBuffer.toString();
+                       final partial = revealBuffer.revealedText;
                        if (partial.isNotEmpty && _messages.isNotEmpty && _messages.last.role == 'ai') {
                          _messages[_messages.length - 1] = _messages.last.copyWith(content: partial);
                        }
@@ -1226,10 +1371,12 @@ class ChatProvider extends ChangeNotifier {
                   // Fallthrough to final error
                 }
               }
-              _handleFinalError(partial: fullBuffer.toString(), prompt: prompt);
+              _handleFinalError(partial: revealBuffer.revealedText, prompt: prompt);
             },
             onDone: () {
-              flushTimer?.cancel();
+              revealBuffer.cancel();
+              _cancelActiveReveal = null;
+              _activeRevealBuffer = null;
               _cancelHeartbeat();
               _currentContextStatus = null;
               _streamingMessageId = null;
@@ -1266,8 +1413,9 @@ class ChatProvider extends ChangeNotifier {
 
   void _handleFinalError({String partial = '', String? prompt}) {
     _activeRequestId++;
-    _flushActiveStream?.call();
-    _flushActiveStream = null;
+    _cancelActiveReveal?.call();
+    _cancelActiveReveal = null;
+    _activeRevealBuffer = null;
     _cancelHeartbeat();
     _currentContextStatus = null;
     stopDocumentAnalysisStages();
@@ -1293,17 +1441,20 @@ class ChatProvider extends ChangeNotifier {
     if (!_isStreaming) return;
 
     _activeRequestId++;
-    _flushActiveStream?.call();
-    _flushActiveStream = null;
+    // Cancel timer and discard unshown buffered words (keep only already revealed text).
+    final partial = (_activeRevealBuffer?.revealedText.isNotEmpty ?? false)
+        ? _activeRevealBuffer!.revealedText
+        : (streamingText.value.isNotEmpty
+            ? streamingText.value
+            : (_messages.isNotEmpty && _messages.last.role == 'ai'
+                ? _messages.last.content
+                : ''));
+    _cancelActiveReveal?.call();
+    _cancelActiveReveal = null;
+    _activeRevealBuffer = null;
     _cancelHeartbeat();
     _currentContextStatus = null;
     stopDocumentAnalysisStages();
-
-    final partial = streamingText.value.isNotEmpty
-        ? streamingText.value
-        : (_messages.isNotEmpty && _messages.last.role == 'ai'
-            ? _messages.last.content
-            : '');
 
     _streamService.cancel();
     if (_messages.isNotEmpty && _messages.last.role == 'ai') {
@@ -1811,9 +1962,12 @@ class ChatProvider extends ChangeNotifier {
 
   @override
   void dispose() {
-    _flushActiveStream?.call();
-    _flushActiveStream = null;
+    _cancelActiveReveal?.call();
+    _cancelActiveReveal = null;
+    _activeRevealBuffer = null;
     streamingText.dispose();
+    activeAgentStatuses.dispose();
+    activeWebSearchStatus.dispose();
     _localExpiryTimer?.cancel();
     _rateLimitTimer?.cancel();
     _bootTimer?.cancel(); // CONCURRENCY FIX: Cleanup on provider destruction

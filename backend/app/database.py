@@ -69,6 +69,8 @@ async def connect_to_mongo() -> None:
     await _database.files.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)])
     await _database.plans.create_index([("id", ASCENDING)], unique=True)
     await _database.plans.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)])
+    await _database.plan_events.create_index([("run_id", ASCENDING), ("seq", ASCENDING)], unique=True)
+    await _database.plan_events.create_index([("plan_id", ASCENDING), ("seq", ASCENDING)])
     await _database.sync_logs.create_index(
         [("user_id", ASCENDING), ("device_id", ASCENDING), ("vector_clock", ASCENDING)]
     )

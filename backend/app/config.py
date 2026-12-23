@@ -67,6 +67,7 @@ class Settings(BaseSettings):
 
     # AI Config
     GEMINI_MODEL: str = "gemini-2.5-flash"
+    LLM_LOG: bool = True
     ALLOWED_ORIGINS: str = "http://localhost,http://localhost:8000,http://127.0.0.1:8000"
 
     # Risky operational capabilities are opt-in and must stay disabled in production.
@@ -80,6 +81,13 @@ class Settings(BaseSettings):
     ARTIFACTS_PATH: str = "data/artifacts"
     UPLOAD_PATH: str = "data/uploads"
     EXECUTION_TIMEOUT: float = 10.0
+
+    # Plan & Build configurable safety limits
+    PLAN_MAX_STEPS: int = 10
+    PLAN_MAX_FILE_BYTES: int = 200_000
+    PLAN_MAX_RUN_SECONDS: float = 180.0
+    PLAN_MAX_TOKENS: int = 60_000
+    PLAN_MAX_ATTEMPTS: int = 3
     
     # Auth Settings (default is allowed only for local development)
     JWT_SECRET: str = DEFAULT_JWT_SECRET

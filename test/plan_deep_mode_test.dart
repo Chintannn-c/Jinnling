@@ -320,7 +320,7 @@ void main() {
       expect(find.text('Refactor widget tree'), findsNothing);
 
       // Toggle Plan ON via composer chip -> active + timeline shows for chat-1
-      await tester.tap(find.text('Plan'));
+      await tester.tap(find.byIcon(Icons.flag_outlined));
       await tester.pump();
       expect(chatProvider.isMissionMode, isTrue);
       expect(find.text('Refactor widget tree'), findsOneWidget);
@@ -336,7 +336,7 @@ void main() {
       await tester.pump();
       expect(find.text('Refactor widget tree'), findsOneWidget);
 
-      await tester.tap(find.text('Plan'));
+      await tester.tap(find.byIcon(Icons.flag_outlined));
       await tester.pump();
       expect(chatProvider.isMissionMode, isFalse);
       expect(find.text('Refactor widget tree'), findsNothing);
@@ -346,10 +346,10 @@ void main() {
       );
 
       // Toggle Deep ON then OFF via chip
-      await tester.tap(find.text('Deep'));
+      await tester.tap(find.byIcon(Icons.psychology_outlined));
       await tester.pump();
       expect(chatProvider.useParallelOrchestration, isTrue);
-      await tester.tap(find.text('Deep'));
+      await tester.tap(find.byIcon(Icons.psychology_outlined));
       await tester.pump();
       expect(chatProvider.useParallelOrchestration, isFalse);
 

@@ -1,11 +1,13 @@
 import 'package:file_picker/file_picker.dart' as fp;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../theme/app_palette.dart';
 
-/// Responsive composer attach control: clean popover on wide viewports and
-/// rounded bottom sheet on narrow viewports.
-class AttachmentButton extends StatelessWidget {
+/// Composer attachment button with a 240px floating menu anchored 8px above
+/// the `+` button (never covers the input). Supports hover, keyboard focus,
+/// outside-click dismiss, and Escape dismiss.
+class AttachmentButton extends StatefulWidget {
   final Function(List<fp.PlatformFile>) onFilesSelected;
   final VoidCallback? onScanWorkspace;
   final bool isDark;
@@ -19,240 +21,301 @@ class AttachmentButton extends StatelessWidget {
     this.isLoading = false,
   });
 
+  @override
+  State<AttachmentButton> createState() => _AttachmentButtonState();
+}
+
+class _AttachmentButtonState extends State<AttachmentButton> {
+  final LayerLink _layerLink = LayerLink();
+  final OverlayPortalController _portalCtrl = OverlayPortalController();
+  final FocusNode _menuFocus = FocusNode();
+  bool _isOpen = false;
+  int _hoveredIndex = -1;
+
+  @override
+  void dispose() {
+    _menuFocus.dispose();
+    super.dispose();
+  }
+
   List<_AttachOption> _options() => [
         const _AttachOption(
           id: 'file',
           icon: Icons.description_outlined,
           label: 'Upload file',
-          subtitle: 'Source code & documents',
+          tooltip: 'Upload source code & documents',
         ),
         const _AttachOption(
           id: 'photo',
           icon: Icons.add_photo_alternate_outlined,
-          label: 'Upload image / Screenshot-to-Code',
-          subtitle: 'Convert UI screenshot or inspect image',
+          label: 'Upload image',
+          tooltip: 'Upload image or convert UI screenshot to code',
         ),
-        if (onScanWorkspace != null)
+        if (widget.onScanWorkspace != null)
           const _AttachOption(
             id: 'scan',
             icon: Icons.folder_copy_outlined,
             label: 'Scan workspace',
-            subtitle: 'Analyze project structure & context',
+            tooltip: 'Analyze project structure & context',
           ),
       ];
 
-  void _handleSelection(BuildContext context, String id) {
+  void _toggleMenu() {
+    if (widget.isLoading) return;
+    if (_isOpen) {
+      _closeMenu();
+    } else {
+      _portalCtrl.show();
+      setState(() {
+        _isOpen = true;
+        _hoveredIndex = 0;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _isOpen) _menuFocus.requestFocus();
+      });
+    }
+  }
+
+  void _closeMenu() {
+    if (!_isOpen) return;
+    _portalCtrl.hide();
+    setState(() {
+      _isOpen = false;
+      _hoveredIndex = -1;
+    });
+  }
+
+  void _selectOption(String id) {
+    _closeMenu();
     if (id == 'photo') {
-      _pickFiles(context, isImage: true);
+      _pickFiles(isImage: true);
     } else if (id == 'file') {
-      _pickFiles(context, isImage: false);
+      _pickFiles(isImage: false);
     } else if (id == 'scan') {
-      onScanWorkspace?.call();
+      widget.onScanWorkspace?.call();
     }
   }
 
-  Future<void> _showMobileSheet(BuildContext context) async {
-    final palette = AppPalette.of(context);
+  KeyEventResult _handleMenuKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
     final options = _options();
-
-    final selected = await showModalBottomSheet<String>(
-      context: context,
-      backgroundColor: palette.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) {
-        return SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(
-                  child: Container(
-                    width: 36,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: palette.border,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                ...options.map((opt) {
-                  return InkWell(
-                    borderRadius: BorderRadius.circular(12),
-                    onTap: () => Navigator.pop(ctx, opt.id),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 12,
-                      ),
-                      child: Row(
-                        children: [
-                          Container(
-                            width: 36,
-                            height: 36,
-                            decoration: BoxDecoration(
-                              color: palette.chipSurface,
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(color: palette.border),
-                            ),
-                            child: Icon(
-                              opt.icon,
-                              size: 18,
-                              color: palette.accent,
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  opt.label,
-                                  style: GoogleFonts.inter(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w500,
-                                    color: palette.text,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  opt.subtitle,
-                                  style: GoogleFonts.inter(
-                                    fontSize: 12,
-                                    color: palette.muted,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                }),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-
-    if (selected != null && context.mounted) {
-      _handleSelection(context, selected);
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      _closeMenu();
+      return KeyEventResult.handled;
     }
+    if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+      setState(() => _hoveredIndex = (_hoveredIndex + 1) % options.length);
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+      setState(() =>
+          _hoveredIndex = (_hoveredIndex - 1 + options.length) % options.length);
+      return KeyEventResult.handled;
+    }
+    if ((event.logicalKey == LogicalKeyboardKey.enter ||
+            event.logicalKey == LogicalKeyboardKey.space) &&
+        _hoveredIndex >= 0 &&
+        _hoveredIndex < options.length) {
+      _selectOption(options[_hoveredIndex].id);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
-    final isWide = MediaQuery.sizeOf(context).width > 700;
-    final options = _options();
-
-    final triggerIcon = SizedBox(
-      width: 36,
-      height: 36,
-      child: Center(
-        child: isLoading
-            ? SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: palette.accent,
-                ),
-              )
-            : Icon(
-                Icons.add_rounded,
-                size: 20,
-                color: palette.muted,
-              ),
-      ),
-    );
-
-    if (!isWide) {
-      return Tooltip(
-        message: 'Attach or scan workspace',
-        child: InkWell(
-          borderRadius: BorderRadius.circular(18),
-          onTap: isLoading ? null : () => _showMobileSheet(context),
-          child: triggerIcon,
-        ),
-      );
-    }
-
-    return PopupMenuButton<String>(
-      tooltip: 'Attach or scan workspace',
-      offset: Offset(0, -(options.length * 56.0 + 16)),
-      color: palette.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: palette.border),
-      ),
-      elevation: 4,
-      onSelected: (id) => _handleSelection(context, id),
-      itemBuilder: (_) => options.map((opt) {
-        return PopupMenuItem<String>(
-          value: opt.id,
-          child: Row(
-            children: [
-              Icon(opt.icon, size: 18, color: palette.accent),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      opt.label,
-                      style: GoogleFonts.inter(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w500,
-                        color: palette.text,
-                      ),
-                    ),
-                    Text(
-                      opt.subtitle,
-                      style: GoogleFonts.inter(
-                        fontSize: 11,
-                        color: palette.muted,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        );
-      }).toList(),
-      child: triggerIcon,
-    );
-  }
-
-  Future<void> _pickFiles(BuildContext context, {required bool isImage}) async {
+  Future<void> _pickFiles({required bool isImage}) async {
     try {
       final result = await fp.FilePicker.platform.pickFiles(
         allowMultiple: true,
         withData: true,
         type: isImage ? fp.FileType.image : fp.FileType.any,
       );
-
       if (result != null && result.files.isNotEmpty) {
-        onFilesSelected(result.files);
+        widget.onFilesSelected(result.files);
       }
     } catch (e) {
       debugPrint('Error picking files: $e');
-      if (context.mounted) {
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Could not open file picker: $e')),
         );
       }
     }
+  }
+
+  Widget _buildOverlay(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final options = _options();
+
+    return Stack(
+      children: [
+        // Outside-click dismiss barrier
+        Positioned.fill(
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onTap: _closeMenu,
+            child: const SizedBox.expand(),
+          ),
+        ),
+        CompositedTransformFollower(
+          link: _layerLink,
+          showWhenUnlinked: false,
+          targetAnchor: Alignment.topLeft,
+          followerAnchor: Alignment.bottomLeft,
+          offset: const Offset(0, -8),
+          child: Focus(
+            focusNode: _menuFocus,
+            onKeyEvent: _handleMenuKey,
+            child: Material(
+              color: Colors.transparent,
+              child: Container(
+                width: 240,
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  color: palette.surface,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: palette.border, width: 1),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: palette.isDark ? 0.42 : 0.12),
+                      blurRadius: 16,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (var i = 0; i < options.length; i++)
+                      _MenuRow(
+                        option: options[i],
+                        palette: palette,
+                        highlighted: _hoveredIndex == i,
+                        onHoverChanged: (hovering) {
+                          setState(() => _hoveredIndex = hovering ? i : -1);
+                        },
+                        onTap: () => _selectOption(options[i].id),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+
+    return OverlayPortal(
+      controller: _portalCtrl,
+      overlayChildBuilder: _buildOverlay,
+      child: CompositedTransformTarget(
+        link: _layerLink,
+        child: Tooltip(
+          message: 'Attach or scan workspace',
+          child: SizedBox(
+            width: 36,
+            height: 36,
+            child: Material(
+              color: _isOpen
+                  ? palette.accent.withValues(alpha: 0.14)
+                  : Colors.transparent,
+              shape: const CircleBorder(),
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: widget.isLoading ? null : _toggleMenu,
+                child: Center(
+                  child: widget.isLoading
+                      ? SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: palette.accent,
+                          ),
+                        )
+                      : Icon(
+                          Icons.add_rounded,
+                          size: 20,
+                          color: _isOpen ? palette.accent : palette.muted,
+                        ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MenuRow extends StatelessWidget {
+  final _AttachOption option;
+  final AppPalette palette;
+  final bool highlighted;
+  final ValueChanged<bool> onHoverChanged;
+  final VoidCallback onTap;
+
+  const _MenuRow({
+    required this.option,
+    required this.palette,
+    required this.highlighted,
+    required this.onHoverChanged,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: option.tooltip,
+      waitDuration: const Duration(milliseconds: 350),
+      child: MouseRegion(
+        onEnter: (_) => onHoverChanged(true),
+        onExit: (_) => onHoverChanged(false),
+        child: Material(
+          color: highlighted
+              ? palette.accent.withValues(alpha: 0.12)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: onTap,
+            child: SizedBox(
+              height: 40,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                child: Row(
+                  children: [
+                    Icon(
+                      option.icon,
+                      size: 18,
+                      color: highlighted ? palette.accent : palette.muted,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        option.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w500,
+                          color: palette.text,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -260,12 +323,12 @@ class _AttachOption {
   final String id;
   final IconData icon;
   final String label;
-  final String subtitle;
+  final String tooltip;
 
   const _AttachOption({
     required this.id,
     required this.icon,
     required this.label,
-    required this.subtitle,
+    required this.tooltip,
   });
 }

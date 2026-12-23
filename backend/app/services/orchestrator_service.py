@@ -41,6 +41,7 @@ from .tool_registry import fence_untrusted_data
 from .indexer_service import indexer
 from .redis_service import redis_service
 from .tracing_service import trace_span
+from .llm_logger import llm_request_scope, llm_stage
 from ..prompts.templates import SYSTEM_INSTRUCTION
 
 logger = logging.getLogger(__name__)
@@ -74,6 +75,19 @@ class AIOrchestrator:
         1. SECURITY SCAN → 2. TASK ANALYSIS → 3. RAG CONTEXT →
         4. PARALLEL AGENTS → 5. SYNTHESIS → 6. AUDIT
         """
+        with llm_request_scope(stage="deep"):
+            return await self._run_collaborative_response(
+                prompt, history, user_id=user_id, user_level=user_level
+            )
+
+    async def _run_collaborative_response(
+        self,
+        prompt: str,
+        history: List[Dict] = None,
+        user_id: str = "anonymous",
+        user_level: str = "intermediate",
+    ) -> Dict[str, Any]:
+        """Internal collaborative pipeline wrapped in llm_request_scope."""
         history = history or []
         workflow_id = f"wf_{int(time.time())}_{self._total_orchestrations}"
         self._total_orchestrations += 1
@@ -233,11 +247,16 @@ class AIOrchestrator:
         history: List[Dict] = None,
         user_id: str = "anonymous",
         meta_out: Optional[Dict[str, Any]] = None,
+        event_callback: Optional[Any] = None,
     ):
-        """Stream-oriented collaborative pipeline keeping Deep-mode TTFT under 10s."""
+        """Stream-oriented collaborative pipeline emitting real per-role events."""
         history = history or []
         workflow_id = f"wf_{int(time.time())}_{self._total_orchestrations}"
         self._total_orchestrations += 1
+
+        async def _emit(payload: Dict[str, Any]):
+            if event_callback is not None:
+                await event_callback(payload)
 
         security_result = await security_gateway.scan_prompt(prompt, user_id)
         if security_result["verdict"] == "BLOCKED":
@@ -246,43 +265,116 @@ class AIOrchestrator:
 
         clean_prompt = security_result["cleaned_prompt"]
         analysis = await task_analyzer.analyze(clean_prompt)
-        selected_agents = analysis["selected_agents"]
+        selected_agents = [
+            r for r in analysis["selected_agents"] if r != AgentRole.SYNTHESIZER.value
+        ]
         context_snippets = await indexer.search_context(clean_prompt, user_id=user_id)
-        context_str = "\n".join(
-            [f"--- FILE: {c['path']} ---\n{c['content']}" for c in context_snippets]
-        ) if context_snippets else ""
+        context_str = (
+            fence_untrusted_data(
+                "workspace_rag",
+                "\n".join([f"--- FILE: {c['path']} ---\n{c['content']}" for c in context_snippets]),
+            )
+            if context_snippets
+            else ""
+        )
 
-        agent_tasks = []
+        # Emit initial waiting status for every selected role.
+        role_enums: List[AgentRole] = []
         for agent_role_name in selected_agents:
-            if agent_role_name == AgentRole.SYNTHESIZER.value:
-                continue
             try:
-                agent_tasks.append(
-                    self._execute_agent(AgentRole(agent_role_name), clean_prompt, history, context_str, workflow_id)
-                )
+                role_enum = AgentRole(agent_role_name)
+                role_enums.append(role_enum)
+                await _emit({
+                    "type": "agent_status",
+                    "role": role_enum.value,
+                    "state": "waiting",
+                })
             except ValueError:
                 continue
 
-        agent_outputs = []
-        try:
-            results = await asyncio.wait_for(
-                asyncio.gather(*agent_tasks, return_exceptions=True),
-                timeout=6.0,
-            )
-            for result in results:
+        async def _run_role(role_enum: AgentRole) -> Dict[str, Any]:
+            await _emit({
+                "type": "agent_status",
+                "role": role_enum.value,
+                "state": "working",
+            })
+            try:
+                result = await self._execute_agent(
+                    role_enum, clean_prompt, history, context_str, workflow_id
+                )
                 if isinstance(result, dict) and "error" not in result:
-                    agent_outputs.append(result)
-        except asyncio.TimeoutError:
-            logger.warning("Parallel agent stream step timed out after 6s; streaming fallback.")
+                    await _emit({
+                        "type": "agent_status",
+                        "role": role_enum.value,
+                        "state": "done",
+                    })
+                    return result
+                err_msg = result.get("error", "failed") if isinstance(result, dict) else "failed"
+                await _emit({
+                    "type": "agent_status",
+                    "role": role_enum.value,
+                    "state": "failed",
+                    "error": str(err_msg)[:120],
+                })
+                return {"error": str(err_msg), "role": role_enum.value}
+            except asyncio.CancelledError:
+                await _emit({
+                    "type": "agent_status",
+                    "role": role_enum.value,
+                    "state": "failed",
+                    "error": "cancelled",
+                })
+                raise
+            except Exception as exc:
+                await _emit({
+                    "type": "agent_status",
+                    "role": role_enum.value,
+                    "state": "failed",
+                    "error": str(exc)[:120],
+                })
+                return {"error": str(exc), "role": role_enum.value}
+
+        tasks = {role: asyncio.create_task(_run_role(role)) for role in role_enums}
+        agent_outputs: List[Dict[str, Any]] = []
+        failed_roles: List[str] = []
+
+        if tasks:
+            done, pending = await asyncio.wait(tasks.values(), timeout=6.5)
+            for p in pending:
+                p.cancel()
+            for role, task in tasks.items():
+                if task in pending:
+                    failed_roles.append(role.value)
+                    await _emit({
+                        "type": "agent_status",
+                        "role": role.value,
+                        "state": "failed",
+                        "error": "timed out",
+                    })
+                    continue
+                try:
+                    res = task.result()
+                    if isinstance(res, dict) and "error" not in res:
+                        agent_outputs.append(res)
+                    else:
+                        failed_roles.append(role.value)
+                except Exception:
+                    failed_roles.append(role.value)
 
         if agent_outputs:
             if meta_out is not None:
                 meta_out["agents"] = [o.get("agent_name", "agent") for o in agent_outputs]
+                if failed_roles:
+                    meta_out["failed_agents"] = failed_roles
+            if failed_roles:
+                yield f"*Note: Partial multi-role synthesis — unavailable role(s): {', '.join(failed_roles)}.*\n\n"
             async for chunk in synthesis_engine.stream_synthesize(
                 clean_prompt, agent_outputs, workflow_id, meta_out=meta_out
             ):
                 yield chunk
         else:
+            if failed_roles:
+                yield f"*Note: Specialist role(s) failed ({', '.join(failed_roles)}); falling back to direct response.*\n\n"
             contents = [
                 {
                     "role": "model" if msg.get("role") in ("ai", "assistant") else "user",
@@ -290,8 +382,9 @@ class AIOrchestrator:
                 }
                 for msg in history
             ] + [{"role": "user", "parts": [{"text": clean_prompt}]}]
-            async for chunk in gemini_mod.stream_generate(contents, meta_out=meta_out):
-                yield chunk
+            with llm_stage("deep/fallback"):
+                async for chunk in gemini_mod.stream_generate(contents, meta_out=meta_out):
+                    yield chunk
 
     # ============================================================
     # AGENT EXECUTION
@@ -318,7 +411,7 @@ class AIOrchestrator:
         model_name = config["preferred_model_name"]
         system_prompt = config["system_prompt"]
 
-        with trace_span(
+        with llm_stage(f"deep/{role.value}"), trace_span(
             f"orchestrator.agent.{agent_name}",
             {
                 "openinference.span.kind": "AGENT",
@@ -419,7 +512,8 @@ class AIOrchestrator:
             for msg in history:
                 contents.append({"role": msg["role"], "parts": [{"text": msg["content"]}]})
             contents.append({"role": "user", "parts": [{"text": prompt}]})
-            answer = await gemini_mod.generate(contents)
+            with llm_stage("deep/fallback"):
+                answer = await gemini_mod.generate(contents)
             if answer and answer.strip():
                 return answer
         except Exception as e:
@@ -473,7 +567,8 @@ class AIOrchestrator:
         """
 
         try:
-            raw_response = await self._call_provider("gemini", planning_prompt, history, "gemini-2.5-pro")
+            with llm_request_scope(stage="plan/generate"):
+                raw_response = await self._call_provider("gemini", planning_prompt, history, "gemini-2.5-pro")
             content = raw_response
 
             if "```json" in content:
@@ -624,14 +719,15 @@ class AIOrchestrator:
             return AgentOutput(step_id=agent_in.step_id, role=agent_in.role, content=output)
 
         executor = DAGExecutor()
-        result = await executor.run(
-            workflow_plan,
-            _run_step,
-            db=db,
-            user_id=user_id,
-            run_id=workflow_id,
-            on_progress=_on_progress,
-        )
+        with llm_request_scope(stage="plan/execute"):
+            result = await executor.run(
+                workflow_plan,
+                _run_step,
+                db=db,
+                user_id=user_id,
+                run_id=workflow_id,
+                on_progress=_on_progress,
+            )
         final_status = result.get("status", "completed")
 
         # Sync final plan status to MongoDB

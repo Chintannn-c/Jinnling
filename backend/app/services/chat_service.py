@@ -30,6 +30,48 @@ async def create_chat(user_id: str, title: str) -> str:
     return chat_id
 
 
+async def ensure_chat(user_id: str, chat_id: str | None, first_message_title: str) -> str:
+    """Single shared helper for EVERY mode (normal, web, deep, plan, upload).
+
+    - Reuses an existing owned chat_id without changing its title.
+    - Raises PermissionError if chat_id exists and belongs to another user.
+    - Creates a new chat ONLY when chat_id is None/empty.
+    """
+    if chat_id:
+        db = get_database()
+        existing = await db.chats.find_one({"chat_id": chat_id}, {"user_id": 1})
+        if existing:
+            if existing.get("user_id") != user_id:
+                raise PermissionError("Not authorized to access this chat")
+            return chat_id
+    title = (first_message_title or "").strip()[:50] or "New Chat"
+    return await create_chat(user_id, title)
+
+
+async def update_message_plan(
+    message_id: str,
+    plan_doc: dict,
+    *,
+    db=None,
+) -> None:
+    """Update an assistant message's embedded plan snapshot in place."""
+    if not message_id:
+        return
+    target_db = db if db is not None else get_database()
+    summary = str(plan_doc.get("summary") or f"Plan: {plan_doc.get('title') or plan_doc.get('goal') or 'Draft'}")
+    await target_db.messages.update_one(
+        {"message_id": message_id},
+        {
+            "$set": {
+                "content": summary,
+                "plan_id": plan_doc.get("id"),
+                "plan": plan_doc,
+                "updated_at": _now(),
+            }
+        },
+    )
+
+
 async def update_chat_timestamp(chat_id: str) -> None:
     """Update the chat's last activity timestamp."""
     db = get_database()
@@ -51,6 +93,12 @@ async def save_message(
     model_name: str | None = None,
     skip_ownership_check: bool = False,
     usage: dict | None = None,
+    modes: list[str] | None = None,
+    sources: list[dict] | None = None,
+    not_web_verified: bool = False,
+    agent_statuses: list[dict] | None = None,
+    plan_id: str | None = None,
+    plan: dict | None = None,
 ) -> str:
     """Save a message to the database. Returns message_id."""
     db = get_database()
@@ -82,6 +130,18 @@ async def save_message(
     }
     if usage:
         message_doc["usage"] = usage
+    if modes:
+        message_doc["modes"] = list(modes)
+    if sources:
+        message_doc["sources"] = list(sources)
+    if not_web_verified:
+        message_doc["not_web_verified"] = True
+    if agent_statuses:
+        message_doc["agent_statuses"] = list(agent_statuses)
+    if plan_id:
+        message_doc["plan_id"] = plan_id
+    if plan is not None:
+        message_doc["plan"] = plan
     await db.messages.insert_one(message_doc)
 
     await db.chats.update_one(
@@ -168,6 +228,12 @@ async def get_messages(chat_id: str, page: int = 1, limit: int = 50) -> dict:
             "edited_at": msg.get("edited_at"),
             "feedback": int(msg.get("feedback", 0) or 0),
             "usage": msg.get("usage"),
+            "modes": msg.get("modes") or [],
+            "sources": msg.get("sources") or [],
+            "not_web_verified": bool(msg.get("not_web_verified", False)),
+            "agent_statuses": msg.get("agent_statuses") or [],
+            "plan_id": msg.get("plan_id"),
+            "plan": msg.get("plan"),
             "timestamp": msg["timestamp"],
         })
 

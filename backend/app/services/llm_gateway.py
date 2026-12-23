@@ -16,6 +16,7 @@ from app.services.local_inference_provider import local_inference_provider
 from app.services.routing import task_router
 from app.config import get_settings
 from app.services.tracing_service import trace_span
+from app.services.llm_logger import llm_request_scope, llm_stage
 
 import asyncio
 import time
@@ -105,25 +106,26 @@ async def _stream_local_guarded(
         raise RuntimeError("Local inference engine is offline or failed health probe")
 
     resolved_model = model or detected_model
-    gen = local_inference_provider.stream_generate(
-        messages,
-        model=resolved_model,
-        temperature=temperature,
-        max_tokens=max_tokens,
-        meta_out=meta_out,
-    )
-    iterator = gen.__aiter__()
-    try:
-        first_chunk = await asyncio.wait_for(iterator.__anext__(), timeout=ttft_timeout_s)
-    except asyncio.TimeoutError as exc:
-        await gen.aclose()
-        raise RuntimeError(
-            f"Local engine did not emit first token within {ttft_timeout_s}s"
-        ) from exc
+    with llm_stage("local"):
+        gen = local_inference_provider.stream_generate(
+            messages,
+            model=resolved_model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            meta_out=meta_out,
+        )
+        iterator = gen.__aiter__()
+        try:
+            first_chunk = await asyncio.wait_for(iterator.__anext__(), timeout=ttft_timeout_s)
+        except asyncio.TimeoutError as exc:
+            await gen.aclose()
+            raise RuntimeError(
+                f"Local engine did not emit first token within {ttft_timeout_s}s"
+            ) from exc
 
-    yield first_chunk
-    async for chunk in iterator:
-        yield chunk
+        yield first_chunk
+        async for chunk in iterator:
+            yield chunk
 
 
 async def _stream_cloud_backup(
@@ -141,14 +143,15 @@ async def _stream_cloud_backup(
         contents = await _build_gemini_contents(history, prompt_text, file_id)
         response_meta["provider"] = "gemini"
         response_meta["model"] = settings.GEMINI_MODEL
-        async for chunk in gemini_service.stream_generate(
-            contents,
-            temperature=temperature,
-            max_output_tokens=max_tokens,
-            api_key=keys.get("gemini"),
-            meta_out=response_meta,
-        ):
-            yield chunk
+        with llm_stage("fallback/gemini"):
+            async for chunk in gemini_service.stream_generate(
+                contents,
+                temperature=temperature,
+                max_output_tokens=max_tokens,
+                api_key=keys.get("gemini"),
+                meta_out=response_meta,
+            ):
+                yield chunk
         return
     except Exception as gemini_err:
         logger.warning(f"Cloud Gemini backup failed ({gemini_err}); escalating to Groq...")
@@ -156,15 +159,16 @@ async def _stream_cloud_backup(
     response_meta["provider"] = "groq"
     response_meta["model"] = "qwen/qwen3.8-27b"
     messages = history + [{"role": "user", "content": prompt_text}]
-    async for chunk in groq_service.stream_generate(
-        messages,
-        model="qwen/qwen3.8-27b",
-        temperature=temperature,
-        max_tokens=max_tokens,
-        api_key=keys.get("groq"),
-        meta_out=response_meta,
-    ):
-        yield chunk
+    with llm_stage("fallback/groq"):
+        async for chunk in groq_service.stream_generate(
+            messages,
+            model="qwen/qwen3.8-27b",
+            temperature=temperature,
+            max_tokens=max_tokens,
+            api_key=keys.get("groq"),
+            meta_out=response_meta,
+        ):
+            yield chunk
 
 
 async def stream_with_failover(
@@ -182,6 +186,8 @@ async def stream_with_failover(
     file_id: Optional[str] = None,
     deep_mode: bool = False,
     plan_mode: bool = False,
+    web_search: bool = False,
+    web_search_query: str = "",
     force_cloud: bool = False,
     force_local: bool = False,
     file_ids: Optional[List[str]] = None,
@@ -192,6 +198,13 @@ async def stream_with_failover(
     """
     full_response = []
     final_model_name = "unknown"
+    active_modes = [
+        m for m, enabled in (("plan", plan_mode), ("deep", deep_mode), ("web", web_search))
+        if enabled
+    ]
+    saved_web_sources: list[dict] = []
+    saved_not_web_verified = False
+    saved_agent_statuses_map: dict[str, dict] = {}
     settings = get_settings()
     keys = custom_api_keys or {}
 
@@ -232,7 +245,7 @@ async def stream_with_failover(
     
     last_heartbeat = time.time()
 
-    with trace_span(
+    with llm_request_scope(stage="deep" if deep_mode else ("plan" if plan_mode else "chat")), trace_span(
         "llm.stream_with_failover",
         {
             "openinference.span.kind": "LLM",
@@ -250,6 +263,94 @@ async def stream_with_failover(
                 yield ServerSentEvent(data=json.dumps({"text": "", "status": "Parsing attached documents...", "done": False}))
 
             yield ServerSentEvent(data=json.dumps({"text": "", "status": "Compiling unified context prompt...", "done": False}))
+
+            # --- OPTIONAL LIVE WEB SEARCH (real SSE progress events) ---
+            if web_search and web_search_query.strip():
+                yield ServerSentEvent(data=json.dumps({
+                    "type": "web_search",
+                    "state": "searching",
+                    "text": "",
+                    "status": "Searching the web...",
+                    "done": False,
+                }))
+                try:
+                    from app.services.web_search_service import (
+                        WebSearchNotConfiguredError,
+                        format_web_context,
+                        search_web,
+                    )
+                    raw_results = await search_web(web_search_query, max_results=5)
+                    safe_sources = [
+                        {
+                            "index": idx,
+                            "title": item["title"],
+                            "url": item["url"],
+                        }
+                        for idx, item in enumerate(raw_results, start=1)
+                        if str(item.get("url") or "").startswith(("http://", "https://"))
+                    ]
+                    if safe_sources:
+                        saved_web_sources = safe_sources
+                        prompt_text = prompt_text + "\n\n" + format_web_context(raw_results)
+                        yield ServerSentEvent(data=json.dumps({
+                            "type": "web_search",
+                            "state": "done",
+                            "count": len(safe_sources),
+                            "sources": safe_sources,
+                            "not_verified": False,
+                            "text": "",
+                            "status": f"Found {len(safe_sources)} source(s)",
+                            "done": False,
+                        }))
+                    else:
+                        saved_not_web_verified = True
+                        prompt_text += (
+                            "\n\n[Note: Live web search returned no results. "
+                            "Answer using general knowledge and note that the answer is not web-verified.]"
+                        )
+                        yield ServerSentEvent(data=json.dumps({
+                            "type": "web_search",
+                            "state": "empty",
+                            "count": 0,
+                            "sources": [],
+                            "not_verified": True,
+                            "text": "",
+                            "status": "No web sources found — not web-verified",
+                            "done": False,
+                        }))
+                except WebSearchNotConfiguredError:
+                    saved_not_web_verified = True
+                    prompt_text += (
+                        "\n\n[Note: Live web search is not configured on the server (missing TAVILY_API_KEY). "
+                        "Answer using general knowledge and note that the answer is not web-verified.]"
+                    )
+                    yield ServerSentEvent(data=json.dumps({
+                        "type": "web_search",
+                        "state": "error",
+                        "count": 0,
+                        "sources": [],
+                        "not_verified": True,
+                        "text": "",
+                        "status": "Web search unavailable — not web-verified",
+                        "done": False,
+                    }))
+                except Exception as wex:
+                    saved_not_web_verified = True
+                    logger.warning("Tavily web search skipped for chat %s: %s", chat_id, wex)
+                    prompt_text += (
+                        "\n\n[Note: Live web search failed or timed out. "
+                        "Answer using general knowledge and clearly note that the answer is not web-verified.]"
+                    )
+                    yield ServerSentEvent(data=json.dumps({
+                        "type": "web_search",
+                        "state": "error",
+                        "count": 0,
+                        "sources": [],
+                        "not_verified": True,
+                        "text": "",
+                        "status": "Web search failed — not web-verified",
+                        "done": False,
+                    }))
 
             # --- PHASE 1: Complexity Routing + Primary Request ---
             route_decision = None
@@ -285,12 +386,39 @@ async def stream_with_failover(
                         "done": False,
                     }))
                     response_meta["provider"] = "orchestrator"
-                    stream = orchestrator.stream_collaborative_response(
-                        prompt=prompt_text,
-                        history=history,
-                        user_id=current_user_id,
-                        meta_out=response_meta,
-                    )
+                    event_queue: asyncio.Queue = asyncio.Queue()
+                    sentinel = object()
+
+                    async def _on_agent_event(evt: dict):
+                        await event_queue.put({"kind": "event", "data": evt})
+
+                    async def _pump_deep():
+                        try:
+                            async for chunk in orchestrator.stream_collaborative_response(
+                                prompt=prompt_text,
+                                history=history,
+                                user_id=current_user_id,
+                                meta_out=response_meta,
+                                event_callback=_on_agent_event,
+                            ):
+                                await event_queue.put({"kind": "chunk", "data": chunk})
+                        finally:
+                            await event_queue.put(sentinel)
+
+                    pump_task = asyncio.create_task(_pump_deep())
+
+                    async def _deep_stream_gen():
+                        try:
+                            while True:
+                                item = await event_queue.get()
+                                if item is sentinel:
+                                    break
+                                yield item
+                        finally:
+                            if not pump_task.done():
+                                pump_task.cancel()
+
+                    stream = _deep_stream_gen()
                     final_model_name = settings.GEMINI_MODEL
                 elif active_provider == "local":
                     yield ServerSentEvent(data=json.dumps({
@@ -386,6 +514,25 @@ async def stream_with_failover(
                         logger.info(f"🛑 [STREAM CONTROL] Stream cancellation triggered in primary provider for chat {chat_id}")
                         break
 
+                    if isinstance(chunk, dict) and chunk.get("kind") == "event":
+                        evt = dict(chunk.get("data") or {})
+                        if evt.get("type") == "agent_status" and evt.get("role"):
+                            rec = {
+                                "role": str(evt["role"]),
+                                "state": str(evt.get("state") or "waiting"),
+                            }
+                            if evt.get("error"):
+                                rec["error"] = str(evt["error"])
+                            saved_agent_statuses_map[str(evt["role"])] = rec
+                        evt.setdefault("text", "")
+                        evt.setdefault("done", False)
+                        yield ServerSentEvent(data=json.dumps(evt))
+                        continue
+                    if isinstance(chunk, dict) and chunk.get("kind") == "chunk":
+                        chunk = chunk.get("data") or ""
+                    if not chunk:
+                        continue
+
                     if time.time() - last_heartbeat > 5.0:
                         yield ServerSentEvent(data=json.dumps({"type": "ping", "timestamp": time.time()}))
                         last_heartbeat = time.time()
@@ -402,14 +549,18 @@ async def stream_with_failover(
                     final_model_name = "qwen/qwen3.8-27b"
                     response_meta = {"provider": "groq", "model": final_model_name}
                     messages = history + [{"role": "user", "content": prompt_text}]
-                    stream = groq_service.stream_generate(
-                        messages,
-                        model="qwen/qwen3.8-27b",
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                        api_key=keys.get("groq"),
-                        meta_out=response_meta,
-                    )
+                    async def _groq_failover():
+                        with llm_stage("fallback/groq"):
+                            async for c in groq_service.stream_generate(
+                                messages,
+                                model="qwen/qwen3.8-27b",
+                                temperature=temperature,
+                                max_tokens=max_tokens,
+                                api_key=keys.get("groq"),
+                                meta_out=response_meta,
+                            ):
+                                yield c
+                    stream = _groq_failover()
                 else:
                     logger.warning(f"Primary provider ({active_provider}) failed: {e}. Escalating to Cloud API...")
                     if active_provider == "local":
@@ -517,6 +668,10 @@ async def stream_with_failover(
                 model_name=final_model_name,
                 file_id=file_id,
                 usage=usage_payload,
+                modes=active_modes,
+                sources=saved_web_sources or None,
+                not_web_verified=saved_not_web_verified,
+                agent_statuses=list(saved_agent_statuses_map.values()) or None,
             )
 
             yield ServerSentEvent(
@@ -580,31 +735,34 @@ async def generate_with_failover(
             providers.append(fallback)
 
     last_err: Optional[Exception] = None
-    for prov in providers:
-        try:
-            if prov == "gemini":
-                res = await gemini_service.generate(
-                    [{"role": "user", "parts": [{"text": prompt_text}]}],
-                    model=model_name if prov == preferred_provider else None,
-                )
-            elif prov == "groq":
-                res = await groq_service.generate(
-                    [{"role": "user", "content": prompt_text}],
-                    model=model_name if prov == preferred_provider else None,
-                )
-            elif prov == "openrouter":
-                res = await openrouter_service.generate(
-                    [{"role": "user", "content": prompt_text}],
-                    model=model_name if prov == preferred_provider else None,
-                )
-            else:
-                continue
-            if res and res.strip() and not res.lstrip().startswith(("[Error:", "Error:")):
-                return res
-            last_err = RuntimeError(res or f"Empty response from {prov}")
-        except Exception as exc:
-            last_err = exc
-            logger.warning(f"generate_with_failover: {prov} failed: {exc}")
+    with llm_request_scope(stage="generate"):
+        for prov in providers:
+            try:
+                stage_label = "generate" if prov == preferred_provider else f"fallback/{prov}"
+                with llm_stage(stage_label):
+                    if prov == "gemini":
+                        res = await gemini_service.generate(
+                            [{"role": "user", "parts": [{"text": prompt_text}]}],
+                            model=model_name if prov == preferred_provider else None,
+                        )
+                    elif prov == "groq":
+                        res = await groq_service.generate(
+                            [{"role": "user", "content": prompt_text}],
+                            model=model_name if prov == preferred_provider else None,
+                        )
+                    elif prov == "openrouter":
+                        res = await openrouter_service.generate(
+                            [{"role": "user", "content": prompt_text}],
+                            model=model_name if prov == preferred_provider else None,
+                        )
+                    else:
+                        continue
+                if res and res.strip() and not res.lstrip().startswith(("[Error:", "Error:")):
+                    return res
+                last_err = RuntimeError(res or f"Empty response from {prov}")
+            except Exception as exc:
+                last_err = exc
+                logger.warning(f"generate_with_failover: {prov} failed: {exc}")
     raise RuntimeError(f"All providers failed: {last_err}")
 
 

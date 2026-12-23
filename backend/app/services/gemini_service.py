@@ -1,10 +1,13 @@
 import asyncio
 import logging
+import re
+import time
 from typing import AsyncGenerator
 from google import genai
 from google.genai import types
 from app.config import get_settings
 from app.prompts.templates import SYSTEM_INSTRUCTION
+from app.services.llm_logger import log_llm_call
 
 logger = logging.getLogger(__name__)
 
@@ -31,10 +34,11 @@ def get_gemini_clients() -> list[genai.Client]:
     return _clients
 
 def _record_gemini_usage(meta_out: dict | None, model_name: str, response_obj) -> None:
+    reported = getattr(response_obj, "model_version", None) or model_name
     if meta_out is None:
         return
     meta_out["provider"] = "gemini"
-    meta_out["model"] = model_name
+    meta_out["model"] = reported
     um = getattr(response_obj, "usage_metadata", None)
     if um is not None:
         if getattr(um, "prompt_token_count", None) is not None:
@@ -43,6 +47,14 @@ def _record_gemini_usage(meta_out: dict | None, model_name: str, response_obj) -
             meta_out["output_tokens"] = um.candidates_token_count
         if getattr(um, "total_token_count", None) is not None:
             meta_out["total_tokens"] = um.total_token_count
+
+
+def _extract_http_status(exc: Exception) -> int | None:
+    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    if isinstance(code, int):
+        return code
+    m = re.search(r"\b(4\d\d|5\d\d)\b", str(exc))
+    return int(m.group(1)) if m else None
 
 
 async def stream_generate(
@@ -86,13 +98,17 @@ async def stream_generate(
     models_to_try = list(dict.fromkeys(models_to_try))
 
     last_error = None
+    attempt = 0
+    first_model = models_to_try[0]
 
     # Outer loop: Rotate models
     for model_name in models_to_try:
         # Inner loop: Rotate keys (clients) for the current model
         for i, client in enumerate(clients):
+            attempt += 1
+            t0 = time.perf_counter()
+            local_meta: dict = {}
             try:
-                logger.info(f"Attempting stream with model {model_name} (Key #{i+1})")
                 response = await asyncio.wait_for(
                     client.aio.models.generate_content_stream(
                         model=model_name,
@@ -109,12 +125,14 @@ async def stream_generate(
                 iterator = response.__aiter__()
                 first_chunk = await asyncio.wait_for(iterator.__anext__(), timeout=5.0)
                 _record_gemini_usage(meta_out, model_name, first_chunk)
+                _record_gemini_usage(local_meta, model_name, first_chunk)
                 first_text = getattr(first_chunk, "text", None)
                 if first_text:
                     yield first_text
 
                 async for chunk in iterator:
                     _record_gemini_usage(meta_out, model_name, chunk)
+                    _record_gemini_usage(local_meta, model_name, chunk)
                     try:
                         text = chunk.text
                         if text:
@@ -122,20 +140,38 @@ async def stream_generate(
                     except Exception:
                         continue
 
-                logger.info(f"Stream completed successfully using {model_name} (Key #{i+1}).")
+                log_llm_call(
+                    provider="gemini",
+                    model_requested=model_name,
+                    model_reported=local_meta.get("model"),
+                    input_tokens=local_meta.get("input_tokens"),
+                    output_tokens=local_meta.get("output_tokens"),
+                    total_tokens=local_meta.get("total_tokens"),
+                    elapsed_s=time.perf_counter() - t0,
+                    status="ok",
+                    retry=attempt - 1 if attempt > 1 else None,
+                    fallback_from=first_model if model_name != first_model else None,
+                )
                 return # Success! Exit both loops
 
             except Exception as e:
                 last_error = e
                 error_str = str(e).upper()
+                log_llm_call(
+                    provider="gemini",
+                    model_requested=model_name,
+                    elapsed_s=time.perf_counter() - t0,
+                    status="error",
+                    status_code=_extract_http_status(e),
+                    error=type(e).__name__ if isinstance(e, asyncio.TimeoutError) else str(e),
+                    retry=attempt - 1 if attempt > 1 else None,
+                    fallback_from=first_model if model_name != first_model else None,
+                )
 
                 # If rate limited (429), overloaded (503), Not Found (404), or timeout, try next key/model
                 if isinstance(e, asyncio.TimeoutError) or "429" in error_str or "503" in error_str or "404" in error_str or "UNAVAILABLE" in error_str or "QUOTA" in error_str:
-                    logger.warning(f"Key #{i+1} failed with {model_name} ({error_str or 'TIMEOUT'}). Rotating...")
                     continue
                 else:
-                    # For fatal errors like 400 (Invalid Key), log and try next key
-                    logger.error(f"Error with key #{i+1} for model {model_name}: {e}")
                     if "API KEY NOT VALID" in error_str or "400" in error_str:
                         continue # Try next key
                     break # Break inner loop and try next model
@@ -162,10 +198,13 @@ async def generate(contents: list[dict], model: str = None) -> str:
     models_to_try = list(dict.fromkeys(models_to_try))
     
     last_error = None
+    attempt = 0
+    first_model = models_to_try[0]
     for model_name in models_to_try:
         for i, client in enumerate(clients):
+            attempt += 1
+            t0 = time.perf_counter()
             try:
-                logger.info(f"Attempting generate with model {model_name} (Key #{i+1})")
                 response = await client.aio.models.generate_content(
                     model=model_name,
                     contents=contents,
@@ -175,19 +214,34 @@ async def generate(contents: list[dict], model: str = None) -> str:
                     ),
                 )
                 um = getattr(response, "usage_metadata", None)
-                total_tok = getattr(um, "total_token_count", None) if um else None
-                in_tok = getattr(um, "prompt_token_count", None) if um else None
-                out_tok = getattr(um, "candidates_token_count", None) if um else None
-                logger.info(
-                    f"🤖 [AI RESPONSE] Provider: GEMINI | Model: {model_name} | "
-                    f"Total Tokens: {total_tok} (in: {in_tok}, out: {out_tok})"
+                reported = getattr(response, "model_version", None) or model_name
+                log_llm_call(
+                    provider="gemini",
+                    model_requested=model_name,
+                    model_reported=reported,
+                    input_tokens=getattr(um, "prompt_token_count", None) if um else None,
+                    output_tokens=getattr(um, "candidates_token_count", None) if um else None,
+                    total_tokens=getattr(um, "total_token_count", None) if um else None,
+                    elapsed_s=time.perf_counter() - t0,
+                    status="ok",
+                    retry=attempt - 1 if attempt > 1 else None,
+                    fallback_from=first_model if model_name != first_model else None,
                 )
                 return response.text
             except Exception as e:
                 last_error = e
                 error_str = str(e).upper()
+                log_llm_call(
+                    provider="gemini",
+                    model_requested=model_name,
+                    elapsed_s=time.perf_counter() - t0,
+                    status="error",
+                    status_code=_extract_http_status(e),
+                    error=str(e),
+                    retry=attempt - 1 if attempt > 1 else None,
+                    fallback_from=first_model if model_name != first_model else None,
+                )
                 if "429" in error_str or "503" in error_str or "404" in error_str or "UNAVAILABLE" in error_str:
-                    logger.warning(f"Generate Key #{i+1} failed with {model_name} ({error_str}). Rotating...")
                     continue
                 break
     return f"Error: All Gemini models failed. Last error: {last_error}"

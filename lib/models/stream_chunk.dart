@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-/// Represents a single chunk from the SSE stream.
+/// Represents a single chunk or structured progress event from the SSE stream.
 class StreamChunk {
   final String text;
   final bool done;
@@ -10,6 +10,16 @@ class StreamChunk {
   final String? modelName;
   final String? status;
 
+  /// Optional structured event type: `'agent_status'`, `'web_search'`, or `null`.
+  final String? eventType;
+  final String? role;
+  final String? roleState; // waiting, working, done, failed
+  final String? roleError;
+  final String? webState; // searching, done, empty, error
+  final int? webCount;
+  final List<Map<String, String>>? sources;
+  final bool notWebVerified;
+
   StreamChunk({
     required this.text,
     required this.done,
@@ -18,17 +28,58 @@ class StreamChunk {
     this.error,
     this.modelName,
     this.status,
+    this.eventType,
+    this.role,
+    this.roleState,
+    this.roleError,
+    this.webState,
+    this.webCount,
+    this.sources,
+    this.notWebVerified = false,
   });
 
+  static bool isSafeHttpUrl(String url) {
+    final uri = Uri.tryParse(url.trim());
+    return uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.host.isNotEmpty;
+  }
+
   factory StreamChunk.fromJson(Map<String, dynamic> json) {
+    List<Map<String, String>>? parsedSources;
+    if (json['sources'] is List) {
+      parsedSources = [];
+      for (final raw in json['sources'] as List) {
+        if (raw is Map) {
+          final url = (raw['url'] ?? '').toString().trim();
+          if (!isSafeHttpUrl(url)) continue;
+          parsedSources.add({
+            'index': (raw['index'] ?? (parsedSources.length + 1)).toString(),
+            'title': (raw['title'] ?? url).toString(),
+            'url': url,
+          });
+        }
+      }
+    }
+
     return StreamChunk(
-      text: json['text'] ?? json['token'] ?? '', // Support both for safety
+      text: json['text'] ?? json['token'] ?? '',
       done: json['done'] ?? false,
       chatId: json['chat_id'],
       messageId: json['message_id'],
       error: json['error'],
       modelName: json['model_name'],
       status: json['status'],
+      eventType: json['type'] as String?,
+      role: json['role'] as String?,
+      roleState: json['state'] as String?,
+      roleError: json['error'] is String && json['type'] == 'agent_status'
+          ? json['error'] as String
+          : null,
+      webState: json['type'] == 'web_search' ? json['state'] as String? : null,
+      webCount: (json['count'] as num?)?.toInt(),
+      sources: parsedSources,
+      notWebVerified: json['not_verified'] == true,
     );
   }
 
@@ -37,7 +88,6 @@ class StreamChunk {
       final json = jsonDecode(data) as Map<String, dynamic>;
       return StreamChunk.fromJson(json);
     } catch (e) {
-      // Fallback for raw text
       return StreamChunk(text: data, done: false);
     }
   }

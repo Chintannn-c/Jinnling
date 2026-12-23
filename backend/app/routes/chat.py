@@ -142,13 +142,10 @@ async def _apply_user_settings(prompt_text: str, current_user_id: str, chat_id: 
 async def generate_code(request: GenerateRequest, current_user_id: str = Depends(get_current_user_id)):
     """Generate code (non-streaming). Returns complete response."""
     try:
-        chat_id = request.chat_id
-        if chat_id:
-            if not await chat_service.is_chat_owner(chat_id, current_user_id):
-                raise HTTPException(status_code=403, detail="Not authorized to access this chat")
-        else:
-            title = request.prompt[:50]
-            chat_id = await chat_service.create_chat(current_user_id, title)
+        try:
+            chat_id = await chat_service.ensure_chat(current_user_id, request.chat_id, request.prompt)
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="Not authorized to access this chat")
 
         # SECURITY FIX: Pass current_user_id for ownership verification
         fid = request.file_ids[0] if request.file_ids else None
@@ -205,13 +202,10 @@ async def generate_code(request: GenerateRequest, current_user_id: str = Depends
 async def debug_code(request: DebugRequest, current_user_id: str = Depends(get_current_user_id)):
     """Debug code with error analysis (non-streaming)."""
     try:
-        chat_id = request.chat_id
-        if chat_id:
-            if not await chat_service.is_chat_owner(chat_id, current_user_id):
-                raise HTTPException(status_code=403, detail="Not authorized to access this chat")
-        else:
-            title = request.error[:50]
-            chat_id = await chat_service.create_chat(current_user_id, title)
+        try:
+            chat_id = await chat_service.ensure_chat(current_user_id, request.chat_id, request.error or request.prompt or request.code)
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="Not authorized to access this chat")
 
         user_content = f"**Code:**\n```{request.language}\n{request.code}\n```\n\n**Error:** {request.error}"
         
@@ -253,13 +247,10 @@ async def debug_code(request: DebugRequest, current_user_id: str = Depends(get_c
 async def explain_code(request: ExplainRequest, current_user_id: str = Depends(get_current_user_id)):
     """Explain code in simple terms (non-streaming)."""
     try:
-        chat_id = request.chat_id
-        if chat_id:
-            if not await chat_service.is_chat_owner(chat_id, current_user_id):
-                raise HTTPException(status_code=403, detail="Not authorized to access this chat")
-        else:
-            title = request.code[:50]
-            chat_id = await chat_service.create_chat(current_user_id, title)
+        try:
+            chat_id = await chat_service.ensure_chat(current_user_id, request.chat_id, request.code or request.prompt)
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="Not authorized to access this chat")
 
         # SECURITY FIX: Pass current_user_id
         fid = request.file_ids[0] if request.file_ids else None
@@ -300,12 +291,10 @@ async def explain_code(request: ExplainRequest, current_user_id: str = Depends(g
 async def orchestrate_response(request: StreamRequest, current_user_id: str = Depends(get_current_user_id)):
     """Parallel AI Orchestration."""
     try:
-        chat_id = request.chat_id
-        if chat_id:
-            if not await chat_service.is_chat_owner(chat_id, current_user_id):
-                raise HTTPException(status_code=403, detail="Not authorized to access this chat")
-        else:
-            chat_id = await chat_service.create_chat(current_user_id, request.prompt[:50])
+        try:
+            chat_id = await chat_service.ensure_chat(current_user_id, request.chat_id, request.prompt)
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="Not authorized to access this chat")
 
         # SECURITY FIX: Pass current_user_id
         fid = request.file_ids[0] if request.file_ids else None
@@ -353,25 +342,35 @@ async def stream_response(request: StreamRequest, current_user_id: str = Depends
     """SSE streaming endpoint."""
     try:
         chat_id = request.chat_id
-        if chat_id:
-            if not await chat_service.is_chat_owner(chat_id, current_user_id):
-                raise HTTPException(status_code=403, detail="Not authorized to access this chat")
-        else:
-            if request.type == "generate":
-                title = request.prompt[:50]
-            elif request.type == "debug":
-                title = request.error[:50]
-            else:
-                title = request.code[:50]
-            chat_id = await chat_service.create_chat(current_user_id, title)
-
         if request.type == "generate":
+            raw_title = request.prompt
+        elif request.type == "debug":
+            raw_title = request.error or request.prompt or request.code
+        else:
+            raw_title = request.code or request.prompt or request.error
+        try:
+            chat_id = await chat_service.ensure_chat(
+                current_user_id, request.chat_id, raw_title
+            )
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="Not authorized to access this chat")
+
+        if request.type == "generate" or (
+            request.type in {"debug", "explain"}
+            and not request.code.strip()
+            and not request.error.strip()
+            and request.prompt.strip()
+        ):
             user_content = request.prompt
         elif request.type == "debug":
             user_content = f"**Code:**\n```{request.language}\n{request.code}\n```\n\n**Error:** {request.error}"
         else:
             user_content = f"```{request.language}\n{request.code}\n```"
 
+        active_modes = [
+            m for m, on in (("plan", request.plan_mode), ("deep", request.deep_mode), ("web", request.web_search))
+            if on
+        ]
         # SECURITY FIX: Pass current_user_id (skip duplicate save when regenerating after an edit)
         fid = request.file_ids[0] if request.file_ids else None
         if not request.skip_save_user_message:
@@ -380,6 +379,7 @@ async def stream_response(request: StreamRequest, current_user_id: str = Depends
                 current_user_id=current_user_id,
                 msg_type=request.type, language=request.language,
                 file_id=fid,
+                modes=active_modes,
                 skip_ownership_check=True,
             )
 
@@ -388,34 +388,9 @@ async def stream_response(request: StreamRequest, current_user_id: str = Depends
         # FILE CONTEXT INJECTION: Fetch and append file contents if provided
         file_context = await _build_file_context(request.file_ids, current_user_id, request.prompt)
 
-        # OPTIONAL WEB SEARCH (Tavily): Fail-open if key is missing or provider times out
-        web_context = ""
-        if request.web_search and request.prompt.strip():
-            try:
-                from app.services.web_search_service import (
-                    WebSearchNotConfiguredError,
-                    format_web_context,
-                    search_web,
-                )
-                web_results = await search_web(request.prompt, max_results=5)
-                if web_results:
-                    web_context = "\n\n" + format_web_context(web_results)
-            except WebSearchNotConfiguredError:
-                web_context = (
-                    "\n\n[Note: Live web search was requested, but TAVILY_API_KEY is not configured on the server. "
-                    "Answer using general knowledge and note that live search is unavailable.]"
-                )
-            except Exception as wex:
-                logger.warning("Tavily web search skipped for chat %s: %s", chat_id, wex)
-                web_context = (
-                    "\n\n[Note: Live web search failed or timed out. "
-                    "Answer using general knowledge and clearly note that live results could not be fetched.]"
-                )
-
         prompt_text = build_prompt(
             prompt=(request.prompt if request.prompt else f"Process this {request.type} request")
-            + file_context
-            + web_context,
+            + file_context,
             language=request.language,
             difficulty=request.difficulty,
             type=request.type,
@@ -444,6 +419,8 @@ async def stream_response(request: StreamRequest, current_user_id: str = Depends
                 file_id=fid,
                 deep_mode=request.deep_mode,
                 plan_mode=request.plan_mode,
+                web_search=request.web_search,
+                web_search_query=request.prompt,
                 force_cloud=request.force_cloud,
                 force_local=request.force_local,
                 file_ids=request.file_ids,

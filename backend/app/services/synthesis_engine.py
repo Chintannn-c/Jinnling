@@ -19,6 +19,7 @@ from typing import Dict, Any, List, Optional
 from . import gemini_service as gemini_mod
 from .security_gateway import security_gateway
 from .audit_logger import audit_logger
+from .llm_logger import llm_stage
 
 logger = logging.getLogger(__name__)
 
@@ -140,19 +141,21 @@ class SynthesisEngine:
         # Call the Judge model
         try:
             contents = self._judge_contents(synthesis_input)
-            final_content = await gemini_mod.generate(contents)
+            with llm_stage("deep/synth"):
+                final_content = await gemini_mod.generate(contents)
             strategy = f"Judge synthesis from {len(clean_outputs)} agents"
 
         except Exception as e:
             logger.error(f"❌ [SYNTHESIS] Gemini Judge failed: {e}. Pivoting to Groq/Llama for emergency synthesis.")
             try:
                 from . import groq_service as groq_mod
-                final_content = await groq_mod.generate(
-                    messages=[
-                        {"role": "system", "content": SYNTHESIS_SYSTEM_PROMPT},
-                        {"role": "user", "content": synthesis_input}
-                    ],
-                )
+                with llm_stage("deep/synth_fallback"):
+                    final_content = await groq_mod.generate(
+                        messages=[
+                            {"role": "system", "content": SYNTHESIS_SYSTEM_PROMPT},
+                            {"role": "user", "content": synthesis_input}
+                        ],
+                    )
                 strategy = "Emergency Groq Synthesis (Qwen 3.8 27B)"
             except Exception as groq_err:
                 logger.error(f"❌ [SYNTHESIS] Emergency Groq fallback also failed: {groq_err}. Using best single output.")
@@ -261,24 +264,26 @@ class SynthesisEngine:
             user_prompt, agent_outputs, workflow_id
         )
         try:
-            async for chunk in gemini_mod.stream_generate(
-                self._judge_contents(synthesis_input),
-                meta_out=meta_out,
-            ):
-                yield chunk
+            with llm_stage("deep/synth"):
+                async for chunk in gemini_mod.stream_generate(
+                    self._judge_contents(synthesis_input),
+                    meta_out=meta_out,
+                ):
+                    yield chunk
             return
         except Exception as e:
             logger.warning(f"Streaming synthesis via Gemini failed ({e}); falling back to Groq...")
         try:
             from . import groq_service as groq_mod
-            async for chunk in groq_mod.stream_generate(
-                [
-                    {"role": "system", "content": SYNTHESIS_SYSTEM_PROMPT},
-                    {"role": "user", "content": synthesis_input},
-                ],
-                meta_out=meta_out,
-            ):
-                yield chunk
+            with llm_stage("deep/synth_fallback"):
+                async for chunk in groq_mod.stream_generate(
+                    [
+                        {"role": "system", "content": SYNTHESIS_SYSTEM_PROMPT},
+                        {"role": "user", "content": synthesis_input},
+                    ],
+                    meta_out=meta_out,
+                ):
+                    yield chunk
         except Exception:
             yield max(clean_outputs, key=lambda x: len(x.get("content", "")))["content"]
 

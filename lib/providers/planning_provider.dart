@@ -3,25 +3,58 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:http/http.dart' as http;
-import '../models/plan_model.dart';
-import '../services/notification_service.dart';
 import '../config/api_config.dart';
+import '../models/plan_model.dart';
 import '../services/api_service.dart';
+import '../services/notification_service.dart';
 import '../services/stream_service.dart';
+import '../utils/file_download_helper.dart';
 
 class PlanningProvider extends ChangeNotifier {
   static const String boxName = 'plans_box';
-  
+
   PlanModel? _currentPlan;
   List<PlanModel> _history = [];
   bool _isLoading = false;
+  List<String> _clarifyingQuestions = [];
+  String? _pendingGoal;
+  String? _pendingChatId;
+  List<PlanFileEntry> _projectFiles = [];
+  String? _selectedFilePath;
+  int _lastSeq = 0;
+  int _elapsedSeconds = 0;
+  String? _lastError;
+
   StreamSubscription? _rawMessageSub;
+  StreamSubscription<String>? _sseSub;
+  http.Client? _sseClient;
   Timer? _pollTimer;
+  Timer? _elapsedTimer;
+  bool _sseReconnectAllowed = false;
 
   PlanModel? get currentPlan => _currentPlan;
   List<PlanModel> get history => _history;
   bool get isLoading => _isLoading;
   bool get hasActivePlan => _currentPlan != null;
+  bool get isRunning => _currentPlan?.runState == PlanRunState.running;
+  List<String> get clarifyingQuestions => _clarifyingQuestions;
+  String? get pendingGoal => _pendingGoal;
+  String? get pendingChatId => _pendingChatId;
+  List<PlanFileEntry> get projectFiles => _projectFiles;
+  String? get selectedFilePath => _selectedFilePath;
+  int get lastSeq => _lastSeq;
+  int get elapsedSeconds => _elapsedSeconds;
+  String? get lastError => _lastError;
+
+  PlanFileEntry? get selectedFile {
+    if (_projectFiles.isEmpty) return null;
+    if (_selectedFilePath == null) return _projectFiles.first;
+    return _projectFiles.firstWhere(
+      (f) => f.path == _selectedFilePath,
+      orElse: () => _projectFiles.first,
+    );
+  }
+
   late final Future<void> ready;
 
   PlanningProvider() {
@@ -32,33 +65,34 @@ class PlanningProvider extends ChangeNotifier {
     _isLoading = true;
     notifyListeners();
 
-    // Register adapters if they aren't already (PlanStepStatus is 1, PlanStep is 2, PlanModel is 3)
     if (!Hive.isAdapterRegistered(1)) Hive.registerAdapter(PlanStepStatusAdapter());
     if (!Hive.isAdapterRegistered(2)) Hive.registerAdapter(PlanStepAdapter());
     if (!Hive.isAdapterRegistered(3)) Hive.registerAdapter(PlanModelAdapter());
-    
+
     await Hive.openBox<PlanModel>(boxName);
     await _loadHistory();
 
-    // Listen for real-time plans from the backend
     _rawMessageSub = NotificationService().rawMessageStream.listen((message) {
-      if (message['type'] == 'plan_created') {
-        final plan = PlanModel.fromJson(message['plan']);
+      if (message['type'] == 'plan_created' && message['plan'] is Map<String, dynamic>) {
+        final plan = PlanModel.fromJson(message['plan'] as Map<String, dynamic>);
         setCurrentPlan(plan);
       } else if (message['type'] == 'plan_step_update') {
-        final stepId = message['step_id'];
-        final statusStr = message['status'];
-        final status = _parseStatus(statusStr);
-        updateStepStatus(stepId, status, output: message['output'], diff: message['diff']);
+        final stepId = message['step_id']?.toString() ?? '';
+        final status = PlanStep.statusFromString(message['status']?.toString());
+        updateStepStatus(
+          stepId,
+          status,
+          output: message['output']?.toString(),
+          diff: message['diff']?.toString(),
+        );
       } else if (message['type'] == 'execution_log') {
-        final stepId = message['step_id'];
-        final log = message['output'];
-        updateStepLog(stepId, log);
+        updateStepLog(
+          message['step_id']?.toString() ?? '',
+          message['output']?.toString() ?? '',
+        );
       }
     });
 
-    // Only recover a genuinely in-progress approved plan; never resurrect
-    // completed, dismissed, or stale plans across app restarts.
     if (_history.isNotEmpty) {
       final latest = _history.first;
       final hasRunning =
@@ -76,24 +110,54 @@ class PlanningProvider extends ChangeNotifier {
   @override
   void dispose() {
     _rawMessageSub?.cancel();
+    _stopSse();
     _pollTimer?.cancel();
+    _elapsedTimer?.cancel();
     super.dispose();
   }
 
-  PlanStepStatus _parseStatus(String? status) {
-    switch (status) {
-      case 'running': return PlanStepStatus.running;
-      case 'completed': return PlanStepStatus.completed;
-      case 'failed': return PlanStepStatus.failed;
-      default: return PlanStepStatus.pending;
+  void _stopSse() {
+    _sseReconnectAllowed = false;
+    _sseSub?.cancel();
+    _sseSub = null;
+    _sseClient?.close();
+    _sseClient = null;
+  }
+
+  void _syncElapsedTimer() {
+    final plan = _currentPlan;
+    if (plan != null && plan.runState == PlanRunState.running) {
+      if (_elapsedTimer == null) {
+        _elapsedSeconds = plan.elapsedS.round();
+        _elapsedTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+          _elapsedSeconds += 1;
+          notifyListeners();
+        });
+      }
+    } else {
+      _elapsedTimer?.cancel();
+      _elapsedTimer = null;
+      if (plan != null) {
+        _elapsedSeconds = plan.elapsedS.round();
+      }
     }
   }
 
   Future<void> clearSessionData() async {
-    _currentPlan = null;
-    _history = [];
+    _stopSse();
+    _elapsedTimer?.cancel();
+    _elapsedTimer = null;
     _pollTimer?.cancel();
     _pollTimer = null;
+    _currentPlan = null;
+    _history = [];
+    _clarifyingQuestions = [];
+    _pendingGoal = null;
+    _pendingChatId = null;
+    _projectFiles = [];
+    _selectedFilePath = null;
+    _lastSeq = 0;
+    _lastError = null;
     if (Hive.isBoxOpen(boxName)) {
       await Hive.box<PlanModel>(boxName).clear();
     }
@@ -103,17 +167,134 @@ class PlanningProvider extends ChangeNotifier {
   Future<void> _loadHistory() async {
     try {
       final box = Hive.box<PlanModel>(boxName);
-      _history = box.values.toList()..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      _history = box.values.toList()
+        ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
       notifyListeners();
     } catch (e) {
       debugPrint('Error loading planning history: $e');
     }
   }
 
+  Future<void> _persistLocal(PlanModel plan) async {
+    if (!Hive.isBoxOpen(boxName)) return;
+    await Hive.box<PlanModel>(boxName).put(plan.id, plan);
+    final idx = _history.indexWhere((p) => p.id == plan.id);
+    if (idx == -1) {
+      _history.insert(0, plan);
+    } else {
+      _history[idx] = plan;
+    }
+  }
+
   void setCurrentPlan(PlanModel plan) {
     _currentPlan = plan;
-    // We removed auto-approve so the user can review it first
+    _lastSeq = plan.seq;
+    _projectFiles = List<PlanFileEntry>.from(plan.files);
+    if (_projectFiles.isNotEmpty && _selectedFilePath == null) {
+      _selectedFilePath = _projectFiles.first.path;
+    }
+    _syncElapsedTimer();
     notifyListeners();
+  }
+
+  void dismissQuestions() {
+    _clarifyingQuestions = [];
+    _pendingGoal = null;
+    _pendingChatId = null;
+    notifyListeners();
+  }
+
+  void selectFile(String path) {
+    _selectedFilePath = path;
+    notifyListeners();
+  }
+
+  Future<void> loadUserPlans(String userId, String? token) async {
+    if (userId.isEmpty || token == null || token.isEmpty) return;
+    try {
+      final uri = Uri.parse('${ApiConfig.baseUrl}/api/plan/user/$userId');
+      final response = await http.get(uri, headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $token',
+      }).timeout(const Duration(seconds: 10));
+      if (response.statusCode == 200) {
+        final raw = jsonDecode(response.body) as List;
+        final plans = raw
+            .whereType<Map<String, dynamic>>()
+            .map(PlanModel.fromJson)
+            .toList();
+        _history = plans;
+        if (Hive.isBoxOpen(boxName)) {
+          final box = Hive.box<PlanModel>(boxName);
+          for (final p in plans) {
+            await box.put(p.id, p);
+          }
+        }
+        notifyListeners();
+      }
+    } catch (e) {
+      debugPrint('Failed loading user plans: $e');
+    }
+  }
+
+  Future<void> openPlan(PlanModel plan, {String? token}) async {
+    _stopSse();
+    _clarifyingQuestions = [];
+    _pendingGoal = null;
+    _lastError = null;
+    setCurrentPlan(plan);
+    if (token != null && token.isNotEmpty) {
+      await fetchPlanStatus(plan.id, token: token);
+      await fetchProjectFiles(plan.id, token: token);
+      if (_currentPlan?.runState == PlanRunState.running) {
+        _connectEventStream(plan.id, token: token);
+      }
+    }
+  }
+
+  Future<List<String>> fetchQuestions(
+    String prompt,
+    String userId,
+    String? token, {
+    String? chatId,
+  }) async {
+    _lastError = null;
+    try {
+      final url = Uri.parse('${ApiConfig.baseUrl}/api/plan/questions');
+      final response = await http
+          .post(
+            url,
+            headers: {
+              'Content-Type': 'application/json',
+              if (token != null) 'Authorization': 'Bearer $token',
+            },
+            body: jsonEncode({
+              'user_id': userId,
+              'prompt': prompt,
+              'chat_id': ?chatId,
+            }),
+          )
+          .timeout(const Duration(seconds: 18));
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final qs = (data['questions'] as List?)
+                ?.map((e) => e.toString().trim())
+                .where((q) => q.isNotEmpty)
+                .take(3)
+                .toList() ??
+            [];
+        if (qs.isNotEmpty) {
+          _clarifyingQuestions = qs;
+          _pendingGoal = prompt;
+          _pendingChatId = chatId;
+          notifyListeners();
+        }
+        return qs;
+      }
+    } catch (e) {
+      debugPrint('Clarifying questions skipped: $e');
+    }
+    return const [];
   }
 
   Future<void> generatePlan(
@@ -121,11 +302,16 @@ class PlanningProvider extends ChangeNotifier {
     String userId,
     String? token, {
     String? chatId,
+    Map<String, String>? answers,
   }) async {
     if (!AiStreamService.isEndpointConfigured(ApiConfig.baseUrl)) {
       throw AiUnavailableException();
     }
     _isLoading = true;
+    _lastError = null;
+    _clarifyingQuestions = [];
+    _pendingGoal = null;
+    _pendingChatId = null;
     notifyListeners();
 
     try {
@@ -141,6 +327,7 @@ class PlanningProvider extends ChangeNotifier {
               'user_id': userId,
               'prompt': prompt,
               'chat_id': ?chatId,
+              if (answers != null && answers.isNotEmpty) 'answers': answers,
             }),
           )
           .timeout(AiStreamService.defaultInitialTimeout);
@@ -149,8 +336,8 @@ class PlanningProvider extends ChangeNotifier {
         final rawData = jsonDecode(response.body) as Map<String, dynamic>;
         rawData['chat_id'] ??= chatId;
         final plan = PlanModel.fromJson(rawData);
+        await _persistLocal(plan);
         setCurrentPlan(plan);
-        await approvePlan(userId, token);
       } else {
         throw AiUnavailableException();
       }
@@ -174,27 +361,306 @@ class PlanningProvider extends ChangeNotifier {
       );
 
       if (response.statusCode == 200) {
-        final planData = jsonDecode(response.body);
+        final planData = jsonDecode(response.body) as Map<String, dynamic>;
         final plan = PlanModel.fromJson(planData);
+        // Preserve already-loaded file contents if backend summary omits them
+        final prevByPath = {for (final f in _projectFiles) f.path: f};
+        if (plan.files.isNotEmpty) {
+          _projectFiles = plan.files
+              .map((f) => f.content.isEmpty && prevByPath.containsKey(f.path)
+                  ? PlanFileEntry(
+                      path: f.path,
+                      badge: f.badge,
+                      size: f.size,
+                      content: prevByPath[f.path]!.content,
+                      diff: f.diff.isNotEmpty ? f.diff : prevByPath[f.path]!.diff,
+                    )
+                  : f)
+              .toList();
+        }
         _currentPlan = plan;
-        
-        // Save to Hive locally
-        final box = Hive.box<PlanModel>(boxName);
-        await box.put(plan.id, plan);
-        
+        if (plan.seq > _lastSeq) _lastSeq = plan.seq;
+        await _persistLocal(plan);
+        _syncElapsedTimer();
         notifyListeners();
-        
-        // If finished, stop polling
-        final isFinished = plan.steps.every(
-          (s) => s.status == PlanStepStatus.completed || s.status == PlanStepStatus.failed
-        );
-        if (isFinished) {
+
+        if (plan.runState.isFinished || plan.runState == PlanRunState.paused) {
           _pollTimer?.cancel();
         }
       }
     } catch (e) {
-      debugPrint('❌ Error fetching plan status: $e');
+      debugPrint('Error fetching plan status: $e');
     }
+  }
+
+  Future<void> fetchProjectFiles(String planId, {String? token}) async {
+    try {
+      final uri = Uri.parse('${ApiConfig.baseUrl}/api/plan/$planId/files');
+      final response = await http.get(uri, headers: {
+        'Content-Type': 'application/json',
+        if (token != null) 'Authorization': 'Bearer $token',
+      }).timeout(const Duration(seconds: 10));
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final files = (data['files'] as List?)
+                ?.whereType<Map<String, dynamic>>()
+                .map(PlanFileEntry.fromJson)
+                .toList() ??
+            [];
+        _projectFiles = files;
+        if (_projectFiles.isNotEmpty &&
+            (_selectedFilePath == null ||
+                !_projectFiles.any((f) => f.path == _selectedFilePath))) {
+          _selectedFilePath = _projectFiles.first.path;
+        }
+        if (_currentPlan?.id == planId) {
+          _currentPlan!.files = files;
+        }
+        notifyListeners();
+      }
+    } catch (e) {
+      debugPrint('Error fetching project files: $e');
+    }
+  }
+
+  Future<bool> downloadProjectZip(String planId, {String? token}) async {
+    try {
+      final uri = Uri.parse('${ApiConfig.baseUrl}/api/plan/$planId/files/zip');
+      final response = await http.get(uri, headers: {
+        if (token != null) 'Authorization': 'Bearer $token',
+      });
+      if (response.statusCode == 200) {
+        return triggerBrowserDownload(
+          response.bodyBytes,
+          '${_currentPlan?.title.replaceAll(RegExp(r'[^a-zA-Z0-9_\-]'), '_') ?? planId}.zip',
+          'application/zip',
+        );
+      }
+    } catch (e) {
+      _lastError = 'ZIP download failed: $e';
+      notifyListeners();
+    }
+    return false;
+  }
+
+  Future<bool> downloadProjectFile(String planId, String path, {String? token}) async {
+    try {
+      final uri = Uri.parse('${ApiConfig.baseUrl}/api/plan/$planId/files/download')
+          .replace(queryParameters: {'path': path});
+      final response = await http.get(uri, headers: {
+        if (token != null) 'Authorization': 'Bearer $token',
+      });
+      if (response.statusCode == 200) {
+        final name = path.split('/').last;
+        return triggerBrowserDownload(
+          response.bodyBytes,
+          name,
+          'text/plain; charset=utf-8',
+        );
+      }
+    } catch (e) {
+      _lastError = 'Download failed: $e';
+      notifyListeners();
+    }
+    return false;
+  }
+
+  void _connectEventStream(String planId, {String? token}) {
+    _stopSse();
+    _sseReconnectAllowed = true;
+    final client = http.Client();
+    _sseClient = client;
+
+    final uri = Uri.parse('${ApiConfig.baseUrl}/api/plan/$planId/events')
+        .replace(queryParameters: {'since_seq': '$_lastSeq'});
+    final request = http.Request('GET', uri)
+      ..headers['Accept'] = 'text/event-stream'
+      ..headers['Cache-Control'] = 'no-cache';
+    if (token != null && token.isNotEmpty) {
+      request.headers['Authorization'] = 'Bearer $token';
+    }
+
+    client.send(request).then((streamed) {
+      if (streamed.statusCode != 200) {
+        _startPollingFallback(planId, token);
+        return;
+      }
+      final buffer = StringBuffer();
+      _sseSub = streamed.stream
+          .transform(utf8.decoder)
+          .listen((chunk) {
+            buffer.write(chunk);
+            final text = buffer.toString();
+            final blocks = text.split('\n\n');
+            buffer.clear();
+            buffer.write(blocks.removeLast());
+            for (final block in blocks) {
+              _handleSseBlock(planId, block, token: token);
+            }
+          }, onError: (_) {
+            if (_sseReconnectAllowed && _currentPlan?.runState == PlanRunState.running) {
+              Future.delayed(const Duration(seconds: 2), () {
+                if (_sseReconnectAllowed && _currentPlan?.id == planId) {
+                  _connectEventStream(planId, token: token);
+                }
+              });
+            }
+          }, onDone: () {
+            if (_sseReconnectAllowed && _currentPlan?.runState == PlanRunState.running) {
+              Future.delayed(const Duration(seconds: 2), () {
+                if (_sseReconnectAllowed && _currentPlan?.id == planId) {
+                  _connectEventStream(planId, token: token);
+                }
+              });
+            }
+          });
+    }).catchError((_) {
+      _startPollingFallback(planId, token);
+    });
+  }
+
+  void _handleSseBlock(String planId, String block, {String? token}) {
+    String? eventName;
+    String? dataLine;
+    for (final raw in block.split('\n')) {
+      final line = raw.trim();
+      if (line.startsWith('event:')) {
+        eventName = line.substring(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLine = line.substring(5).trim();
+      }
+    }
+    if (dataLine == null || dataLine.isEmpty || eventName == 'ping') return;
+    Map<String, dynamic> payload;
+    try {
+      payload = jsonDecode(dataLine) as Map<String, dynamic>;
+    } catch (_) {
+      return;
+    }
+    final seq = (payload['seq'] as num?)?.toInt() ?? 0;
+    // Strict deduplication on reconnect replay
+    if (seq > 0 && seq <= _lastSeq) return;
+    if (seq > _lastSeq) _lastSeq = seq;
+
+    final plan = _currentPlan;
+    if (plan == null || plan.id != planId) return;
+    final ev = (payload['event'] ?? eventName ?? '').toString();
+    final stepId = payload['step_id']?.toString();
+    final step = stepId != null
+        ? plan.steps.where((s) => s.id == stepId).firstOrNull
+        : null;
+
+    switch (ev) {
+      case 'plan_ready':
+        if (payload['run_state'] != null) {
+          plan.runState = PlanRunStateX.fromString(payload['run_state']?.toString());
+        }
+        break;
+      case 'step_started':
+        if (step != null) {
+          step.status = PlanStepStatus.running;
+          step.error = null;
+        }
+        plan.runState = PlanRunState.running;
+        break;
+      case 'log':
+        if (step != null && payload['message'] != null) {
+          final msg = payload['message'].toString();
+          step.logs ??= [];
+          step.logs!.add(msg);
+          if (msg.startsWith('Attempt ')) {
+            step.approach = msg;
+          }
+        }
+        break;
+      case 'file_changed':
+        final path = payload['path']?.toString() ?? '';
+        if (path.isNotEmpty) {
+          final entry = PlanFileEntry(
+            path: path,
+            badge: payload['badge']?.toString() ?? 'new',
+            size: (payload['size'] as num?)?.toInt() ?? 0,
+            diff: payload['diff']?.toString() ?? '',
+          );
+          final idx = _projectFiles.indexWhere((f) => f.path == path);
+          if (idx == -1) {
+            _projectFiles.add(entry);
+          } else {
+            _projectFiles[idx] = PlanFileEntry(
+              path: path,
+              badge: entry.badge,
+              size: entry.size,
+              content: _projectFiles[idx].content,
+              diff: entry.diff,
+            );
+          }
+          _selectedFilePath ??= path;
+        }
+        break;
+      case 'attempt_failed':
+        if (step != null) {
+          step.status = PlanStep.statusFromString(payload['status']?.toString() ?? 'retrying');
+          step.error = payload['error']?.toString();
+          step.attempts.add(PlanAttemptRecord(
+            attempt: (payload['attempt'] as num?)?.toInt() ?? (step.attempts.length + 1),
+            approach: step.approach ?? 'Attempt',
+            status: 'failed',
+            cause: payload['cause']?.toString(),
+            error: payload['error']?.toString(),
+          ));
+          step.logs ??= [];
+          step.logs!.add('Attempt ${payload['attempt']} failed: ${payload['error']}');
+        }
+        break;
+      case 'step_done':
+        if (step != null) {
+          step.status = PlanStep.statusFromString(payload['status']?.toString() ?? 'done');
+          if (payload['summary'] != null) step.output = payload['summary'].toString();
+          if (payload['approach'] != null) step.approach = payload['approach'].toString();
+          step.error = null;
+        }
+        break;
+      case 'step_failed':
+        if (step != null) {
+          step.status = PlanStep.statusFromString(payload['status']?.toString() ?? 'failed');
+          step.error = payload['error']?.toString();
+        }
+        if (payload['paused_info'] is Map<String, dynamic>) {
+          plan.pausedInfo = payload['paused_info'] as Map<String, dynamic>;
+        }
+        break;
+      case 'run_done':
+        plan.runState = PlanRunStateX.fromString(payload['run_state']?.toString());
+        if (payload['summary'] != null) plan.summary = payload['summary'].toString();
+        if (payload['elapsed_s'] != null) {
+          plan.elapsedS = (payload['elapsed_s'] as num).toDouble();
+          _elapsedSeconds = plan.elapsedS.round();
+        }
+        if (payload['retry_count'] != null) {
+          plan.retryCount = (payload['retry_count'] as num).toInt();
+        }
+        if (payload['run_instructions'] != null) {
+          plan.runInstructions = payload['run_instructions'].toString();
+        }
+        if (payload['paused_info'] is Map<String, dynamic>) {
+          plan.pausedInfo = payload['paused_info'] as Map<String, dynamic>;
+        }
+        if (payload['checks'] is List) {
+          plan.checks = (payload['checks'] as List)
+              .whereType<Map<String, dynamic>>()
+              .map(PlanCheckResult.fromJson)
+              .toList();
+        }
+        _sseReconnectAllowed = false;
+        _pollTimer?.cancel();
+        fetchProjectFiles(planId, token: token);
+        break;
+    }
+
+    plan.seq = _lastSeq;
+    _syncElapsedTimer();
+    _persistLocal(plan);
+    notifyListeners();
   }
 
   void _startPollingFallback(String planId, String? token) {
@@ -205,16 +671,11 @@ class PlanningProvider extends ChangeNotifier {
         timer.cancel();
         return;
       }
-      
-      final isFinished = _currentPlan!.steps.every(
-        (s) => s.status == PlanStepStatus.completed || s.status == PlanStepStatus.failed
-      );
-      
-      if (isFinished) {
+      if (_currentPlan!.runState.isFinished ||
+          _currentPlan!.runState == PlanRunState.paused) {
         timer.cancel();
         return;
       }
-      
       if (inFlight) return;
       inFlight = true;
       try {
@@ -226,41 +687,186 @@ class PlanningProvider extends ChangeNotifier {
   }
 
   Future<void> approvePlan(String userId, String? token) async {
-    if (_currentPlan != null) {
-      _currentPlan!.isApproved = true;
-      final box = Hive.box<PlanModel>(boxName);
-      await box.put(_currentPlan!.id, _currentPlan!);
+    final plan = _currentPlan;
+    if (plan == null) return;
+    final validationErr = validateStepOrder(plan.steps);
+    if (validationErr != null) {
+      _lastError = validationErr;
       notifyListeners();
+      return;
+    }
 
-      // Trigger automatic background polling fallback in case WS fails
-      _startPollingFallback(_currentPlan!.id, token);
+    plan.isApproved = true;
+    plan.runState = PlanRunState.running;
+    plan.pausedInfo = null;
+    _lastError = null;
+    _lastSeq = 0;
+    await _persistLocal(plan);
+    _syncElapsedTimer();
+    notifyListeners();
 
-      // Trigger Backend Execution
-      try {
-        final url = Uri.parse('${ApiConfig.baseUrl}/api/plan/${_currentPlan!.id}/execute');
-        debugPrint('Triggering Autonomous Execution: $url');
-        
-        final response = await http.post(
-          url,
-          headers: {
-            'Content-Type': 'application/json',
-            if (token != null) 'Authorization': 'Bearer $token',
-          },
-          body: jsonEncode(_currentPlan!.toJson()),
-        );
+    try {
+      final url = Uri.parse('${ApiConfig.baseUrl}/api/plan/${plan.id}/execute');
+      final response = await http.post(
+        url,
+        headers: {
+          'Content-Type': 'application/json',
+          if (token != null) 'Authorization': 'Bearer $token',
+        },
+        body: jsonEncode(plan.toJson()),
+      );
 
-        if (response.statusCode == 200) {
-          debugPrint('✅ Execution Started Successfully');
-        } else {
-          debugPrint('❌ Execution Failed: ${response.statusCode} - ${response.body}');
-        }
-      } catch (e) {
-        debugPrint('❌ Error triggering plan execution: $e');
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        plan.runId = data['run_id']?.toString() ?? plan.runId;
+        _connectEventStream(plan.id, token: token);
+      } else {
+        plan.runState = PlanRunState.failed;
+        _lastError = 'Failed to start execution (${response.statusCode}).';
+        _syncElapsedTimer();
+        notifyListeners();
       }
+    } catch (e) {
+      plan.runState = PlanRunState.failed;
+      _lastError = 'Error starting execution: $e';
+      _syncElapsedTimer();
+      notifyListeners();
     }
   }
 
-  Future<void> updateStepStatus(String stepId, PlanStepStatus status, {String? output, String? diff}) async {
+  Future<void> pausePlan(String? token) async {
+    final plan = _currentPlan;
+    if (plan == null) return;
+    try {
+      await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/api/plan/${plan.id}/pause'),
+        headers: {if (token != null) 'Authorization': 'Bearer $token'},
+      );
+      plan.runState = PlanRunState.paused;
+      _syncElapsedTimer();
+      notifyListeners();
+    } catch (e) {
+      _lastError = 'Pause failed: $e';
+      notifyListeners();
+    }
+  }
+
+  Future<void> resumePlan(String? token) async {
+    final plan = _currentPlan;
+    if (plan == null) return;
+    try {
+      await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/api/plan/${plan.id}/resume'),
+        headers: {if (token != null) 'Authorization': 'Bearer $token'},
+      );
+      plan.runState = PlanRunState.running;
+      plan.pausedInfo = null;
+      _syncElapsedTimer();
+      _connectEventStream(plan.id, token: token);
+      notifyListeners();
+    } catch (e) {
+      _lastError = 'Resume failed: $e';
+      notifyListeners();
+    }
+  }
+
+  Future<void> stopPlan(String? token) async {
+    final plan = _currentPlan;
+    if (plan == null) return;
+    try {
+      await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/api/plan/${plan.id}/stop'),
+        headers: {if (token != null) 'Authorization': 'Bearer $token'},
+      );
+      plan.runState = PlanRunState.stopped;
+      _stopSse();
+      _syncElapsedTimer();
+      notifyListeners();
+    } catch (e) {
+      _lastError = 'Stop failed: $e';
+      notifyListeners();
+    }
+  }
+
+  Future<void> retryStep(String stepId, String? token) async {
+    final plan = _currentPlan;
+    if (plan == null) return;
+    try {
+      await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/api/plan/${plan.id}/steps/$stepId/retry'),
+        headers: {if (token != null) 'Authorization': 'Bearer $token'},
+      );
+      final step = plan.steps.where((s) => s.id == stepId).firstOrNull;
+      if (step != null) {
+        step.status = PlanStepStatus.pending;
+        step.error = null;
+      }
+      plan.runState = PlanRunState.running;
+      plan.pausedInfo = null;
+      _syncElapsedTimer();
+      _connectEventStream(plan.id, token: token);
+      notifyListeners();
+    } catch (e) {
+      _lastError = 'Retry failed: $e';
+      notifyListeners();
+    }
+  }
+
+  Future<void> skipStep(String stepId, String? token) async {
+    final plan = _currentPlan;
+    if (plan == null) return;
+    try {
+      await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/api/plan/${plan.id}/steps/$stepId/skip'),
+        headers: {if (token != null) 'Authorization': 'Bearer $token'},
+      );
+      final step = plan.steps.where((s) => s.id == stepId).firstOrNull;
+      if (step != null) {
+        step.status = PlanStepStatus.skipped;
+      }
+      await _persistLocal(plan);
+      notifyListeners();
+    } catch (e) {
+      _lastError = 'Skip failed: $e';
+      notifyListeners();
+    }
+  }
+
+  Future<void> addFollowUp(String prompt, String? token) async {
+    final plan = _currentPlan;
+    if (plan == null || prompt.trim().isEmpty) return;
+    _isLoading = true;
+    notifyListeners();
+    try {
+      final response = await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/api/plan/${plan.id}/followup'),
+        headers: {
+          'Content-Type': 'application/json',
+          if (token != null) 'Authorization': 'Bearer $token',
+        },
+        body: jsonEncode({'prompt': prompt.trim()}),
+      );
+      if (response.statusCode == 200) {
+        final updated = PlanModel.fromJson(jsonDecode(response.body) as Map<String, dynamic>);
+        await _persistLocal(updated);
+        setCurrentPlan(updated);
+      } else {
+        _lastError = 'Follow-up failed (${response.statusCode}).';
+      }
+    } catch (e) {
+      _lastError = 'Follow-up failed: $e';
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> updateStepStatus(
+    String stepId,
+    PlanStepStatus status, {
+    String? output,
+    String? diff,
+  }) async {
     if (_currentPlan != null) {
       final index = _currentPlan!.steps.indexWhere((s) => s.id == stepId);
       if (index != -1) {
@@ -268,9 +874,7 @@ class PlanningProvider extends ChangeNotifier {
         step.status = status;
         if (output != null) step.output = output;
         if (diff != null) step.diff = diff;
-        
-        final box = Hive.box<PlanModel>(boxName);
-        await box.put(_currentPlan!.id, _currentPlan!);
+        await _persistLocal(_currentPlan!);
         notifyListeners();
       }
     }
@@ -283,45 +887,126 @@ class PlanningProvider extends ChangeNotifier {
         final step = _currentPlan!.steps[stepIndex];
         step.logs ??= [];
         step.logs!.add(log);
-        
         notifyListeners();
-        // Persist change
-        final box = Hive.box<PlanModel>(boxName);
-        box.put(_currentPlan!.id, _currentPlan!);
+        _persistLocal(_currentPlan!);
       }
     }
   }
 
-  void reorderSteps(int oldIndex, int newIndex) {
-    if (_currentPlan != null) {
-      final step = _currentPlan!.steps.removeAt(oldIndex);
-      _currentPlan!.steps.insert(newIndex, step);
-      
-      notifyListeners();
-      final box = Hive.box<PlanModel>(boxName);
-      box.put(_currentPlan!.id, _currentPlan!);
+  /// Validates both dependency order AND cycle freedom (Kahn's topological sort).
+  String? validateStepOrder(List<PlanStep> candidateOrder) {
+    final ids = candidateOrder.map((s) => s.id).toList();
+    final idSet = ids.toSet();
+    if (idSet.length != ids.length) {
+      return 'Plan contains duplicate step IDs.';
     }
+
+    final indexById = <String, int>{};
+    for (var i = 0; i < candidateOrder.length; i++) {
+      indexById[candidateOrder[i].id] = i;
+    }
+
+    // Cycle check via Kahn's algorithm
+    final inDegree = <String, int>{};
+    final children = <String, List<String>>{};
+    for (final s in candidateOrder) {
+      inDegree[s.id] = 0;
+      children[s.id] = [];
+    }
+    for (final s in candidateOrder) {
+      for (final dep in s.dependsOn) {
+        if (dep == s.id) {
+          return '"${s.title}" cannot depend on itself.';
+        }
+        if (!idSet.contains(dep)) {
+          return '"${s.title}" depends on unknown step "$dep".';
+        }
+        inDegree[s.id] = (inDegree[s.id] ?? 0) + 1;
+        children[dep]!.add(s.id);
+      }
+    }
+    final queue = inDegree.entries
+        .where((e) => e.value == 0)
+        .map((e) => e.key)
+        .toList();
+    var visited = 0;
+    while (queue.isNotEmpty) {
+      final cur = queue.removeAt(0);
+      visited += 1;
+      for (final nxt in children[cur] ?? const <String>[]) {
+        inDegree[nxt] = (inDegree[nxt] ?? 0) - 1;
+        if (inDegree[nxt] == 0) queue.add(nxt);
+      }
+    }
+    if (visited != candidateOrder.length) {
+      return 'Plan contains a dependency cycle.';
+    }
+
+    // Order check
+    for (var i = 0; i < candidateOrder.length; i++) {
+      final step = candidateOrder[i];
+      for (final dep in step.dependsOn) {
+        final depIdx = indexById[dep];
+        if (depIdx != null && depIdx > i) {
+          return '"${step.title}" depends on "$dep" and must stay after it.';
+        }
+      }
+    }
+    return null;
+  }
+
+  /// Reorder steps; rejects moves that violate dependencies and returns an error string.
+  String? reorderSteps(int oldIndex, int newIndex) {
+    if (_currentPlan == null) return null;
+    final steps = _currentPlan!.steps;
+    if (oldIndex < 0 || oldIndex >= steps.length) return null;
+    final adjustedNew = newIndex > oldIndex ? newIndex - 1 : newIndex;
+    final clampedNew = adjustedNew.clamp(0, steps.length - 1);
+    final candidate = List<PlanStep>.from(steps);
+    final moved = candidate.removeAt(oldIndex);
+    candidate.insert(clampedNew, moved);
+
+    final violation = validateStepOrder(candidate);
+    if (violation != null) return violation;
+
+    _currentPlan!.steps
+      ..clear()
+      ..addAll(candidate);
+    notifyListeners();
+    _persistLocal(_currentPlan!);
+    return null;
   }
 
   void addStep(PlanStep step) {
     if (_currentPlan != null) {
       _currentPlan!.steps.add(step);
       notifyListeners();
-      final box = Hive.box<PlanModel>(boxName);
-      box.put(_currentPlan!.id, _currentPlan!);
+      _persistLocal(_currentPlan!);
     }
   }
 
-  void removeStep(String stepId) {
-    if (_currentPlan != null) {
-      _currentPlan!.steps.removeWhere((s) => s.id == stepId);
-      notifyListeners();
-      final box = Hive.box<PlanModel>(boxName);
-      box.put(_currentPlan!.id, _currentPlan!);
+  /// Delete a step; rejects deletion if another remaining step depends on it.
+  String? removeStep(String stepId) {
+    if (_currentPlan == null) return null;
+    final dependent = _currentPlan!.steps
+        .where((s) => s.dependsOn.contains(stepId))
+        .toList();
+    if (dependent.isNotEmpty) {
+      return 'Cannot delete "$stepId": "${dependent.first.title}" depends on it.';
     }
+    _currentPlan!.steps.removeWhere((s) => s.id == stepId);
+    notifyListeners();
+    _persistLocal(_currentPlan!);
+    return null;
   }
 
-  void updateStep(String stepId, {String? title, String? description}) {
+  void updateStep(
+    String stepId, {
+    String? title,
+    String? description,
+    String? role,
+    List<String>? expectedFiles,
+  }) {
     if (_currentPlan != null) {
       final index = _currentPlan!.steps.indexWhere((s) => s.id == stepId);
       if (index != -1) {
@@ -334,67 +1019,40 @@ class PlanningProvider extends ChangeNotifier {
           output: step.output,
           logs: step.logs,
           toolCall: step.toolCall,
+          diff: step.diff,
+          role: role ?? step.role,
+          dependsOn: step.dependsOn,
+          expectedFiles: expectedFiles ?? step.expectedFiles,
+          attempts: step.attempts,
+          approach: step.approach,
+          error: step.error,
         );
         _currentPlan!.steps[index] = newStep;
-        
         notifyListeners();
-        final box = Hive.box<PlanModel>(boxName);
-        box.put(_currentPlan!.id, _currentPlan!);
+        _persistLocal(_currentPlan!);
       }
     }
   }
 
   Future<void> clearActivePlan() async {
-    final removedId = _currentPlan?.id;
+    final removed = _currentPlan;
+    _stopSse();
     _pollTimer?.cancel();
     _pollTimer = null;
+    _elapsedTimer?.cancel();
+    _elapsedTimer = null;
     _currentPlan = null;
-    if (removedId != null) {
-      _history.removeWhere((p) => p.id == removedId);
+    _projectFiles = [];
+    _selectedFilePath = null;
+    _clarifyingQuestions = [];
+    _pendingGoal = null;
+    _lastSeq = 0;
+    if (removed != null && !removed.isApproved) {
+      _history.removeWhere((p) => p.id == removed.id);
       if (Hive.isBoxOpen(boxName)) {
-        await Hive.box<PlanModel>(boxName).delete(removedId);
+        await Hive.box<PlanModel>(boxName).delete(removed.id);
       }
     }
-    notifyListeners();
-  }
-
-  // --- Testing Methods ---
-
-  void addTestPlan() {
-    final id = DateTime.now().millisecondsSinceEpoch.toString();
-    final testPlan = PlanModel(
-      id: id,
-      goal: 'Implement a secure authentication flow with Hive persistence',
-      createdAt: DateTime.now(),
-      steps: [
-        PlanStep(
-          id: 'step_1',
-          title: 'Define Auth Data Models',
-          description: 'Create Hive-compatible models for User and Session state.',
-          status: PlanStepStatus.completed,
-        ),
-        PlanStep(
-          id: 'step_2',
-          title: 'Implement AuthService Logic',
-          description: 'Develop the core business logic for token management and validation.',
-          status: PlanStepStatus.running,
-        ),
-        PlanStep(
-          id: 'step_3',
-          title: 'Design Login UI Components',
-          description: 'Build responsive, theme-aware input fields and buttons.',
-          status: PlanStepStatus.pending,
-        ),
-        PlanStep(
-          id: 'step_4',
-          title: 'Integrate Persistence Layer',
-          description: 'Surgically connect the AuthService to Hive for session caching.',
-          status: PlanStepStatus.pending,
-        ),
-      ],
-    );
-
-    _currentPlan = testPlan;
     notifyListeners();
   }
 }

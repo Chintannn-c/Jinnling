@@ -8,13 +8,18 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/message.dart';
+import '../models/plan_model.dart';
+import '../models/stream_chunk.dart';
+import '../providers/auth_provider.dart';
 import '../providers/chat_provider.dart';
+import '../providers/planning_provider.dart';
 import '../services/tts_service.dart';
 import '../theme/app_palette.dart';
 import '../utils/code_parser.dart';
 import 'code_block.dart';
 import 'diagram_renderer.dart';
 import 'file_preview_renderer.dart';
+import 'thinking_indicator.dart';
 
 /// Reading-first chat turn widget: right-aligned subtle bubble for user turns,
 /// edge-to-edge Source Serif 4 Markdown for assistant replies.
@@ -94,18 +99,39 @@ class _MessageBubbleState extends State<MessageBubble>
     if (widget.isStreaming) {
       final chatProvider = context.read<ChatProvider>();
       return RepaintBoundary(
-        child: ValueListenableBuilder<String>(
-          valueListenable: chatProvider.streamingText,
-          builder: (context, liveText, _) {
-            final effectiveContent =
-                liveText.isNotEmpty ? liveText : widget.message.content;
-            return _AssistantTurn(
-              message: widget.message.copyWith(content: effectiveContent),
-              isDark: widget.isDark,
-              isStreaming: true,
-              palette: palette,
-            );
-          },
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ValueListenableBuilder<Map<String, dynamic>?>(
+              valueListenable: chatProvider.activeWebSearchStatus,
+              builder: (_, ws, _) => ws == null
+                  ? const SizedBox.shrink()
+                  : _WebSearchBanner(status: ws, palette: palette),
+            ),
+            ValueListenableBuilder<List<Map<String, String>>>(
+              valueListenable: chatProvider.activeAgentStatuses,
+              builder: (_, roles, _) => roles.isEmpty
+                  ? const SizedBox.shrink()
+                  : _DeepRolesPanel(
+                      roles: roles,
+                      palette: palette,
+                      initiallyExpanded: true,
+                    ),
+            ),
+            ValueListenableBuilder<String>(
+              valueListenable: chatProvider.streamingText,
+              builder: (context, liveText, _) {
+                final effectiveContent =
+                    liveText.isNotEmpty ? liveText : widget.message.content;
+                return _AssistantTurn(
+                  message: widget.message.copyWith(content: effectiveContent),
+                  isDark: widget.isDark,
+                  isStreaming: true,
+                  palette: palette,
+                );
+              },
+            ),
+          ],
         ),
       );
     }
@@ -121,7 +147,7 @@ class _MessageBubbleState extends State<MessageBubble>
   }
 }
 
-class _UserMessageBubble extends StatelessWidget {
+class _UserMessageBubble extends StatefulWidget {
   final Message message;
   final bool isDark;
   final AppPalette palette;
@@ -131,6 +157,35 @@ class _UserMessageBubble extends StatelessWidget {
     required this.isDark,
     required this.palette,
   });
+
+  @override
+  State<_UserMessageBubble> createState() => _UserMessageBubbleState();
+}
+
+class _UserMessageBubbleState extends State<_UserMessageBubble> {
+  static const int _collapsedMaxLines = 6;
+  static const int _longCharThreshold = 420;
+  bool _isExpanded = false;
+
+  Message get message => widget.message;
+  bool get isDark => widget.isDark;
+  AppPalette get palette => widget.palette;
+
+  bool _isLongMessage(TextStyle style, double maxTextWidth) {
+    final text = message.content.trim();
+    if (text.isEmpty) return false;
+    if (text.length > _longCharThreshold) return true;
+    if ('\n'.allMatches(text).length >= _collapsedMaxLines) return true;
+    if (maxTextWidth <= 0) return false;
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      maxLines: _collapsedMaxLines,
+      textDirection: TextDirection.ltr,
+    )..layout(maxWidth: maxTextWidth);
+    final exceeded = painter.didExceedMaxLines;
+    painter.dispose();
+    return exceeded;
+  }
 
   Future<void> _showEditDialog(BuildContext context) async {
     final cp = context.read<ChatProvider>();
@@ -279,15 +334,114 @@ class _UserMessageBubble extends StatelessWidget {
                           const SizedBox(height: 10),
                       ],
                       if (message.content.trim().isNotEmpty)
-                        SelectionArea(
-                          child: Text(
-                            message.content,
-                            style: GoogleFonts.inter(
+                        Builder(
+                          builder: (context) {
+                            final textStyle = GoogleFonts.inter(
                               fontSize: 15,
                               height: 1.5,
                               color: palette.text,
-                            ),
-                          ),
+                            );
+                            final isLong = _isLongMessage(
+                              textStyle,
+                              maxBubbleWidth - 32,
+                            );
+                            final showCollapsed = isLong && !_isExpanded;
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Stack(
+                                  children: [
+                                    SelectionArea(
+                                      child: Text(
+                                        message.content,
+                                        maxLines: showCollapsed
+                                            ? _collapsedMaxLines
+                                            : null,
+                                        overflow: showCollapsed
+                                            ? TextOverflow.clip
+                                            : TextOverflow.visible,
+                                        style: textStyle,
+                                      ),
+                                    ),
+                                    if (showCollapsed)
+                                      Positioned(
+                                        left: 0,
+                                        right: 0,
+                                        bottom: 0,
+                                        height: 28,
+                                        child: IgnorePointer(
+                                          child: DecoratedBox(
+                                            decoration: BoxDecoration(
+                                              gradient: LinearGradient(
+                                                begin: Alignment.topCenter,
+                                                end: Alignment.bottomCenter,
+                                                colors: [
+                                                  palette.userBubble
+                                                      .withValues(alpha: 0),
+                                                  palette.userBubble,
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                if (isLong) ...[
+                                  const SizedBox(height: 6),
+                                  Align(
+                                    alignment: Alignment.centerRight,
+                                    child: Tooltip(
+                                      message: _isExpanded
+                                          ? 'Shrink message'
+                                          : 'Expand message',
+                                      child: InkWell(
+                                        key: ValueKey(
+                                          _isExpanded
+                                              ? 'shrink_user_message'
+                                              : 'expand_user_message',
+                                        ),
+                                        borderRadius: BorderRadius.circular(12),
+                                        onTap: () => setState(
+                                          () => _isExpanded = !_isExpanded,
+                                        ),
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 3,
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                _isExpanded
+                                                    ? Icons.unfold_less_rounded
+                                                    : Icons.unfold_more_rounded,
+                                                size: 16,
+                                                color: palette.accent,
+                                              ),
+                                              const SizedBox(width: 4),
+                                              Text(
+                                                _isExpanded
+                                                    ? 'Show less'
+                                                    : 'Show more',
+                                                style: GoogleFonts.inter(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w500,
+                                                  color: palette.accent,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            );
+                          },
                         ),
                     ],
                   ),
@@ -365,6 +519,9 @@ class _AssistantTurn extends StatefulWidget {
 class _AssistantTurnState extends State<_AssistantTurn> {
   String _bufferedText = '';
   final Map<String, Widget> _segmentCache = {};
+  final Map<String, Widget> _paragraphCache = {};
+  MarkdownStyleSheet? _cachedStyleSheet;
+  bool? _cachedStyleIsDark;
 
   @override
   void initState() {
@@ -386,6 +543,9 @@ class _AssistantTurnState extends State<_AssistantTurn> {
   }
 
   String _purify(String raw) {
+    if (!raw.contains('Model: AI Orchestrator') && !raw.contains('[Error:')) {
+      return raw.trimRight();
+    }
     return raw
         .split('\n')
         .where(
@@ -515,25 +675,9 @@ class _AssistantTurnState extends State<_AssistantTurn> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (isThinking)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 2),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _BrandMark(palette: palette),
-                const SizedBox(width: 10),
-                ThreePulsingDots(color: palette.muted),
-                const SizedBox(width: 10),
-                Text(
-                  'Thinking',
-                  style: GoogleFonts.inter(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w500,
-                    color: palette.muted,
-                  ),
-                ),
-              ],
-            ),
+          const Align(
+            alignment: Alignment.centerLeft,
+            child: ThinkingIndicator(),
           )
         else ...[
           Align(
@@ -596,12 +740,133 @@ class _AssistantTurnState extends State<_AssistantTurn> {
                 ),
               ),
             ),
+          if (!widget.isStreaming && widget.message.planData != null)
+            _InlinePlanCard(
+              planData: widget.message.planData!,
+              palette: palette,
+            ),
+          if (!widget.isStreaming && widget.message.agentStatuses.isNotEmpty)
+            _DeepRolesPanel(
+              roles: widget.message.agentStatuses,
+              palette: widget.palette,
+              initiallyExpanded: false,
+            ),
+          if (!widget.isStreaming && widget.message.notWebVerified)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                'Not web-verified — live web search returned no usable sources.',
+                style: GoogleFonts.inter(
+                  fontSize: 12,
+                  fontStyle: FontStyle.italic,
+                  color: palette.muted,
+                ),
+              ),
+            ),
+          if (!widget.isStreaming && widget.message.sources.isNotEmpty)
+            _SourcesList(sources: widget.message.sources, palette: palette),
           if (!widget.isStreaming && !widget.message.isError && displayText.trim().isNotEmpty)
             _PostStreamActionBar(
               message: widget.message,
               palette: palette,
               disableAnimations: disableAnimations,
             ),
+        ],
+      ],
+    );
+  }
+
+  MarkdownStyleSheet _getStyleSheet(AppPalette palette) {
+    if (_cachedStyleSheet != null && _cachedStyleIsDark == widget.isDark) {
+      return _cachedStyleSheet!;
+    }
+    _cachedStyleIsDark = widget.isDark;
+    _cachedStyleSheet = _buildStyleSheet(palette);
+    return _cachedStyleSheet!;
+  }
+
+  Widget _buildProseSegment({
+    required int segmentIndex,
+    required String content,
+    required MarkdownStyleSheet styleSheet,
+    required bool isTrailing,
+    required bool disableAnimations,
+  }) {
+    if (!widget.isStreaming || !isTrailing) {
+      return MarkdownBody(
+        data: content,
+        selectable: false,
+        styleSheet: styleSheet,
+        onTapLink: (_, href, _) async {
+          if (href == null || !StreamChunk.isSafeHttpUrl(href)) return;
+          final uri = Uri.tryParse(href);
+          if (uri != null) {
+            await launchUrl(uri, mode: LaunchMode.externalApplication);
+          }
+        },
+      );
+    }
+
+    // Split trailing streaming prose at completed paragraph breaks (\n\n) so
+    // already-finished paragraphs are never re-parsed per revealed word.
+    final lastBreak = content.lastIndexOf('\n\n');
+    if (lastBreak <= 0) {
+      return _FadeOnAppear(
+        key: ValueKey('md_${widget.message.messageId}_$segmentIndex'),
+        animate: !disableAnimations,
+        child: MarkdownBody(
+          data: _sanitizeInlineMarkdown(content),
+          selectable: false,
+          styleSheet: styleSheet,
+          onTapLink: (_, href, _) async {
+            if (href == null) return;
+            final uri = Uri.tryParse(href);
+            if (uri != null) {
+              await launchUrl(uri, mode: LaunchMode.externalApplication);
+            }
+          },
+        ),
+      );
+    }
+
+    final completedPart = content.substring(0, lastBreak);
+    final activeTail = content.substring(lastBreak + 2);
+    final paraKey =
+        '${widget.message.messageId}_${segmentIndex}_${completedPart.length}_${widget.isDark}';
+    final completedWidget = _paragraphCache.putIfAbsent(
+      paraKey,
+      () => MarkdownBody(
+        data: completedPart,
+        selectable: false,
+        styleSheet: styleSheet,
+        onTapLink: (_, href, _) async {
+          if (href == null || !StreamChunk.isSafeHttpUrl(href)) return;
+          final uri = Uri.tryParse(href);
+          if (uri != null) {
+            await launchUrl(uri, mode: LaunchMode.externalApplication);
+          }
+        },
+      ),
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        completedWidget,
+        if (activeTail.trim().isNotEmpty) ...[
+          const SizedBox(height: 12),
+          MarkdownBody(
+            data: _sanitizeInlineMarkdown(activeTail),
+            selectable: false,
+            styleSheet: styleSheet,
+            onTapLink: (_, href, _) async {
+              if (href == null) return;
+              final uri = Uri.tryParse(href);
+              if (uri != null) {
+                await launchUrl(uri, mode: LaunchMode.externalApplication);
+              }
+            },
+          ),
         ],
       ],
     );
@@ -614,7 +879,7 @@ class _AssistantTurnState extends State<_AssistantTurn> {
     bool disableAnimations,
   ) {
     final segments = CodeParser.parse(text);
-    final styleSheet = _buildStyleSheet(palette);
+    final styleSheet = _getStyleSheet(palette);
     final widgets = <Widget>[];
 
     for (int i = 0; i < segments.length; i++) {
@@ -645,24 +910,12 @@ class _AssistantTurnState extends State<_AssistantTurn> {
         );
         if (!isTrailing) _segmentCache[cacheKey] = child;
       } else {
-        final safeMarkdown = (widget.isStreaming && isTrailing)
-            ? _sanitizeInlineMarkdown(segment.content)
-            : segment.content;
-        child = _FadeOnAppear(
-          key: ValueKey('md_${widget.message.messageId}_$i'),
-          animate: widget.isStreaming && isTrailing && !disableAnimations,
-          child: MarkdownBody(
-            data: safeMarkdown,
-            selectable: false,
-            styleSheet: styleSheet,
-            onTapLink: (_, href, _) async {
-              if (href == null) return;
-              final uri = Uri.tryParse(href);
-              if (uri != null) {
-                await launchUrl(uri, mode: LaunchMode.externalApplication);
-              }
-            },
-          ),
+        child = _buildProseSegment(
+          segmentIndex: i,
+          content: segment.content,
+          styleSheet: styleSheet,
+          isTrailing: isTrailing,
+          disableAnimations: disableAnimations,
         );
         if (!isTrailing) _segmentCache[cacheKey] = child;
       }
@@ -736,6 +989,290 @@ class _BrandMark extends StatelessWidget {
         Icons.auto_awesome_rounded,
         size: 14,
         color: palette.accent,
+      ),
+    );
+  }
+}
+
+class _WebSearchBanner extends StatelessWidget {
+  final Map<String, dynamic> status;
+  final AppPalette palette;
+
+  const _WebSearchBanner({required this.status, required this.palette});
+
+  @override
+  Widget build(BuildContext context) {
+    final state = (status['state'] ?? 'searching').toString();
+    final count = (status['count'] as num?)?.toInt() ?? 0;
+    final label = state == 'searching'
+        ? 'Searching the web...'
+        : state == 'done'
+            ? 'Found $count web source${count == 1 ? '' : 's'}'
+            : (status['status']?.toString().isNotEmpty ?? false)
+                ? status['status'].toString()
+                : 'No web sources found — not web-verified';
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            state == 'done'
+                ? Icons.public_rounded
+                : (state == 'searching'
+                    ? Icons.search_rounded
+                    : Icons.warning_amber_rounded),
+            size: 14,
+            color: state == 'done' ? palette.accent : palette.muted,
+          ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              label,
+              style: GoogleFonts.inter(
+                fontSize: 12,
+                color: state == 'done' ? palette.accent : palette.muted,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DeepRolesPanel extends StatefulWidget {
+  final List<Map<String, String>> roles;
+  final AppPalette palette;
+  final bool initiallyExpanded;
+
+  const _DeepRolesPanel({
+    required this.roles,
+    required this.palette,
+    required this.initiallyExpanded,
+  });
+
+  @override
+  State<_DeepRolesPanel> createState() => _DeepRolesPanelState();
+}
+
+class _DeepRolesPanelState extends State<_DeepRolesPanel> {
+  late bool _expanded = widget.initiallyExpanded;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.palette;
+    final doneCount = widget.roles.where((r) => r['state'] == 'done').length;
+    final failedCount = widget.roles.where((r) => r['state'] == 'failed').length;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: p.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            onTap: () => setState(() => _expanded = !_expanded),
+            borderRadius: BorderRadius.circular(12),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                children: [
+                  Icon(Icons.psychology_outlined, size: 15, color: p.accent),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      failedCount > 0
+                          ? 'Deep roles ($doneCount done, $failedCount failed)'
+                          : 'Deep roles ($doneCount/${widget.roles.length} done)',
+                      style: GoogleFonts.inter(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: p.text,
+                      ),
+                    ),
+                  ),
+                  Icon(
+                    _expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                    size: 16,
+                    color: p.muted,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_expanded)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+              child: Column(
+                children: widget.roles.map((r) {
+                  final state = r['state'] ?? 'waiting';
+                  final icon = state == 'done'
+                      ? Icons.check_circle_outline_rounded
+                      : state == 'failed'
+                          ? Icons.error_outline_rounded
+                          : state == 'working'
+                              ? Icons.hourglass_top_rounded
+                              : Icons.schedule_rounded;
+                  final color = state == 'done'
+                      ? p.accent
+                      : state == 'failed'
+                          ? p.danger
+                          : p.muted;
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Row(
+                      children: [
+                        Icon(icon, size: 14, color: color),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            r['role'] ?? 'agent',
+                            style: GoogleFonts.inter(fontSize: 12, color: p.text),
+                          ),
+                        ),
+                        Text(
+                          state,
+                          style: GoogleFonts.inter(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w500,
+                            color: color,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SourcesList extends StatelessWidget {
+  final List<Map<String, String>> sources;
+  final AppPalette palette;
+
+  const _SourcesList({required this.sources, required this.palette});
+
+  @override
+  Widget build(BuildContext context) {
+    final safe = sources
+        .where((s) => StreamChunk.isSafeHttpUrl(s['url'] ?? ''))
+        .toList();
+    if (safe.isEmpty) return const SizedBox.shrink();
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: safe.map((s) {
+          final idx = s['index'] ?? '';
+          final title = s['title'] ?? s['url'] ?? '';
+          final url = s['url'] ?? '';
+          return ActionChip(
+            avatar: Icon(Icons.link_rounded, size: 14, color: palette.accent),
+            label: Text(
+              '[$idx] $title',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.inter(fontSize: 11.5, color: palette.text),
+            ),
+            backgroundColor: palette.surface,
+            side: BorderSide(color: palette.border),
+            onPressed: () async {
+              final uri = Uri.tryParse(url);
+              if (uri != null && StreamChunk.isSafeHttpUrl(url)) {
+                await launchUrl(uri, mode: LaunchMode.externalApplication);
+              }
+            },
+          );
+        }).toList(),
+      ),
+    );
+  }
+}
+
+class _InlinePlanCard extends StatelessWidget {
+  final Map<String, dynamic> planData;
+  final AppPalette palette;
+
+  const _InlinePlanCard({
+    required this.planData,
+    required this.palette,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final plan = PlanModel.fromJson(planData);
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () {
+          try {
+            final token = context.read<AuthProvider>().user?.token;
+            context.read<PlanningProvider>().openPlan(plan, token: token);
+            context.read<ChatProvider>().setModes(plan: true);
+          } on ProviderNotFoundException catch (_) {}
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: palette.surface,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: palette.border),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.flag_outlined, size: 16, color: palette.accent),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      plan.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.inter(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: palette.text,
+                      ),
+                    ),
+                    Text(
+                      '${plan.runState.label} · ${plan.steps.length} step(s)'
+                      '${plan.files.isNotEmpty ? " · ${plan.files.length} file(s)" : ""}',
+                      style: GoogleFonts.inter(
+                        fontSize: 11.5,
+                        color: palette.muted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Text(
+                'Open plan',
+                style: GoogleFonts.inter(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: palette.accent,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
