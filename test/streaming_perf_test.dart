@@ -110,6 +110,7 @@ class _PerfStreamService implements AiStreamService {
     bool webSearch = false,
     String? requestId,
     bool skipSaveUserMessage = false,
+    bool bypassCache = false,
   }) {
     controller = StreamController<StreamChunk>();
     return controller!.stream;

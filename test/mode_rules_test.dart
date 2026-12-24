@@ -58,6 +58,7 @@ class _HoldStream implements AiStreamService {
     bool webSearch = false,
     String? requestId,
     bool skipSaveUserMessage = false,
+    bool bypassCache = false,
   }) {
     ctrl = StreamController<StreamChunk>();
     return ctrl!.stream;

@@ -216,6 +216,13 @@ async def stream_with_failover(
     force_cloud: bool = False,
     force_local: bool = False,
     file_ids: Optional[List[str]] = None,
+    raw_prompt: str = "",
+    raw_code: str = "",
+    raw_error: str = "",
+    difficulty: str = "beginner",
+    tone: Optional[str] = None,
+    response_language: Optional[str] = None,
+    bypass_cache: bool = False,
 ) -> AsyncGenerator[ServerSentEvent, None]:
     """
     Centralized streaming logic with automatic failover to Gemini.
@@ -242,6 +249,7 @@ async def stream_with_failover(
         ai_settings = {}
 
     # Enforce active global settings overrides
+    pinned_memories_text = ""
     if ai_settings:
         if ai_settings.get("temperature") is not None:
             temperature = float(ai_settings["temperature"])
@@ -254,9 +262,11 @@ async def stream_with_failover(
             # Inject pinned, non-encrypted development memories
             pinned_memories = [m for m in memories if m.get("pinned") == True and not m.get("encrypted")]
             if pinned_memories:
-                prompt_text += "\n\n[STRICT USER COGNITIVE MEMORIES & STYLE GUIDELINES]:\n"
+                mem_block = "\n\n[STRICT USER COGNITIVE MEMORIES & STYLE GUIDELINES]:\n"
                 for pm in pinned_memories:
-                    prompt_text += f"- {pm.get('text')}\n"
+                    mem_block += f"- {pm.get('text')}\n"
+                pinned_memories_text = mem_block
+                prompt_text += mem_block
 
         # Suppress RAG if disabled globally
         if not ai_settings.get("rag_context", True):
@@ -290,6 +300,78 @@ async def stream_with_failover(
                 yield ServerSentEvent(data=json.dumps({"text": "", "status": "Parsing attached documents...", "done": False}))
 
             yield ServerSentEvent(data=json.dumps({"text": "", "status": "Compiling unified context prompt...", "done": False}))
+
+            # --- TWO-LAYER RESPONSE CACHE (exact Redis + semantic Chroma) ---
+            from app.services import semantic_cache
+
+            cache_eligible = semantic_cache.is_cache_eligible(
+                cache_enabled=bool(settings.CACHE_ENABLED),
+                is_first_message=(len(history) == 0),
+                msg_type=msg_type,
+                raw_prompt=raw_prompt,
+                file_ids=file_ids or ([file_id] if file_id else None),
+                code=raw_code,
+                error=raw_error,
+                web_search=web_search,
+                deep_mode=deep_mode,
+                plan_mode=plan_mode,
+                bypass_cache=bypass_cache,
+            )
+            cache_norm_prompt = ""
+            cache_scope_hash = ""
+            if cache_eligible:
+                cache_norm_prompt = semantic_cache.normalize_prompt(raw_prompt)
+                system_basis = (
+                    prompt_text.replace(raw_prompt, "", 1) if raw_prompt else prompt_text
+                )
+                cache_scope_hash = semantic_cache.build_scope_hash(
+                    user_id=current_user_id,
+                    msg_type=msg_type,
+                    provider=provider,
+                    model_name=model_name or settings.GEMINI_MODEL,
+                    language=language,
+                    difficulty=difficulty,
+                    tone=tone,
+                    response_language=response_language,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    pinned_memories_hash=semantic_cache.sha256_text(pinned_memories_text),
+                    system_prompt_hash=semantic_cache.sha256_text(system_basis),
+                )
+                cached_entry = await semantic_cache.lookup(
+                    normalized_prompt=cache_norm_prompt,
+                    scope_hash=cache_scope_hash,
+                    user_id=current_user_id,
+                )
+                if cached_entry is not None:
+                    cached_text = cached_entry["text"]
+                    cached_model = cached_entry.get("model_name") or model_name or settings.GEMINI_MODEL
+                    root_span.set_attribute("cache.hit", True)
+                    root_span.set_attribute("cache.layer", cached_entry.get("layer", "unknown"))
+                    yield ServerSentEvent(data=json.dumps({"text": cached_text, "done": False}))
+                    message_id = await chat_service.save_message(
+                        chat_id=chat_id,
+                        role="ai",
+                        content=cached_text,
+                        current_user_id=current_user_id,
+                        msg_type=msg_type,
+                        language=language,
+                        model_name=cached_model,
+                        file_id=file_id,
+                        modes=active_modes,
+                    )
+                    yield ServerSentEvent(
+                        event="message",
+                        data=json.dumps({
+                            "text": "",
+                            "done": True,
+                            "chat_id": chat_id,
+                            "message_id": message_id,
+                            "model_name": cached_model,
+                            "cached": True,
+                        }),
+                    )
+                    return
 
             # --- OPTIONAL LIVE WEB SEARCH (real SSE progress events) ---
             if web_search and web_search_query.strip():
@@ -588,6 +670,21 @@ async def stream_with_failover(
             except Exception as e:
                 root_span.set_attribute("llm.failover_triggered", True)
                 root_span.record_exception(e)
+                if current_user_id:
+                    try:
+                        from app.database import get_database
+                        from app.services.notification_dispatcher import emit_notification
+                        fallback_label = "Groq" if active_provider == "gemini" else "cloud backup"
+                        await emit_notification(
+                            get_database(),
+                            current_user_id,
+                            title="Model failover triggered",
+                            message=f"Primary provider ({active_provider}) failed; switched to {fallback_label}.",
+                            channel="model_failure",
+                            severity="high",
+                        )
+                    except Exception as n_exc:
+                        logger.debug("Failover notification skipped: %s", n_exc)
                 if active_provider == "gemini":
                     logger.warning(f"Primary provider (gemini) failed: {e}. Attempting failover to Groq...")
                     final_model_name = "qwen/qwen3.8-27b"
@@ -720,6 +817,15 @@ async def stream_with_failover(
                 not_web_verified=saved_not_web_verified,
                 agent_statuses=list(saved_agent_statuses_map.values()) or None,
             )
+
+            if cache_eligible and complete_text.strip() and not cancel_event.is_set():
+                await semantic_cache.store(
+                    normalized_prompt=cache_norm_prompt,
+                    scope_hash=cache_scope_hash,
+                    user_id=current_user_id,
+                    answer=complete_text,
+                    model_name=final_model_name,
+                )
 
             yield ServerSentEvent(
                 event="message",

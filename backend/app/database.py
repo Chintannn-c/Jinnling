@@ -2,6 +2,7 @@ import logging
 from urllib.parse import urlsplit, urlunsplit
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
 from pymongo import ASCENDING, DESCENDING
+from pymongo.errors import OperationFailure
 from app.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -22,6 +23,33 @@ def _redact_mongo_uri(uri: str) -> str:
         return urlunsplit((parsed.scheme, host, parsed.path, parsed.query, parsed.fragment))
     except Exception:
         return "<invalid mongo uri>"
+
+
+async def _ensure_user_sessions_ttl_index(
+    db: AsyncIOMotorDatabase, ttl_seconds: int
+) -> None:
+    """Create or update the user_sessions TTL index when SESSION_TTL_DAYS changes."""
+    try:
+        await db.user_sessions.create_index(
+            [("created_at", ASCENDING)],
+            expireAfterSeconds=ttl_seconds,
+        )
+    except OperationFailure as exc:
+        if exc.code != 85:  # IndexOptionsConflict
+            raise
+        logger.info(
+            "Updating user_sessions TTL index expireAfterSeconds to %ss via collMod.",
+            ttl_seconds,
+        )
+        await db.command(
+            {
+                "collMod": "user_sessions",
+                "index": {
+                    "keyPattern": {"created_at": 1},
+                    "expireAfterSeconds": ttl_seconds,
+                },
+            }
+        )
 
 
 async def connect_to_mongo() -> None:
@@ -84,9 +112,8 @@ async def connect_to_mongo() -> None:
         _database.workflow_runs.create_index([("user_id", ASCENDING), ("run_id", ASCENDING)]),
         _database.user_sessions.create_index([("user_id", ASCENDING), ("revoked", ASCENDING)]),
         _database.user_sessions.create_index([("session_token_hash", ASCENDING)]),
-        _database.user_sessions.create_index(
-            [("created_at", ASCENDING)],
-            expireAfterSeconds=settings.SESSION_TTL_DAYS * 86400,
+        _ensure_user_sessions_ttl_index(
+            _database, settings.SESSION_TTL_DAYS * 86400
         ),
         _database.collections.create_index([("collection_id", ASCENDING)], unique=True),
         _database.collections.create_index([("user_id", ASCENDING), ("updated_at", DESCENDING)]),

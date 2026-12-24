@@ -313,3 +313,57 @@ def test_delete_account_removes_user_and_data(isolated_auth_client):
     assert fake_db.plans.docs == []
     assert fake_db.user_sessions.docs == []
     assert client.get("/api/auth/profile", headers=headers).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_user_sessions_ttl_index_reconciles_conflict_via_collmod():
+    from pymongo.errors import OperationFailure
+    from app.database import _ensure_user_sessions_ttl_index
+
+    commands = []
+
+    class _ConflictSessions:
+        async def create_index(self, keys, expireAfterSeconds=None):
+            raise OperationFailure("IndexOptionsConflict", code=85)
+
+    class _ConflictDB:
+        user_sessions = _ConflictSessions()
+
+        async def command(self, cmd):
+            commands.append(cmd)
+            return {"ok": 1.0}
+
+    await _ensure_user_sessions_ttl_index(_ConflictDB(), 2592000)
+    assert commands == [
+        {
+            "collMod": "user_sessions",
+            "index": {
+                "keyPattern": {"created_at": 1},
+                "expireAfterSeconds": 2592000,
+            },
+        }
+    ]
+
+
+def test_check_email_endpoint_and_validation(isolated_auth_client):
+    client, _ = isolated_auth_client
+
+    # Unknown email -> exists: false
+    r1 = client.post("/api/auth/check-email", json={"email": "new@example.com"})
+    assert r1.status_code == 200
+    assert r1.json() == {"exists": False}
+
+    # Register user, then check case-insensitively -> exists: true
+    reg = client.post(
+        "/api/auth/register",
+        json={"email": "Found@Example.com", "password": "StrongPass1!", "full_name": "Found"},
+    )
+    assert reg.status_code == 200
+    r2 = client.post("/api/auth/check-email", json={"email": "  found@example.com "})
+    assert r2.status_code == 200
+    assert r2.json() == {"exists": True}
+
+    # Invalid email format -> 422
+    r3 = client.post("/api/auth/check-email", json={"email": "not-an-email"})
+    assert r3.status_code == 422
+

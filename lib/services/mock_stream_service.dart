@@ -49,6 +49,7 @@ class MockStreamService implements AiStreamService {
     bool webSearch = false,
     String? requestId,
     bool skipSaveUserMessage = false,
+    bool bypassCache = false,
   }) async* {
     _cancelled = false;
     lastPlanMode = planMode;

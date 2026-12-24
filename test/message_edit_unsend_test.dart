@@ -40,6 +40,7 @@ class _TestStreamService implements AiStreamService {
     bool webSearch = false,
     String? requestId,
     bool skipSaveUserMessage = false,
+    bool bypassCache = false,
   }) {
     calls++;
     lastSkipSaveUserMessage = skipSaveUserMessage;

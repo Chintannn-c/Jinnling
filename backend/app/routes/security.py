@@ -83,6 +83,18 @@ async def revoke_all_other_sessions(
             "timestamp": datetime.now(timezone.utc).isoformat(),
         },
     )
+    try:
+        from app.services.notification_dispatcher import emit_notification
+        await emit_notification(
+            db,
+            current_user_id,
+            title="Sessions revoked",
+            message=f"Signed out of {len(revoked_ids)} other active session(s).",
+            channel="security_alerts",
+            severity="high",
+        )
+    except Exception as exc:
+        logger.debug("Revoke-all notification skipped: %s", exc)
 
     logger.info(f"🔒 [SECURITY] User {current_user_id} revoked {len(revoked_ids)} other concurrent sessions")
     return {"status": "success", "message": f"Successfully revoked {len(revoked_ids)} other sessions"}
@@ -122,6 +134,19 @@ async def revoke_user_session(
             "timestamp": datetime.now(timezone.utc).isoformat(),
         },
     )
+    try:
+        from app.services.notification_dispatcher import emit_notification
+        dev = session.get("device_name", "device")
+        await emit_notification(
+            db,
+            current_user_id,
+            title="Session revoked",
+            message=f"Signed out session on {dev}.",
+            channel="security_alerts",
+            severity="info",
+        )
+    except Exception as exc:
+        logger.debug("Session revoke notification skipped: %s", exc)
 
     logger.info(f"🔒 [SECURITY] Session {session_id} successfully revoked by user {current_user_id}")
     return {"status": "success", "message": "Session revoked and disconnected successfully"}

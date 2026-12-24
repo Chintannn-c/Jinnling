@@ -546,14 +546,14 @@ class _AccountPageState extends State<AccountPage> {
       return;
     }
 
-    final controller = TextEditingController();
     bool sending = false;
     final userEmail = context.read<AuthProvider>().user?.email ?? _email;
 
     final verifiedCode = await showDialog<String>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AppModalCard(
+      builder: (ctx) => _DialogTextControllerScope(
+        builder: (ctx, controller) => StatefulBuilder(
+          builder: (ctx, setDialogState) => AppModalCard(
           maxWidth: 420,
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -664,10 +664,10 @@ class _AccountPageState extends State<AccountPage> {
             ],
           ),
         ),
+        ),
       ),
     );
 
-    controller.dispose();
     if (verifiedCode != null) {
       await _updateSecuritySettings(true, _biometric, code: verifiedCode);
     }
@@ -736,12 +736,12 @@ class _AccountPageState extends State<AccountPage> {
 
   Future<void> _confirmDeleteAccount() async {
     final palette = AppPalette.of(context);
-    final controller = TextEditingController();
 
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) {
+      builder: (ctx) => _DialogTextControllerScope(
+        builder: (ctx, controller) => StatefulBuilder(
+          builder: (ctx, setDialogState) {
           final matches = controller.text.trim() == 'DELETE';
           return AppModalCard(
             maxWidth: 420,
@@ -819,10 +819,10 @@ class _AccountPageState extends State<AccountPage> {
             ),
           );
         },
+        ),
       ),
     );
 
-    controller.dispose();
     if (confirmed == true && mounted) {
       final ap = context.read<AuthProvider>();
       final ok = await ap.deleteAccount();
@@ -1181,4 +1181,31 @@ class _AccountPageState extends State<AccountPage> {
       ),
     );
   }
+}
+
+/// Owns a [TextEditingController] for the lifetime of a dialog route so it is
+/// disposed only after the exit transition finishes (never while still mounted).
+class _DialogTextControllerScope extends StatefulWidget {
+  const _DialogTextControllerScope({required this.builder});
+
+  final Widget Function(BuildContext context, TextEditingController controller)
+      builder;
+
+  @override
+  State<_DialogTextControllerScope> createState() =>
+      _DialogTextControllerScopeState();
+}
+
+class _DialogTextControllerScopeState
+    extends State<_DialogTextControllerScope> {
+  final TextEditingController _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context, _controller);
 }

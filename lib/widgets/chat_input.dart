@@ -617,7 +617,7 @@ class _ChatInputState extends State<ChatInput>
               Padding(
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(
-                  'Jinnling is AI and can make mistakes. Please double-check responses.',
+                  'Jinnling can make mistakes. Double check responses.',
                   textAlign: TextAlign.center,
                   style: GoogleFonts.inter(
                     fontSize: 11.5,

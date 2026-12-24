@@ -1157,6 +1157,20 @@ Rules:
             run_id=run_id,
             db=db,
         )
+        owner_id = doc.get("user_id")
+        if owner_id and final_state in {"completed", "completed_with_issues", "failed"}:
+            try:
+                from app.services.notification_dispatcher import emit_notification
+                await emit_notification(
+                    db,
+                    str(owner_id),
+                    title=f"Build {final_state.replace('_', ' ')}",
+                    message=doc["summary"],
+                    channel="ai_alerts",
+                    severity="high" if final_state == "failed" else "info",
+                )
+            except Exception as exc:
+                logger.debug("Plan completion notification skipped: %s", exc)
         return doc
 
     def list_project_files(self, plan_id: str, file_records: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:

@@ -68,6 +68,9 @@ class Settings(BaseSettings):
     # AI Config
     GEMINI_MODEL: str = "gemini-2.5-flash"
     LLM_LOG: bool = True
+    CACHE_ENABLED: bool = True
+    SEMANTIC_CACHE_SIMILARITY_THRESHOLD: float = 0.95
+    CACHE_TTL_SECONDS: int = 86400
     ALLOWED_ORIGINS: str = "http://localhost,http://localhost:8000,http://127.0.0.1:8000"
 
     # Risky operational capabilities are opt-in and must stay disabled in production.

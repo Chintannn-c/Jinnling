@@ -204,6 +204,7 @@ abstract class AiStreamService {
     bool webSearch = false,
     String? requestId,
     bool skipSaveUserMessage = false,
+    bool bypassCache = false,
   });
 
   Stream<StreamChunk> resumeStream({required String chatId});
@@ -424,6 +425,7 @@ class StreamService implements AiStreamService {
     bool webSearch = false,
     String? requestId,
     bool skipSaveUserMessage = false,
+    bool bypassCache = false,
   }) {
     return _openStream(
       path: ApiConfig.stream,
@@ -443,6 +445,7 @@ class StreamService implements AiStreamService {
         if (webSearch) 'web_search': true,
         'request_id': ?requestId,
         if (skipSaveUserMessage) 'skip_save_user_message': true,
+        if (bypassCache) 'bypass_cache': true,
         'model_name': ?modelName,
         if (fileIds != null && fileIds.isNotEmpty) 'file_ids': fileIds,
         'temperature': ?temperature,

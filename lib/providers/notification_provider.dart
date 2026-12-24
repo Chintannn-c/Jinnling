@@ -150,6 +150,8 @@ class NotificationProvider extends ChangeNotifier {
     slackWebhookUrl = data['slack_webhook_url'] ?? "";
     discordWebhookUrl = data['discord_webhook_url'] ?? "";
     teamsWebhookUrl = data['teams_webhook_url'] ?? "";
+    _service.pushEnabled = push;
+    _service.soundEnabled = sound;
     
     syncStatus = "Saved & Applied";
     isSyncing = false;
@@ -236,6 +238,12 @@ class NotificationProvider extends ChangeNotifier {
     if (discordWebhookUrlVal != null) discordWebhookUrl = discordWebhookUrlVal;
     if (teamsWebhookUrlVal != null) teamsWebhookUrl = teamsWebhookUrlVal;
 
+    _service.pushEnabled = push;
+    _service.soundEnabled = sound;
+    if (pushVal == true) {
+      unawaited(_service.requestPermission());
+    }
+
     isSyncing = true;
     syncStatus = "Syncing...";
     notifyListeners();
@@ -300,6 +308,8 @@ class NotificationProvider extends ChangeNotifier {
       slackWebhookUrl = originalSlackWebhookUrl;
       discordWebhookUrl = originalDiscordWebhookUrl;
       teamsWebhookUrl = originalTeamsWebhookUrl;
+      _service.pushEnabled = push;
+      _service.soundEnabled = sound;
 
       syncStatus = "Sync Failed (Rolled Back)";
       isSyncing = false;

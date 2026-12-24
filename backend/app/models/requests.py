@@ -65,6 +65,7 @@ class StreamRequest(BaseModel):
     force_local: bool = Field(False, description="Force routing to Local Engine when available")
     request_id: str | None = Field(None, description="Client-generated stream correlation ID")
     skip_save_user_message: bool = Field(False, description="Skip persisting user message when regenerating after an edit")
+    bypass_cache: bool = Field(False, description="Bypass response cache (e.g. retry or regenerate)")
     tone: Literal["concise", "friendly", "formal", "detailed"] | None = None
     response_language: str | None = Field(None, max_length=64)
 

@@ -15,6 +15,8 @@ class NotificationService {
   final FlutterLocalNotificationsPlugin _localNotifications = FlutterLocalNotificationsPlugin();
   WebSocketChannel? _channel;
   bool _isConnected = false;
+  bool pushEnabled = true;
+  bool soundEnabled = true;
   
   static const String boxName = 'notifications_box';
 
@@ -55,16 +57,38 @@ class NotificationService {
           _navigationStreamController.add(details.payload);
         },
       );
+      await requestPermission();
     }
     
     debugPrint('🔔 NotificationService Initialized');
+  }
+
+  /// Requests Android 13+ / iOS notification runtime permission safely.
+  Future<bool> requestPermission() async {
+    if (kIsWeb) return false;
+    try {
+      final android = _localNotifications
+          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+      if (android != null) {
+        return (await android.requestNotificationsPermission()) ?? false;
+      }
+      final ios = _localNotifications
+          .resolvePlatformSpecificImplementation<IOSFlutterLocalNotificationsPlugin>();
+      if (ios != null) {
+        return (await ios.requestPermissions(alert: true, badge: true, sound: true)) ?? false;
+      }
+    } catch (e) {
+      debugPrint('⚠️ Notification permission request failed: $e');
+    }
+    return false;
   }
 
   void connect(String userId, String? token) {
     if (_isConnected) return;
 
     final wsUrl = Uri.parse('${ApiConfig.wsBaseUrl}${ApiConfig.wsNotifications(userId)}${token != null ? '?token=$token' : ''}');
-    debugPrint('🔌 Connecting to Notifications WebSocket: $wsUrl');
+    final safeWsUrl = '${wsUrl.scheme}://${wsUrl.host}${wsUrl.hasPort ? ':${wsUrl.port}' : ''}${wsUrl.path}';
+    debugPrint('🔌 Connecting to Notifications WebSocket: $safeWsUrl');
 
     try {
       _channel = WebSocketChannel.connect(wsUrl);
@@ -104,18 +128,38 @@ class NotificationService {
       // 1. Broadcast to generic listeners (e.g., PlanningProvider)
       _rawMessageStreamController.add(data);
 
-      // 2. Handle as Notification if applicable
-      if (data.containsKey('title') && data.containsKey('body')) {
-        final notification = NotificationModel.fromJson(data);
-        
+      // 2. Handle backend notification envelope ({type: "notification", notification: {title, message, ...}})
+      //    as well as flat {title, body} payloads.
+      NotificationModel? notification;
+      if (data['type'] == 'notification' && data['notification'] is Map) {
+        final n = Map<String, dynamic>.from(data['notification'] as Map);
+        final id = (n['id'] ?? '').toString();
+        final title = (n['title'] ?? '').toString();
+        if (id.isNotEmpty && title.isNotEmpty) {
+          notification = NotificationModel(
+            id: id,
+            title: title,
+            body: (n['message'] ?? n['body'] ?? '').toString(),
+            type: (n['channel'] ?? 'ai_alerts').toString(),
+            timestamp: DateTime.tryParse((n['timestamp'] ?? '').toString()) ?? DateTime.now(),
+            isRead: n['is_read'] == true,
+            data: {'severity': n['severity'] ?? 'info'},
+          );
+        }
+      } else if (data.containsKey('title') && data.containsKey('body')) {
+        notification = NotificationModel.fromJson(data);
+      }
+
+      if (notification != null) {
         // Save to Hive
-        final box = Hive.box<NotificationModel>(boxName);
-        await box.put(notification.id, notification);
+        if (Hive.isBoxOpen(boxName)) {
+          await Hive.box<NotificationModel>(boxName).put(notification.id, notification);
+        }
 
         // Notify notification listeners
         _notificationStreamController.add(notification);
 
-        // Show Local Notification (System Tray)
+        // Show Local Notification (System Tray) respecting push & sound toggles
         await _showLocalNotification(notification);
       }
     } catch (e) {
@@ -124,21 +168,30 @@ class NotificationService {
   }
 
   Future<void> _showLocalNotification(NotificationModel notification) async {
-    if (kIsWeb) {
-      // For web, the browser might block local notifications without permission.
-      // We rely on the In-App stream for web primarily.
+    if (kIsWeb || !pushEnabled) {
       return;
     }
 
-    const AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
-      'main_channel',
-      'Main Notifications',
-      channelDescription: 'Used for all app notifications',
-      importance: Importance.max,
-      priority: Priority.high,
-      showWhen: true,
-    );
-    const NotificationDetails platformDetails = NotificationDetails(android: androidDetails);
+    final androidDetails = soundEnabled
+        ? const AndroidNotificationDetails(
+            'main_channel',
+            'Main Notifications',
+            channelDescription: 'Used for app notifications with sound',
+            importance: Importance.max,
+            priority: Priority.high,
+            playSound: true,
+            showWhen: true,
+          )
+        : const AndroidNotificationDetails(
+            'silent_channel',
+            'Silent Notifications',
+            channelDescription: 'Used for muted app notifications',
+            importance: Importance.high,
+            priority: Priority.defaultPriority,
+            playSound: false,
+            showWhen: true,
+          );
+    final platformDetails = NotificationDetails(android: androidDetails);
 
     await _localNotifications.show(
       id: notification.id.hashCode,

@@ -13,8 +13,8 @@ import '../providers/theme_provider.dart';
 import '../providers/settings_provider.dart';
 import '../theme/app_palette.dart';
 import '../widgets/chat_list_tile.dart';
-import '../widgets/floating_mascot.dart';
 import '../widgets/message_bubble.dart';
+import '../widgets/floating_mascot.dart';
 import '../widgets/chat_input.dart';
 import '../widgets/attachment_button.dart';
 import '../widgets/workspace_search_panel.dart';
@@ -1321,11 +1321,6 @@ class _ChatScreenState extends State<ChatScreen>
   }
 
   Widget _buildEmptyState(AppPalette palette) {
-    const starterPrompts = <String>[
-      'Help me debug an error',
-      'Review this code for issues',
-      'Plan a feature implementation',
-    ];
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 32),
@@ -1336,7 +1331,7 @@ class _ChatScreenState extends State<ChatScreen>
             const RepaintBoundary(child: FloatingMascot()),
             const SizedBox(height: 12),
             Text(
-              'What are you building?',
+              'Ask me anything...',
               textAlign: TextAlign.center,
               style: GoogleFonts.sourceSerif4(
                 fontSize: 25,
@@ -1353,39 +1348,6 @@ class _ChatScreenState extends State<ChatScreen>
                 height: 1.5,
                 color: palette.muted,
               ),
-            ),
-            const SizedBox(height: 20),
-            Wrap(
-              alignment: WrapAlignment.center,
-              spacing: 8,
-              runSpacing: 8,
-              children: starterPrompts
-                  .map(
-                    (prompt) => ActionChip(
-                      label: Text(prompt),
-                      avatar: Icon(
-                        prompt.startsWith('Help')
-                            ? Icons.bug_report_outlined
-                            : prompt.startsWith('Review')
-                                ? Icons.fact_check_outlined
-                                : Icons.account_tree_outlined,
-                        size: 16,
-                        color: palette.accent,
-                      ),
-                      backgroundColor: palette.surface,
-                      side: BorderSide(color: palette.border),
-                      labelStyle: GoogleFonts.inter(
-                        fontSize: 12.5,
-                        color: palette.text,
-                      ),
-                      onPressed: () => _sendPrompt(
-                        prompt,
-                        code: '',
-                        error: '',
-                      ),
-                    ),
-                  )
-                  .toList(),
             ),
           ],
         ),

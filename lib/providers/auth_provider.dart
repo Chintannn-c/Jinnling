@@ -31,10 +31,33 @@ class AuthProvider extends ChangeNotifier {
   String formatError(Object e) {
     final msg = e.toString();
     if (msg.startsWith('Exception: ')) return msg.substring('Exception: '.length);
-    if (msg.contains('Failed to fetch') || msg.contains('SocketException') || msg.contains('TimeoutException')) {
+    if (msg.contains('Failed to fetch') ||
+        msg.contains('SocketException') ||
+        msg.contains('TimeoutException') ||
+        msg.contains('ClientException')) {
       return 'Unable to reach server (${ApiConfig.baseUrl}). Check your connection or backend URL.';
     }
     return msg;
+  }
+
+  void clearError() {
+    if (_error != null) {
+      _error = null;
+      notifyListeners();
+    }
+  }
+
+  /// Returns `true` if registered, `false` if not, or `null` on network/server error.
+  Future<bool?> checkEmailExists(String email) async {
+    _error = null;
+    notifyListeners();
+    try {
+      return await _authService.checkEmailExists(email);
+    } catch (e) {
+      _error = formatError(e);
+      notifyListeners();
+      return null;
+    }
   }
 
   Future<bool> login(String email, String password, {String? otpCode}) async {

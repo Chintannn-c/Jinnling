@@ -160,14 +160,17 @@ class AppCard extends StatelessWidget {
     final bg = elevated ? palette.chipSurface : palette.surface;
     final br = BorderRadius.circular(radius);
 
-    Widget content = Container(
-      padding: padding ?? const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: bg,
+    Widget content = Material(
+      color: bg,
+      shape: RoundedRectangleBorder(
         borderRadius: br,
-        border: Border.all(color: borderColor ?? palette.border),
+        side: BorderSide(color: borderColor ?? palette.border),
       ),
-      child: child,
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: padding ?? const EdgeInsets.all(16),
+        child: child,
+      ),
     );
 
     if (onTap != null) {

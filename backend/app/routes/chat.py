@@ -438,6 +438,13 @@ async def stream_response(request: StreamRequest, current_user_id: str = Depends
                 force_cloud=request.force_cloud,
                 force_local=request.force_local,
                 file_ids=request.file_ids,
+                raw_prompt=request.prompt,
+                raw_code=request.code,
+                raw_error=request.error,
+                difficulty=request.difficulty,
+                tone=request.tone,
+                response_language=request.response_language,
+                bypass_cache=request.bypass_cache,
             ),
             headers={"X-Accel-Buffering": "no"}
         )

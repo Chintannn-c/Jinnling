@@ -95,8 +95,17 @@ async def lifespan(app: FastAPI):
     if getattr(app.state, "redis", None) and app.state.redis._redis is not None:
         async def _redis_pubsub_listener():
             import json as _json
+            import redis.asyncio as _aioredis
             from app.services.llm_gateway import STREAM_CANCEL_CHANNEL, active_streams
-            pubsub = app.state.redis._redis.pubsub()
+            # Dedicated client with no read timeout so idle pub/sub never drops after 5s.
+            sub_client = _aioredis.from_url(
+                get_settings().REDIS_URL,
+                decode_responses=True,
+                socket_connect_timeout=5.0,
+                socket_timeout=None,
+                health_check_interval=30,
+            )
+            pubsub = sub_client.pubsub()
             try:
                 await pubsub.subscribe(STREAM_CANCEL_CHANNEL)
                 await pubsub.psubscribe("notifications:user:*")
@@ -125,6 +134,10 @@ async def lifespan(app: FastAPI):
             finally:
                 try:
                     await pubsub.close()
+                except Exception:
+                    pass
+                try:
+                    await sub_client.close()
                 except Exception:
                     pass
 

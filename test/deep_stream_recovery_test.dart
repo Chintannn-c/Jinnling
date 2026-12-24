@@ -86,6 +86,7 @@ class _ControlledStreamService implements AiStreamService {
     bool webSearch = false,
     String? requestId,
     bool skipSaveUserMessage = false,
+    bool bypassCache = false,
   }) {
     streamCalls++;
     return onStream();

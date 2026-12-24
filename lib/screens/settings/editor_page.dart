@@ -102,15 +102,20 @@ console.log(greet('Jinnling'));''',
                           },
                         ),
                       ),
-                      const Spacer(),
-                      ValueListenableBuilder<({int line, int col})>(
-                        valueListenable: _cursor,
-                        builder: (context, pos, _) => Text(
-                          'Ln ${pos.line}, Col ${pos.col} · ${_fonts[fontIndex]}',
-                          style: GoogleFonts.inter(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w500,
-                            color: palette.accent,
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: ValueListenableBuilder<({int line, int col})>(
+                          valueListenable: _cursor,
+                          builder: (context, pos, _) => Text(
+                            'Ln ${pos.line}, Col ${pos.col} · ${_fonts[fontIndex]}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.right,
+                            style: GoogleFonts.inter(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w500,
+                              color: palette.accent,
+                            ),
                           ),
                         ),
                       ),

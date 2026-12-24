@@ -54,6 +54,7 @@ class ApiConfig {
   static const String patch = '/api/generate-patch';
   
   // Auth Endpoints (JWT)
+  static const String checkEmail = '/api/auth/check-email';
   static const String login = '/api/auth/login';
   static const String register = '/api/auth/register';
   static const String googleLogin = '/api/auth/google';

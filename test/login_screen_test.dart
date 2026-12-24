@@ -20,9 +20,11 @@ class FakeAuthProvider extends ChangeNotifier implements AuthProvider {
   Future<bool> Function(String email, String password)? onLogin;
   Future<bool> Function(String email, String password, String fullName)? onRegister;
   Future<bool> Function()? onGoogleLogin;
+  Future<bool?> Function(String email)? onCheckEmail;
 
   int loginCalls = 0;
   int registerCalls = 0;
+  int checkEmailCalls = 0;
   Map<String, String>? lastRegisterArgs;
 
   @override
@@ -51,6 +53,25 @@ class FakeAuthProvider extends ChangeNotifier implements AuthProvider {
     _sessionExpiredMessage = 'Session expired, please login again';
     _status = AuthStatus.unauthenticated;
     notifyListeners();
+  }
+
+  @override
+  void clearError() {
+    if (_error != null) {
+      _error = null;
+      notifyListeners();
+    }
+  }
+
+  @override
+  Future<bool?> checkEmailExists(String email) async {
+    checkEmailCalls++;
+    _error = null;
+    notifyListeners();
+    if (onCheckEmail != null) {
+      return onCheckEmail!(email);
+    }
+    return true;
   }
 
   @override
@@ -169,36 +190,106 @@ void main() {
     GoogleFonts.config.allowRuntimeFetching = false;
   });
 
-  testWidgets('Validation: login and sign-up enforce fields, confirm match, and strength bar', (tester) async {
+  testWidgets('Step-by-step login and signup check email, animate reveal, focus password, and reset on edit', (tester) async {
+    final checkCompleter = Completer<bool?>();
     final auth = FakeAuthProvider();
+    auth.onCheckEmail = (email) {
+      if (email == 'loading@example.com') return checkCompleter.future;
+      if (email == 'existing@example.com') return Future.value(true);
+      if (email == 'missing@example.com') return Future.value(false);
+      if (email == 'offline@example.com') {
+        auth.failWith('Unable to reach server. Check your connection.');
+        return Future.value(null);
+      }
+      return Future.value(false);
+    };
+
     await tester.pumpWidget(_wrapScreen(auth: auth));
     await _pumpFrames(tester, 650);
 
-    // Tap Sign In with empty fields -> inline errors, no API call
+    // Initially only email field and Continue button are shown
+    expect(find.byKey(const Key('field_email')), findsOneWidget);
+    expect(find.byKey(const Key('field_password')), findsNothing);
+    expect(find.text('Continue'), findsOneWidget);
     expect(find.byKey(const Key('google_auth_button')), findsOneWidget);
-    await tester.tap(find.byKey(const Key('primary_auth_button')));
-    await _pumpFrames(tester, 400);
-    expect(find.text('Please enter a valid email address.'), findsOneWidget);
-    expect(find.text('Please enter your password.'), findsOneWidget);
-    expect(auth.loginCalls, 0);
 
-    // Switch to Sign Up (Google button hidden on sign-up page)
+    // Invalid email format -> inline validation error, no DB check
+    await tester.tap(find.byKey(const Key('primary_auth_button')));
+    await _pumpFrames(tester, 300);
+    expect(find.text('Please enter a valid email address.'), findsOneWidget);
+    expect(auth.checkEmailCalls, 0);
+
+    // Network error shows clear message
+    await tester.enterText(find.descendant(of: find.byKey(const Key('field_email')), matching: find.byType(TextField)), 'offline@example.com');
+    await tester.tap(find.byKey(const Key('primary_auth_button')));
+    await _pumpFrames(tester, 300);
+    expect(find.text('Unable to reach server. Check your connection.'), findsOneWidget);
+    expect(find.byKey(const Key('field_password')), findsNothing);
+
+    // Login: missing email -> "No account found with this email"
+    await tester.enterText(find.descendant(of: find.byKey(const Key('field_email')), matching: find.byType(TextField)), 'missing@example.com');
+    await tester.tap(find.byKey(const Key('primary_auth_button')));
+    await _pumpFrames(tester, 300);
+    expect(find.text('No account found with this email'), findsOneWidget);
+    expect(find.byKey(const Key('field_password')), findsNothing);
+
+    // Loading indicator shown while checking email
+    await tester.enterText(find.descendant(of: find.byKey(const Key('field_email')), matching: find.byType(TextField)), 'loading@example.com');
+    await tester.tap(find.byKey(const Key('primary_auth_button')));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    checkCompleter.complete(true);
+    await _pumpFrames(tester, 400);
+
+    // Password revealed, focused, button changed to "Login"
+    expect(find.byKey(const Key('field_password')), findsOneWidget);
+    expect(find.text('Login'), findsOneWidget);
+    final passField = tester.widget<TextField>(find.descendant(of: find.byKey(const Key('field_password')), matching: find.byType(TextField)));
+    expect(passField.focusNode?.hasFocus, isTrue);
+
+    // Editing email hides and clears password and reverts button to Continue
+    await tester.enterText(find.descendant(of: find.byKey(const Key('field_password')), matching: find.byType(TextField)), 'Secret123!');
+    await tester.enterText(find.descendant(of: find.byKey(const Key('field_email')), matching: find.byType(TextField)), 'changed@example.com');
+    await _pumpFrames(tester, 400);
+    expect(find.byKey(const Key('field_password')), findsNothing);
+    expect(find.text('Continue'), findsOneWidget);
+
+    // Switch to Sign Up (Google button hidden, shows Email + Password initially)
     await tester.ensureVisible(find.byKey(const Key('switch_auth_mode_button')));
     await tester.pump();
     await tester.tap(find.byKey(const Key('switch_auth_mode_button')));
     await _pumpFrames(tester, 450);
-    expect(find.text('Create your account'), findsOneWidget);
+    expect(find.text('Create account'), findsOneWidget);
     expect(find.byKey(const Key('google_auth_button')), findsNothing);
+    expect(find.byKey(const Key('field_email')), findsOneWidget);
+    expect(find.byKey(const Key('field_password')), findsOneWidget);
+    expect(find.byKey(const Key('field_confirm_password')), findsNothing);
+    expect(find.byKey(const Key('field_name')), findsNothing);
+    expect(find.text('Sign Up'), findsOneWidget);
 
-    // Enter name, email, weak password (< 8 chars), mismatched confirm
-    await tester.enterText(find.descendant(of: find.byKey(const Key('field_name')), matching: find.byType(TextField)), 'Chintan');
+    // Confirm password appears only after BOTH valid email and password are filled
     await tester.enterText(find.descendant(of: find.byKey(const Key('field_email')), matching: find.byType(TextField)), 'chintan@example.com');
+    await _pumpFrames(tester, 300);
+    expect(find.byKey(const Key('field_confirm_password')), findsNothing);
+
     await tester.enterText(find.descendant(of: find.byKey(const Key('field_password')), matching: find.byType(TextField)), 'abc');
+    await _pumpFrames(tester, 350);
+    expect(find.byKey(const Key('field_confirm_password')), findsOneWidget);
+
+    // Clearing password hides Confirm password again
+    await tester.enterText(find.descendant(of: find.byKey(const Key('field_password')), matching: find.byType(TextField)), '');
+    await _pumpFrames(tester, 350);
+    expect(find.byKey(const Key('field_confirm_password')), findsNothing);
+
+    // Weak password (< 8 chars) validation
+    await tester.enterText(find.descendant(of: find.byKey(const Key('field_password')), matching: find.byType(TextField)), 'abc');
+    await _pumpFrames(tester, 350);
     await tester.ensureVisible(find.byKey(const Key('primary_auth_button')));
     await tester.tap(find.byKey(const Key('primary_auth_button')));
     await _pumpFrames(tester, 400);
     expect(find.text('Password must be at least 8 characters.'), findsOneWidget);
 
+    // Mismatched confirm validation
     await tester.enterText(find.descendant(of: find.byKey(const Key('field_password')), matching: find.byType(TextField)), 'StrongPass123!');
     await tester.enterText(find.descendant(of: find.byKey(const Key('field_confirm_password')), matching: find.byType(TextField)), 'Mismatch999!');
     await tester.ensureVisible(find.byKey(const Key('primary_auth_button')));
@@ -207,15 +298,23 @@ void main() {
     expect(find.text('Passwords do not match.'), findsOneWidget);
     expect(auth.registerCalls, 0);
 
-    // Fix confirm password -> submits only backend-accepted fields
+    // Signup: existing email -> "This email is already registered"
+    await tester.enterText(find.descendant(of: find.byKey(const Key('field_email')), matching: find.byType(TextField)), 'existing@example.com');
     await tester.enterText(find.descendant(of: find.byKey(const Key('field_confirm_password')), matching: find.byType(TextField)), 'StrongPass123!');
+    await tester.tap(find.byKey(const Key('primary_auth_button')));
+    await _pumpFrames(tester, 300);
+    expect(find.text('This email is already registered'), findsOneWidget);
+    expect(auth.registerCalls, 0);
+
+    // New email + matching passwords -> submits cleanly
+    await tester.enterText(find.descendant(of: find.byKey(const Key('field_email')), matching: find.byType(TextField)), 'chintan@example.com');
     await tester.tap(find.byKey(const Key('primary_auth_button')));
     await tester.pump(const Duration(milliseconds: 50));
     expect(auth.registerCalls, 1);
     expect(auth.lastRegisterArgs, {
       'email': 'chintan@example.com',
       'password': 'StrongPass123!',
-      'full_name': 'Chintan',
+      'full_name': '',
     });
     await _pumpFrames(tester, 800);
   });
@@ -230,6 +329,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 650));
 
     await tester.enterText(find.descendant(of: find.byKey(const Key('field_email')), matching: find.byType(TextField)), 'a@b.com');
+    await tester.tap(find.byKey(const Key('primary_auth_button')));
+    await _pumpFrames(tester, 350);
     await tester.enterText(find.descendant(of: find.byKey(const Key('field_password')), matching: find.byType(TextField)), 'Secret123!');
     await tester.tap(find.byKey(const Key('primary_auth_button')));
     await tester.pump(const Duration(milliseconds: 250));
@@ -260,22 +361,22 @@ void main() {
   testWidgets('Sign-up success shows Account created message before releasing navigation', (tester) async {
     final completer = Completer<bool>();
     final holdStates = <bool>[];
-    final auth = FakeAuthProvider()
-      ..onRegister = (_, _, _) => completer.future;
+    final auth = FakeAuthProvider();
+    auth.onCheckEmail = (_) async => false;
+    auth.onRegister = (_, _, _) => completer.future;
 
     await tester.pumpWidget(_wrapScreen(auth: auth, onHoldNavigation: holdStates.add));
     await tester.pump(const Duration(milliseconds: 650));
 
-    await tester.drag(find.byType(SingleChildScrollView), const Offset(0, -180));
+    await tester.ensureVisible(find.byKey(const Key('switch_auth_mode_button')));
     await tester.pump();
     await tester.tap(find.byKey(const Key('switch_auth_mode_button')));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    await tester.pump();
+    await _pumpFrames(tester, 400);
 
-    await tester.enterText(find.descendant(of: find.byKey(const Key('field_name')), matching: find.byType(TextField)), 'Chintan');
     await tester.enterText(find.descendant(of: find.byKey(const Key('field_email')), matching: find.byType(TextField)), 'a@b.com');
     await tester.enterText(find.descendant(of: find.byKey(const Key('field_password')), matching: find.byType(TextField)), 'Secret123!');
+    await _pumpFrames(tester, 350);
     await tester.enterText(find.descendant(of: find.byKey(const Key('field_confirm_password')), matching: find.byType(TextField)), 'Secret123!');
     await tester.ensureVisible(find.byKey(const Key('primary_auth_button')));
     await tester.tap(find.byKey(const Key('primary_auth_button')));
@@ -298,6 +399,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 650));
 
     await tester.enterText(find.descendant(of: find.byKey(const Key('field_email')), matching: find.byType(TextField)), 'user@test.com');
+    await tester.tap(find.byKey(const Key('primary_auth_button')));
+    await _pumpFrames(tester, 350);
     await tester.enterText(find.descendant(of: find.byKey(const Key('field_password')), matching: find.byType(TextField)), 'WrongPass!');
     await tester.tap(find.byKey(const Key('primary_auth_button')));
     await tester.pump(const Duration(milliseconds: 400));
@@ -393,19 +496,30 @@ void main() {
     mascot = tester.widget<JinnlingMascot>(find.byKey(const Key('jinnling_mascot')));
     expect(mascot.lookX, greaterThan(initialLookX));
 
-    // Focus password (obscured) -> privacy mood.
+    // Continue reveals & focuses password (obscured) -> privacy mood.
+    await tester.ensureVisible(find.byKey(const Key('primary_auth_button')));
+    await tester.tap(find.byKey(const Key('primary_auth_button')));
+    await _pumpFrames(tester, 350);
+    await tester.ensureVisible(find.byKey(const Key('field_password')));
     await tester.tap(find.descendant(of: find.byKey(const Key('field_password')), matching: find.byType(TextField)));
+    await tester.pump();
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, 300));
     await tester.pump();
     mascot = tester.widget<JinnlingMascot>(find.byKey(const Key('jinnling_mascot')));
     expect(mascot.mood, JinnlingMascotMood.privacy);
 
     // Show password ON -> peeking mood.
+    await tester.ensureVisible(find.byKey(const Key('toggle_password_visibility')));
     await tester.tap(find.byKey(const Key('toggle_password_visibility')));
+    await tester.pump();
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, 300));
     await tester.pump();
     mascot = tester.widget<JinnlingMascot>(find.byKey(const Key('jinnling_mascot')));
     expect(mascot.mood, JinnlingMascotMood.peeking);
 
     // Validation error -> errorSignal increments cleanly (scroll back up to inspect header mascot).
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -240));
+    await tester.pump();
     await tester.ensureVisible(find.byKey(const Key('primary_auth_button')));
     await tester.tap(find.byKey(const Key('primary_auth_button')));
     await tester.pump(const Duration(milliseconds: 50));
@@ -439,5 +553,78 @@ void main() {
     );
     await tester.pump();
     expect(find.text('Jinnling'), findsOneWidget);
+  });
+
+  testWidgets('Mobile alignment holds at 320, 360, 390, 430 dp with keyboard open and 1.3x text scale', (tester) async {
+    const widths = <double>[320, 360, 390, 430];
+
+    for (final width in widths) {
+      final height = width <= 360 ? 640.0 : 844.0;
+      for (final keyboardOpen in <bool>[false, true]) {
+        tester.view.physicalSize = Size(width, height);
+        tester.view.devicePixelRatio = 1.0;
+
+        final auth = FakeAuthProvider();
+        await tester.pumpWidget(
+          MediaQuery(
+            data: MediaQueryData(
+              size: Size(width, height),
+              viewInsets: EdgeInsets.only(bottom: keyboardOpen ? 260 : 0),
+              textScaler: const TextScaler.linear(1.3),
+              disableAnimations: true,
+            ),
+            child: ChangeNotifierProvider<AuthProvider>.value(
+              value: auth,
+              child: MaterialApp(
+                theme: ThemeData.dark().copyWith(extensions: const [AppPalette.dark]),
+                home: LoginScreen(key: ValueKey('login_${width}_$keyboardOpen')),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final ctx = 'w=$width kb=$keyboardOpen';
+        expect(tester.takeException(), isNull, reason: 'overflow on $ctx');
+
+        // 1. Header title is centered horizontally on every phone width.
+        final titleRect = tester.getRect(find.text('Hello, Sign in!'));
+        final emailLabelRect = tester.getRect(find.text('Email'));
+        final emailFieldRect = tester.getRect(find.byKey(const Key('field_email')));
+        final btnRect = tester.getRect(find.byKey(const Key('primary_auth_button')));
+        expect(titleRect.center.dx, closeTo(width / 2, 1.5), reason: 'title center ($ctx)');
+        expect(emailLabelRect.left, closeTo(emailFieldRect.left, 0.5), reason: 'label/field left ($ctx)');
+        expect(emailFieldRect.center.dx, closeTo(width / 2, 1.5), reason: 'field center ($ctx)');
+        expect(btnRect.center.dx, closeTo(width / 2, 1.5), reason: 'button center ($ctx)');
+        expect(btnRect.width, lessThanOrEqualTo(260.5), reason: 'button max width ($ctx)');
+        expect(emailFieldRect.width, lessThanOrEqualTo(280.5), reason: 'field max width ($ctx)');
+
+        // 2. Switch to Sign Up cleanly with zero overflow at every width & keyboard state.
+        if (keyboardOpen) {
+          await tester.drag(find.byType(CustomScrollView), const Offset(0, -320));
+          await tester.pumpAndSettle();
+        }
+        await tester.ensureVisible(find.byKey(const Key('switch_auth_mode_button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('switch_auth_mode_button')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: 'signup overflow on $ctx');
+        expect(find.text('Create account'), findsOneWidget);
+
+        // 3. Eye icon glyph ends at underline right edge with 48 dp tap target.
+        final eyeBtnFinder = find.byKey(const Key('toggle_password_visibility'));
+        final eyeBtnRect = tester.getRect(eyeBtnFinder);
+        final eyeIconRect = tester.getRect(
+          find.descendant(of: eyeBtnFinder, matching: find.byType(Icon)),
+        );
+        final passFieldRect = tester.getRect(find.byKey(const Key('field_password')));
+        expect(eyeBtnRect.width, greaterThanOrEqualTo(48.0), reason: 'eye tap width ($ctx)');
+        expect(eyeBtnRect.height, greaterThanOrEqualTo(48.0), reason: 'eye tap height ($ctx)');
+        expect(eyeIconRect.right, closeTo(passFieldRect.right, 1.0), reason: 'eye glyph right ($ctx)');
+      }
+    }
+
+    tester.view.resetPhysicalSize();
+    tester.view.resetDevicePixelRatio();
   });
 }

@@ -49,7 +49,8 @@ class WebSocketService {
         onError: (e) => _handleReconnect(),
       );
       
-      debugPrint('Connected to Sync Hub: $wsUrl');
+      final safeWsUrl = wsUrl.split('?').first;
+      debugPrint('Connected to Sync Hub: $safeWsUrl');
     } catch (e) {
       debugPrint('WS Connection Error: $e');
       _handleReconnect();

@@ -139,6 +139,29 @@ class _NotificationsPageState extends State<NotificationsPage>
               ),
             ),
             const Spacer(),
+            TextButton.icon(
+              onPressed: () async {
+                HapticFeedback.lightImpact();
+                final msg = await np.addTestNotification();
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(msg, style: GoogleFonts.inter(color: palette.text)),
+                    backgroundColor: palette.surface,
+                    behavior: SnackBarBehavior.floating,
+                  ),
+                );
+              },
+              icon: Icon(Icons.send_outlined, size: 15, color: palette.accent),
+              label: Text(
+                'Test alert',
+                style: GoogleFonts.inter(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: palette.accent,
+                ),
+              ),
+            ),
             if (np.notifications.isNotEmpty)
               TextButton(
                 onPressed: () {
@@ -313,30 +336,6 @@ class _NotificationsPageState extends State<NotificationsPage>
           icon: Icons.swap_horiz_rounded,
           value: np.modelFailure,
           onChanged: (v) => np.updateSettings(modelFailureVal: v),
-          accentColor: palette.accent,
-        ),
-        SettingsToggle(
-          label: 'Deployment events',
-          subtitle: 'Build and deployment status changes',
-          icon: Icons.rocket_launch_outlined,
-          value: np.deployment,
-          onChanged: (v) => np.updateSettings(deploymentVal: v),
-          accentColor: palette.accent,
-        ),
-        SettingsToggle(
-          label: 'Collaboration',
-          subtitle: 'Shared workspace activity',
-          icon: Icons.group_outlined,
-          value: np.collaboration,
-          onChanged: (v) => np.updateSettings(collaborationVal: v),
-          accentColor: palette.accent,
-        ),
-        SettingsToggle(
-          label: 'Email digests',
-          subtitle: 'Send summary emails for missed alerts',
-          icon: Icons.email_outlined,
-          value: np.email,
-          onChanged: (v) => np.updateSettings(emailVal: v),
           accentColor: palette.accent,
         ),
         SettingsToggle(

@@ -109,6 +109,7 @@ class ControllableStreamService implements AiStreamService {
     bool webSearch = false,
     String? requestId,
     bool skipSaveUserMessage = false,
+    bool bypassCache = false,
   }) {
     streamCalls++;
     cancelled = false;
@@ -305,9 +306,9 @@ void main() {
       );
       await tester.pump();
 
-      // Empty state shows calm greeting and starter prompt chips
-      expect(find.text('What are you building?'), findsOneWidget);
-      expect(find.byType(ActionChip), findsWidgets);
+      // Empty state shows calm greeting without starter prompt chips
+      expect(find.text('Ask me anything...'), findsOneWidget);
+      expect(find.byType(ActionChip), findsNothing);
 
       // Enter text in composer TextField and submit
       final composerField = find.descendant(

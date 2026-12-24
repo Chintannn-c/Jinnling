@@ -1117,6 +1117,7 @@ class ChatProvider extends ChangeNotifier {
         _lastCode,
         _lastError,
         fileIds: fileIds,
+        bypassCache: true,
       );
     } on RateLimitException catch (e) {
       setRateLimitCooldown(e.retryAfter);
@@ -1241,6 +1242,7 @@ class ChatProvider extends ChangeNotifier {
     int? maxTokens,
     Map<String, String>? customApiKeys,
     bool skipSaveUserMessage = false,
+    bool bypassCache = false,
     String? modeOverride,
   }) async {
     final effectiveMode = modeOverride ??
@@ -1342,6 +1344,7 @@ class ChatProvider extends ChangeNotifier {
                 webSearch: _webSearchEnabled,
                 requestId: requestId.toString(),
                 skipSaveUserMessage: skipSaveUserMessage,
+                bypassCache: bypassCache,
               )
             : const Stream<StreamChunk>.empty(),
         onAbort: _streamService.cancel,
@@ -2106,6 +2109,7 @@ class ChatProvider extends ChangeNotifier {
           '',
           '',
           skipSaveUserMessage: true,
+          bypassCache: true,
         );
       } catch (_) {
         // Keep the edited message and expose Retry via error bubble.

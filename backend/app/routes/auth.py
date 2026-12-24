@@ -20,7 +20,7 @@ from app.services.redis_service import redis_service
 from app.services.socket_manager import manager as socket_manager
 from app.routes.deps import get_current_user_id, get_current_token_hash
 from uuid import uuid4
-from pydantic import BaseModel
+from pydantic import BaseModel, EmailStr, field_validator
 from typing import Literal
 
 async def register_session(db, request: Request, user_id: str, access_token: str):
@@ -181,6 +181,25 @@ async def _issue_2fa_otp(db, user: dict) -> None:
     )
     await _send_otp_email(user["email"], code)
 
+class CheckEmailRequest(BaseModel):
+    email: EmailStr
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _normalize_email(cls, value: str) -> str:
+        return value.strip().lower() if isinstance(value, str) else value
+
+
+@router.post("/check-email")
+@limiter.limit("10/minute")
+async def check_email(request: Request, body_req: CheckEmailRequest):
+    """Check whether an email address is already registered."""
+    db = await get_db()
+    email = body_req.email.strip().lower()
+    existing = await db.users.find_one({"email": email}, {"_id": 1})
+    return {"exists": existing is not None}
+
+
 @router.post("/register", response_model=Token)
 @limiter.limit("5/hour")
 async def register(request: Request, user_in: UserCreate):
@@ -281,6 +300,19 @@ async def login(request: Request, user_in: UserLogin):
 
     access_token = auth_service.create_access_token(subject=user["_id"])
     await register_session(db, request, user["_id"], access_token)
+    try:
+        from app.services.notification_dispatcher import emit_notification
+        device = request.headers.get("X-Device-Name") or "new device"
+        await emit_notification(
+            db,
+            user["_id"],
+            title="New sign-in",
+            message=f"Signed in with password from {device}.",
+            channel="security_alerts",
+            severity="info",
+        )
+    except Exception as exc:
+        logger.debug("Sign-in notification skipped: %s", exc)
 
     return Token(
         access_token=access_token,
@@ -337,6 +369,19 @@ async def _upsert_oauth_user_and_issue_token(
 
     access_token = auth_service.create_access_token(subject=user["_id"])
     await register_session(db, request, user["_id"], access_token)
+    try:
+        from app.services.notification_dispatcher import emit_notification
+        device = request.headers.get("X-Device-Name") or "new device"
+        await emit_notification(
+            db,
+            user["_id"],
+            title="New sign-in",
+            message=f"Signed in with {provider.title()} from {device}.",
+            channel="security_alerts",
+            severity="info",
+        )
+    except Exception as exc:
+        logger.debug("OAuth sign-in notification skipped: %s", exc)
 
     return Token(
         access_token=access_token,
@@ -644,14 +689,16 @@ async def clear_memory(request: Request, current_user_id: str = Depends(get_curr
         await db.messages.delete_many({"chat_id": {"$in": chat_ids[start : start + 200]}})
     await db.chats.delete_many({"user_id": current_user_id})
 
-    # 1b. Purge ChromaDB vectors for user's files and conversations
+    # 1b. Purge ChromaDB vectors and response cache for user's files and conversations
     try:
         from app.services.indexer_service import indexer
         from app.services.vector_service import vector_service
+        from app.services import semantic_cache
         await indexer.delete_user_file_vectors(current_user_id)
         await vector_service.delete_user_vectors(chat_ids)
+        await semantic_cache.delete_user_entries(current_user_id)
     except Exception as exc:
-        logger.warning("Vector cleanup failed during clear-memory for %s: %s", current_user_id, exc)
+        logger.warning("Vector/cache cleanup failed during clear-memory for %s: %s", current_user_id, exc)
     
     # 2. Reset usage statistics
     await db.users.update_one(
@@ -701,14 +748,16 @@ async def delete_account(
                 await db.messages.delete_many({"chat_id": {"$in": deleted_chat_ids[start : start + 200]}})
         await db.chats.delete_many({"user_id": current_user_id})
 
-    # 2b. Purge ChromaDB vectors for user's files and conversations
+    # 2b. Purge ChromaDB vectors and response cache for user's files and conversations
     try:
         from app.services.indexer_service import indexer
         from app.services.vector_service import vector_service
+        from app.services import semantic_cache
         await indexer.delete_user_file_vectors(current_user_id)
         await vector_service.delete_user_vectors(deleted_chat_ids)
+        await semantic_cache.delete_user_entries(current_user_id)
     except Exception as exc:
-        logger.warning("Vector cleanup failed during delete-account for %s: %s", current_user_id, exc)
+        logger.warning("Vector/cache cleanup failed during delete-account for %s: %s", current_user_id, exc)
 
     # 3. Delete sessions, plans, notifications (if present)
     if hasattr(db, "user_sessions"):

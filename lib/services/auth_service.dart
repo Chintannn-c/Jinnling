@@ -171,6 +171,24 @@ class AuthService {
     }
   }
 
+  /// Check whether an email address is already registered.
+  Future<bool> checkEmailExists(String email) async {
+    final normalizedEmail = email.trim().toLowerCase();
+    final response = await _client
+        .post(
+          Uri.parse('${ApiConfig.baseUrl}${ApiConfig.checkEmail}'),
+          headers: _authHeaders,
+          body: jsonEncode({'email': normalizedEmail}),
+        )
+        .timeout(const Duration(seconds: 15));
+
+    if (response.statusCode == 200) {
+      final data = jsonDecode(response.body);
+      return data is Map<String, dynamic> && data['exists'] == true;
+    }
+    throw Exception(_extractErrorMessage(response, 'Unable to verify email'));
+  }
+
   /// Login with email and password (and optional 2FA OTP code)
   Future<User> login(String email, String password, {String? otpCode}) async {
     final normalizedEmail = email.trim().toLowerCase();
