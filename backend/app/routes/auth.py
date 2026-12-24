@@ -536,8 +536,8 @@ async def update_security(request: SecurityUpdateRequest, current_user_id: str =
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
         
-    # If enabling two_factor, check code
-    if request.two_factor and not user.get("two_factor"):
+    # Require a fresh verification code when enabling OR disabling 2FA.
+    if request.two_factor != bool(user.get("two_factor")):
         if not _is_otp_valid(user, request.code):
             raise HTTPException(status_code=400, detail="Invalid or expired verification code.")
 
@@ -575,23 +575,35 @@ async def export_data(current_user_id: str = Depends(get_current_user_id)):
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
         
-    # Retrieve all user chats
-    chats_cursor = db.chats.find({"user_id": current_user_id})
-    chats_list = []
-    async for chat in chats_cursor:
-        messages_cursor = db.messages.find({"chat_id": chat["chat_id"], "deleted": {"$ne": True}})
-        messages = []
-        async for msg in messages_cursor:
-            messages.append({
-                "role": msg.get("role"),
-                "content": msg.get("content"),
-                "timestamp": str(msg.get("timestamp"))
-            })
-        chats_list.append({
+    # Retrieve all user chats and batch-fetch messages (avoid N+1)
+    chats_docs = []
+    chat_ids: list[str] = []
+    async for chat in db.chats.find({"user_id": current_user_id}):
+        chats_docs.append(chat)
+        if chat.get("chat_id"):
+            chat_ids.append(chat["chat_id"])
+
+    messages_by_chat: dict[str, list[dict]] = {}
+    if chat_ids and hasattr(db, "messages"):
+        for start in range(0, len(chat_ids), 200):
+            batch_ids = chat_ids[start : start + 200]
+            async for msg in db.messages.find({"chat_id": {"$in": batch_ids}, "deleted": {"$ne": True}}):
+                cid = msg.get("chat_id")
+                if cid:
+                    messages_by_chat.setdefault(cid, []).append({
+                        "role": msg.get("role"),
+                        "content": msg.get("content"),
+                        "timestamp": str(msg.get("timestamp")),
+                    })
+
+    chats_list = [
+        {
             "title": chat.get("title"),
-            "messages": messages,
-            "created_at": str(chat.get("created_at"))
-        })
+            "messages": messages_by_chat.get(chat.get("chat_id", ""), []),
+            "created_at": str(chat.get("created_at")),
+        }
+        for chat in chats_docs
+    ]
         
     return {
         "export_metadata": {
@@ -623,12 +635,13 @@ async def clear_memory(request: Request, current_user_id: str = Depends(get_curr
                 logger.error(f"Failed to delete file {file_path}: {e}")
     await db.files.delete_many({"user_id": current_user_id})
 
-    # 1. Clear all conversations and collect chat_ids for vector cleanup
+    # 1. Clear all conversations and collect chat_ids for batched deletion + vector cleanup
     chat_ids: list[str] = []
-    chats_cursor = db.chats.find({"user_id": current_user_id})
-    async for chat in chats_cursor:
-        chat_ids.append(chat["chat_id"])
-        await db.messages.delete_many({"chat_id": chat["chat_id"]})
+    async for chat in db.chats.find({"user_id": current_user_id}, {"chat_id": 1}):
+        if chat.get("chat_id"):
+            chat_ids.append(chat["chat_id"])
+    for start in range(0, len(chat_ids), 200):
+        await db.messages.delete_many({"chat_id": {"$in": chat_ids[start : start + 200]}})
     await db.chats.delete_many({"user_id": current_user_id})
 
     # 1b. Purge ChromaDB vectors for user's files and conversations
@@ -677,13 +690,15 @@ async def delete_account(
                     logger.error(f"Failed to delete file {file_path}: {e}")
         await db.files.delete_many({"user_id": current_user_id})
 
-    # 2. Delete chats and their messages
+    # 2. Delete chats and their messages in batches (avoid N+1)
     deleted_chat_ids: list[str] = []
     if hasattr(db, "chats"):
-        async for chat in db.chats.find({"user_id": current_user_id}):
-            deleted_chat_ids.append(chat["chat_id"])
-            if hasattr(db, "messages"):
-                await db.messages.delete_many({"chat_id": chat["chat_id"]})
+        async for chat in db.chats.find({"user_id": current_user_id}, {"chat_id": 1}):
+            if chat.get("chat_id"):
+                deleted_chat_ids.append(chat["chat_id"])
+        if hasattr(db, "messages"):
+            for start in range(0, len(deleted_chat_ids), 200):
+                await db.messages.delete_many({"chat_id": {"$in": deleted_chat_ids[start : start + 200]}})
         await db.chats.delete_many({"user_id": current_user_id})
 
     # 2b. Purge ChromaDB vectors for user's files and conversations

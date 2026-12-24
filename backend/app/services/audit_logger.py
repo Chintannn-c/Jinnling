@@ -83,7 +83,7 @@ class AuditLogger:
     async def initialize(self, db):
         """Connect to MongoDB for persistent audit storage."""
         try:
-            self._db_collection = db["audit_log"]
+            self._db_collection = db["audit_logs"]
             # Create indexes
             await self._db_collection.create_index("timestamp")
             await self._db_collection.create_index("workflow_id")

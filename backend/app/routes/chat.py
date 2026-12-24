@@ -48,8 +48,20 @@ async def _build_file_context(file_ids: list[str] | None, current_user_id: str, 
     file_context = ""
     if file_ids:
         logger.info(f"📁 [FILE INJECTION] Processing {len(file_ids)} files for user {current_user_id}")
+        meta_by_id: dict[str, dict] = {}
+        try:
+            from app.database import get_database
+            db = get_database()
+            if db is not None and hasattr(db, "files") and hasattr(db.files, "find"):
+                async for doc in db.files.find({"file_id": {"$in": list(dict.fromkeys(file_ids))}}):
+                    if doc.get("file_id"):
+                        meta_by_id[doc["file_id"]] = doc
+        except Exception:
+            meta_by_id = {}
         for fid in file_ids:
-            meta = await chat_service.get_file_metadata(fid)
+            meta = meta_by_id.get(fid)
+            if meta is None:
+                meta = await chat_service.get_file_metadata(fid)
             if not meta:
                 raise HTTPException(
                     status_code=400,
@@ -297,6 +309,10 @@ async def orchestrate_response(request: StreamRequest, current_user_id: str = De
         except PermissionError:
             raise HTTPException(status_code=403, detail="Not authorized to access this chat")
 
+        # Read history BEFORE saving current prompt so it isn't sent to the model twice.
+        history = await chat_service.get_chat_context(chat_id, max_messages=10)
+        file_context = await _build_file_context(request.file_ids, current_user_id, request.prompt)
+
         # SECURITY FIX: Pass current_user_id
         fid = request.file_ids[0] if request.file_ids else None
         await chat_service.save_message(
@@ -305,9 +321,6 @@ async def orchestrate_response(request: StreamRequest, current_user_id: str = De
             msg_type="orchestrate", language=request.language,
             file_id=fid,
         )
-
-        file_context = await _build_file_context(request.file_ids, current_user_id, request.prompt)
-        history = await chat_service.get_chat_context(chat_id, max_messages=10)
         result = await orchestrator_service.orchestrator.get_parallel_response(
             prompt=request.prompt + file_context,
             history=history,
@@ -372,6 +385,11 @@ async def stream_response(request: StreamRequest, current_user_id: str = Depends
             m for m, on in (("plan", request.plan_mode), ("deep", request.deep_mode), ("web", request.web_search))
             if on
         ]
+        # Read history and validate attached files BEFORE saving the user message
+        # so the prompt isn't duplicated in history and failed attachments leave no orphan msg.
+        history = await chat_service.get_chat_context(chat_id, max_messages=10)
+        file_context = await _build_file_context(request.file_ids, current_user_id, request.prompt)
+
         # SECURITY FIX: Pass current_user_id (skip duplicate save when regenerating after an edit)
         fid = request.file_ids[0] if request.file_ids else None
         if not request.skip_save_user_message:
@@ -383,11 +401,6 @@ async def stream_response(request: StreamRequest, current_user_id: str = Depends
                 modes=active_modes,
                 skip_ownership_check=True,
             )
-
-        history = await chat_service.get_chat_context(chat_id, max_messages=10)
-        
-        # FILE CONTEXT INJECTION: Fetch and append file contents if provided
-        file_context = await _build_file_context(request.file_ids, current_user_id, request.prompt)
 
         prompt_text = build_prompt(
             prompt=(request.prompt if request.prompt else f"Process this {request.type} request")

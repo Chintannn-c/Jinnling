@@ -99,6 +99,9 @@ class _ChatInputState extends State<ChatInput>
   bool _isButtonPressed = false;
   bool _isExpandedByWrap = false;
   double _lastCompactFieldWidth = 220;
+  String? _collectionQuery;
+  bool _collectionsRequested = false;
+  static final RegExp _collectionTriggerRegex = RegExp(r'(?:^|\s)#([^\s#]*)$');
   late AnimationController _voiceController;
   final AudioRecorder _audioRecorder = AudioRecorder();
   ClipboardImagePasteListener? _imagePasteListener;
@@ -139,7 +142,34 @@ class _ChatInputState extends State<ChatInput>
 
   void _onTextChanged() {
     if (!mounted) return;
+    final match = _collectionTriggerRegex.firstMatch(_promptCtrl.text);
+    _collectionQuery = match?.group(1);
+    if (_collectionQuery != null && !_collectionsRequested) {
+      _collectionsRequested = true;
+      context.read<ChatProvider>().loadCollections();
+    }
     _updateWrapExpansion(_lastCompactFieldWidth);
+    setState(() {});
+  }
+
+  void _selectCollection(ChatProvider cp, Map<String, dynamic> col) {
+    final name = (col['name'] ?? '').toString().trim();
+    final id = (col['collection_id'] ?? '').toString().trim();
+    if (name.isEmpty) return;
+    final text = _promptCtrl.text;
+    final replaced = text.replaceFirst(
+      RegExp(r'#([^\s#]*)$'),
+      '#$name ',
+    );
+    _promptCtrl.value = TextEditingValue(
+      text: replaced,
+      selection: TextSelection.collapsed(offset: replaced.length),
+    );
+    if (id.isNotEmpty && !cp.activeCollectionIds.contains(id)) {
+      cp.toggleCollectionId(id);
+    }
+    _collectionQuery = null;
+    _focus.requestFocus();
     setState(() {});
   }
 
@@ -149,7 +179,7 @@ class _ChatInputState extends State<ChatInput>
       _isExpandedByWrap = false;
       return;
     }
-    if (text.contains('\n')) {
+    if (text.contains('\n') || text.length > 400) {
       _isExpandedByWrap = true;
       return;
     }
@@ -473,9 +503,88 @@ class _ChatInputState extends State<ChatInput>
                   ),
                 );
 
+          final matchingCollections = _collectionQuery == null
+              ? const <Map<String, dynamic>>[]
+              : cp.collections.where((c) {
+                  final name = (c['name'] ?? '').toString().toLowerCase();
+                  final q = _collectionQuery!.toLowerCase();
+                  return q.isEmpty || name.contains(q);
+                }).toList();
+          final selectedCollections = cp.collections
+              .where((c) => cp.activeCollectionIds.contains(c['collection_id']))
+              .toList();
+
           return Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (matchingCollections.isNotEmpty)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 6),
+                  constraints: const BoxConstraints(maxHeight: 168),
+                  decoration: BoxDecoration(
+                    color: palette.surface,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: palette.border),
+                  ),
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    itemCount: matchingCollections.length,
+                    itemBuilder: (_, i) {
+                      final col = matchingCollections[i];
+                      final name = (col['name'] ?? '').toString();
+                      final count = (col['file_ids'] as List?)?.length ?? 0;
+                      return InkWell(
+                        onTap: () => _selectCollection(cp, col),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          child: Row(
+                            children: [
+                              Icon(Icons.folder_copy_outlined, size: 15, color: palette.accent),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  '#$name',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: GoogleFonts.inter(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w500,
+                                    color: palette.text,
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                '$count file${count == 1 ? '' : 's'}',
+                                style: GoogleFonts.inter(fontSize: 11.5, color: palette.muted),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              if (selectedCollections.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: selectedCollections
+                        .map(
+                          (col) => InputChip(
+                            avatar: Icon(Icons.folder_copy_outlined, size: 14, color: palette.accent),
+                            label: Text('#${col['name']}'),
+                            visualDensity: VisualDensity.compact,
+                            onDeleted: () => cp.removeCollectionId(
+                              (col['collection_id'] ?? '').toString(),
+                            ),
+                          ),
+                        )
+                        .toList(),
+                  ),
+                ),
               Container(
                 decoration: BoxDecoration(
                   color: palette.surface,

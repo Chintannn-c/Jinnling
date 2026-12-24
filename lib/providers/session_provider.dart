@@ -143,15 +143,17 @@ class SessionProvider extends ChangeNotifier {
         }
       }
       
-      // Rollback on failure
-      if (removedSession != null) {
-        _sessions.insert(index, removedSession);
+      // Rollback on failure (safe against concurrent list changes)
+      if (removedSession != null && !_sessions.any((s) => s.id == removedSession!.id)) {
+        final safeIdx = index.clamp(0, _sessions.length);
+        _sessions.insert(safeIdx, removedSession);
         notifyListeners();
       }
       return false;
     } catch (e) {
-      if (removedSession != null) {
-        _sessions.insert(index, removedSession);
+      if (removedSession != null && !_sessions.any((s) => s.id == removedSession!.id)) {
+        final safeIdx = index.clamp(0, _sessions.length);
+        _sessions.insert(safeIdx, removedSession);
         notifyListeners();
       }
       return false;

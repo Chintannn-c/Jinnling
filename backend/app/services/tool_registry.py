@@ -164,7 +164,7 @@ def build_default_tool_registry() -> ToolRegistry:
             description="Read a file inside the workspace root.",
             parameter_schema={"type": "object", "properties": {"relative_path": {"type": "string"}}, "required": ["relative_path"]},
             permission=ToolAction.READ_FILE,
-            handler=lambda relative_path: asyncio.to_thread(agent_tools.read_file, relative_path),
+            handler=lambda relative_path: agent_tools.read_file(relative_path),
             timeout_s=5.0,
         )
     )
@@ -174,7 +174,7 @@ def build_default_tool_registry() -> ToolRegistry:
             description="List files inside a workspace directory.",
             parameter_schema={"type": "object", "properties": {"relative_path": {"type": "string"}}, "required": []},
             permission=ToolAction.LIST_FILES,
-            handler=lambda relative_path=".": asyncio.to_thread(agent_tools.list_files, relative_path),
+            handler=lambda relative_path=".": agent_tools.list_files(relative_path),
             timeout_s=5.0,
         )
     )
@@ -188,7 +188,7 @@ def build_default_tool_registry() -> ToolRegistry:
                 "required": ["relative_path", "content"],
             },
             permission=ToolAction.WRITE_FILE,
-            handler=lambda relative_path, content: asyncio.to_thread(agent_tools.write_file, relative_path, content),
+            handler=lambda relative_path, content: agent_tools.write_file(relative_path, content),
             timeout_s=8.0,
         )
     )

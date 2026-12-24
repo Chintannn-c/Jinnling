@@ -82,6 +82,8 @@ class _PlanQuestionsSheetBodyState extends State<_PlanQuestionsSheetBody> {
                     'assets/icon/jinnling_icon.png',
                     width: 20,
                     height: 20,
+                    cacheWidth: 64,
+                    cacheHeight: 64,
                     errorBuilder: (_, _, _) =>
                         Icon(Icons.help_outline_rounded, size: 18, color: palette.accent),
                   ),

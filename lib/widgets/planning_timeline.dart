@@ -189,6 +189,8 @@ class _PlanningTimelineState extends State<PlanningTimeline> {
                 'assets/icon/jinnling_icon.png',
                 width: 18,
                 height: 18,
+                cacheWidth: 64,
+                cacheHeight: 64,
                 errorBuilder: (_, _, _) =>
                     Icon(Icons.auto_awesome, size: 16, color: palette.accent),
               ),
@@ -303,6 +305,8 @@ class _PlanningTimelineState extends State<PlanningTimeline> {
               'assets/icon/jinnling_icon.png',
               width: 20,
               height: 20,
+              cacheWidth: 64,
+              cacheHeight: 64,
               errorBuilder: (_, _, _) =>
                   Icon(Icons.flag_outlined, size: 17, color: palette.accent),
             ),

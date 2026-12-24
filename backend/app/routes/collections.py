@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from app.database import get_db
@@ -43,10 +43,19 @@ async def create_collection(
 
 
 @router.get("")
-async def list_collections(current_user_id: str = Depends(get_current_user_id)):
+async def list_collections(
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=200),
+    current_user_id: str = Depends(get_current_user_id),
+):
     db = await get_db()
     items = []
-    async for doc in db.collections.find({"user_id": current_user_id}, {"_id": 0}):
+    cursor = db.collections.find({"user_id": current_user_id}, {"_id": 0})
+    if hasattr(cursor, "skip"):
+        cursor = cursor.skip(skip)
+    if hasattr(cursor, "limit"):
+        cursor = cursor.limit(limit)
+    async for doc in cursor:
         items.append(doc)
     return {"status": "success", "collections": items}
 

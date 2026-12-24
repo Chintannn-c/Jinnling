@@ -179,10 +179,15 @@ async def upload_files(
 
 @router.get("/user-files")
 @router.get("/user-files/{user_id}") # Support both path and JWT-only versions for compatibility
-async def list_files(user_id: str | None = None, current_user_id: str = Depends(get_current_user_id)):
-    """List all files for the authenticated user."""
-    # Logic: Always prefer the authenticated user's ID
-    return await chat_service.get_user_files(current_user_id)
+async def list_files(
+    user_id: str | None = None,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=200),
+    current_user_id: str = Depends(get_current_user_id),
+):
+    """List files for the authenticated user (paginated)."""
+    files = await chat_service.get_user_files(current_user_id)
+    return files[skip : skip + limit]
 
 
 @router.post("/analyze-file", response_model=ChatResponse)

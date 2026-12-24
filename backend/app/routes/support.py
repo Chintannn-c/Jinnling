@@ -40,7 +40,7 @@ class UpdateTicketStatusRequest(BaseModel):
 
 async def _get_caller_profile(db, user_id: str) -> tuple[str, bool]:
     """Return (email, is_staff) for the authenticated caller."""
-    user = await db.users.find_one({"user_id": user_id}, {"email": 1, "role": 1})
+    user = await db.users.find_one({"_id": user_id}, {"email": 1, "role": 1})
     email = str((user or {}).get("email") or "").strip().lower()
     role = str((user or {}).get("role") or "").strip().lower()
     admin_emails = {

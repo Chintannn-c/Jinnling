@@ -12,9 +12,18 @@ router = APIRouter(prefix="/api/auth", tags=["storage"])
 
 @router.get("/storage/usage")
 async def get_storage_usage(current_user_id: str = Depends(get_current_user_id)):
-    """Return real server-side storage usage for the authenticated user."""
+    """Return real server-side storage usage for the authenticated user (cached 60s)."""
+    cache_key = f"storage:{current_user_id}"
+    try:
+        from app.services.redis_service import redis_service
+        cached = await redis_service.get(cache_key)
+        if isinstance(cached, dict):
+            return cached
+    except Exception:
+        pass
+
     db = await get_db()
-    user = await db.users.find_one({"_id": current_user_id})
+    user = await db.users.find_one({"_id": current_user_id}, {"_id": 1})
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
@@ -81,7 +90,7 @@ async def get_storage_usage(current_user_id: str = Depends(get_current_user_id))
 
     total_bytes = uploads_bytes + conversations_bytes
     quota_bytes = 5 * 1024 * 1024 * 1024  # 5 GB
-    return {
+    result = {
         "status": "success",
         "uploads_bytes": uploads_bytes,
         "uploads_count": uploads_count,
@@ -91,6 +100,12 @@ async def get_storage_usage(current_user_id: str = Depends(get_current_user_id))
         "total_bytes": total_bytes,
         "quota_bytes": quota_bytes,
     }
+    try:
+        from app.services.redis_service import redis_service
+        await redis_service.set(cache_key, result, expire_seconds=60)
+    except Exception:
+        pass
+    return result
 
 
 @router.delete("/storage/uploads")

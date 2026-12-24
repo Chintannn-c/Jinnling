@@ -118,9 +118,8 @@ class SecurityGateway:
 
         latency_ms = round((time.time() - start) * 1000, 2)
 
-        result = {
+        audit_record = {
             "verdict": verdict,
-            "cleaned_prompt": cleaned,
             "original_length": len(prompt),
             "cleaned_length": len(cleaned),
             "threats_detected": threats,
@@ -129,9 +128,13 @@ class SecurityGateway:
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "user_id": user_id,
         }
+        result = {
+            **audit_record,
+            "cleaned_prompt": cleaned,
+        }
 
-        # Audit log
-        self._audit_log.append(result)
+        # Audit log stores metadata only — never raw prompt text or attached files.
+        self._audit_log.append(audit_record)
         if len(self._audit_log) > 1000:
             self._audit_log = self._audit_log[-500:]  # Rolling buffer
 
@@ -140,10 +143,10 @@ class SecurityGateway:
                 f"🛡️ [SECURITY GATEWAY] {verdict} | User: {user_id} | "
                 f"Threats: {threats} | Score: {anomaly_score:.2f} | Latency: {latency_ms}ms"
             )
-            # Log to MongoDB for persistent audit
+            # Log metadata only to MongoDB for persistent audit
             try:
                 db = get_database()
-                await db.security_logs.insert_one(result)
+                await db.security_logs.insert_one(dict(audit_record))
             except Exception as e:
                 logger.error(f"Failed to log security event: {e}")
         else:

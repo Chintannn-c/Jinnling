@@ -283,7 +283,8 @@ async def stream_with_failover(
         },
     ) as root_span:
         try:
-            yield ServerSentEvent(data=json.dumps({"text": "", "status": "Retrieving prior conversation memory...", "done": False}))
+            # Emit chat_id immediately so interrupted/stopped first replies stay in one chat.
+            yield ServerSentEvent(data=json.dumps({"text": "", "chat_id": chat_id, "status": "Retrieving prior conversation memory...", "done": False}))
 
             if "FILE ATTACHED" in prompt_text or "--- FILE" in prompt_text:
                 yield ServerSentEvent(data=json.dumps({"text": "", "status": "Parsing attached documents...", "done": False}))

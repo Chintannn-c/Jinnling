@@ -19,7 +19,15 @@ _STOPWORDS = {
 
 @router.get("/summary")
 async def get_analytics_summary(current_user_id: str = Depends(get_current_user_id)):
-    """Return per-user conversation, satisfaction, usage, and common-topic analytics."""
+    """Return per-user conversation, satisfaction, usage, and common-topic analytics (cached 120s)."""
+    cache_key = f"analytics:{current_user_id}"
+    try:
+        from app.services.redis_service import redis_service
+        cached = await redis_service.get(cache_key)
+        if isinstance(cached, dict):
+            return cached
+    except Exception:
+        pass
     try:
         db = await get_db()
         chat_ids: list[str] = []
@@ -65,7 +73,7 @@ async def get_analytics_summary(current_user_id: str = Depends(get_current_user_
         rated = helpful + not_helpful
         satisfaction_rate = round((helpful / rated) * 100.0, 1) if rated > 0 else None
 
-        return {
+        result = {
             "status": "success",
             "total_chats": len(chat_ids),
             "total_messages": total_messages,
@@ -79,6 +87,12 @@ async def get_analytics_summary(current_user_id: str = Depends(get_current_user_
                 for term, count in prompt_counter.most_common(10)
             ],
         }
+        try:
+            from app.services.redis_service import redis_service
+            await redis_service.set(cache_key, result, expire_seconds=120)
+        except Exception:
+            pass
+        return result
     except Exception as exc:
         logger.error("Analytics summary failed for %s: %s", current_user_id, exc)
         raise HTTPException(status_code=500, detail="Failed to compute analytics.")

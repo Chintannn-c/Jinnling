@@ -330,7 +330,7 @@ class PlanningProvider extends ChangeNotifier {
               if (answers != null && answers.isNotEmpty) 'answers': answers,
             }),
           )
-          .timeout(AiStreamService.defaultInitialTimeout);
+          .timeout(const Duration(seconds: 45));
 
       if (response.statusCode == 200) {
         final rawData = jsonDecode(response.body) as Map<String, dynamic>;

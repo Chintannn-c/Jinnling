@@ -253,6 +253,11 @@ class ChatProvider extends ChangeNotifier {
     } else if (type == 'orchestration_state') {
       _activityLabel = event['message'];
       notifyListeners();
+    } else if (type == 'approval_request') {
+      final payload = event['data'];
+      if (payload is Map<String, dynamic>) {
+        enqueueApprovalRequest(payload);
+      }
     } else if (type == 'file_status_updated') {
       final fileId = event['file_id'];
       final statusStr = event['status'];
@@ -463,6 +468,80 @@ class ChatProvider extends ChangeNotifier {
     }
   }
 
+  // Phase 5–6 state: pre-write diff approvals & reusable RAG collections
+  final List<Map<String, dynamic>> _pendingApprovals = [];
+  List<Map<String, dynamic>> _collections = [];
+  final Set<String> _activeCollectionIds = {};
+
+  List<Map<String, dynamic>> get pendingApprovals =>
+      List.unmodifiable(_pendingApprovals);
+  Map<String, dynamic>? get activeApproval =>
+      _pendingApprovals.isEmpty ? null : _pendingApprovals.first;
+  List<Map<String, dynamic>> get collections => List.unmodifiable(_collections);
+  Set<String> get activeCollectionIds => Set.unmodifiable(_activeCollectionIds);
+
+  void enqueueApprovalRequest(Map<String, dynamic> data) {
+    final reqId = data['request_id']?.toString();
+    if (reqId == null || reqId.isEmpty) return;
+    if (_pendingApprovals.any((r) => r['request_id'] == reqId)) return;
+    _pendingApprovals.add(Map<String, dynamic>.from(data));
+    notifyListeners();
+  }
+
+  Future<bool> resolveApproval(String requestId, bool approved) async {
+    var ok = false;
+    try {
+      ok = await _apiService.resolveApproval(requestId, approved);
+    } catch (e) {
+      debugPrint('Failed to resolve approval $requestId: $e');
+    }
+    _pendingApprovals.removeWhere((r) => r['request_id'] == requestId);
+    notifyListeners();
+    return ok;
+  }
+
+  Future<void> loadCollections() async {
+    if (_userId == null) return;
+    try {
+      _collections = await _apiService.listCollections();
+      notifyListeners();
+    } catch (e) {
+      debugPrint('Failed to load collections: $e');
+    }
+  }
+
+  void toggleCollectionId(String collectionId) {
+    if (!_activeCollectionIds.remove(collectionId)) {
+      _activeCollectionIds.add(collectionId);
+    }
+    notifyListeners();
+  }
+
+  void removeCollectionId(String collectionId) {
+    if (_activeCollectionIds.remove(collectionId)) {
+      notifyListeners();
+    }
+  }
+
+  /// Fork the current conversation up to [messageId] into a new chat.
+  Future<String?> branchFromMessage(String messageId) async {
+    final chatId = _currentChatId;
+    if (chatId == null || _userId == null) return null;
+    try {
+      final res = await _apiService.branchChat(chatId, messageId);
+      final newChatId = res['chat_id']?.toString();
+      if (newChatId != null && newChatId.isNotEmpty) {
+        await loadChats();
+        await openChat(newChatId);
+        return newChatId;
+      }
+    } catch (e) {
+      _errorMessage = 'Could not branch conversation: $e';
+      notifyListeners();
+    }
+    return null;
+  }
+
   bool get isSessionExpired => _isSessionExpired;
 
   void onSessionExpired(VoidCallback callback) {
@@ -540,6 +619,9 @@ class ChatProvider extends ChangeNotifier {
     _selectedFiles = [];
     _latestCode = '';
     _latestLanguage = 'python';
+    _pendingApprovals.clear();
+    _collections = [];
+    _activeCollectionIds.clear();
     _isSessionExpired = false;
     notifyListeners();
   }
@@ -730,6 +812,7 @@ class ChatProvider extends ChangeNotifier {
     // Reset mode flags immediately so another chat's mode never bleeds over.
     _useParallelOrchestration = false;
     _isMissionMode = false;
+    _webSearchEnabled = false;
     _selectedMode = 'generate';
     _isLoading = true;
     notifyListeners();
@@ -746,6 +829,7 @@ class ChatProvider extends ChangeNotifier {
     _errorMessage = null;
     _useParallelOrchestration = false;
     _isMissionMode = false;
+    _webSearchEnabled = false;
     _selectedMode = 'generate';
     unawaited(_saveModePrefs(null));
     notifyListeners();
@@ -1270,6 +1354,13 @@ class ChatProvider extends ChangeNotifier {
             (chunk) async {
               // Discard late chunks from cancelled/superseded requests (e.g. edit/unsend).
               if (requestId != _activeRequestId) return;
+
+              // Capture server-assigned chat_id on the very first SSE event so
+              // stopping/dropping an initial reply never splits into a second chat.
+              if (chunk.chatId != null && _currentChatId == null) {
+                _currentChatId = chunk.chatId;
+                _promoteDraftModePrefs(chunk.chatId!);
+              }
 
               // Server keep-alive heartbeat: reset silence watchdog without touching UI.
               if (chunk.eventType == 'ping') {

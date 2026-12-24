@@ -82,6 +82,13 @@ class Settings(BaseSettings):
     UPLOAD_PATH: str = "data/uploads"
     EXECUTION_TIMEOUT: float = 10.0
 
+    # Optional S3 / Cloudflare R2 object storage for uploads (empty = local disk)
+    S3_BUCKET: str = ""
+    S3_ENDPOINT_URL: str = ""
+    S3_ACCESS_KEY_ID: str = ""
+    S3_SECRET_ACCESS_KEY: str = ""
+    S3_REGION: str = "auto"
+
     # Plan & Build configurable safety limits
     PLAN_MAX_STEPS: int = 10
     PLAN_MAX_FILE_BYTES: int = 200_000

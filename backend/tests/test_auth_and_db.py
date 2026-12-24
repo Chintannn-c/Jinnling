@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from pymongo.errors import DuplicateKeyError
+# pyrefly: ignore[missing-import]
 import pytest
 
 from app import main as app_main
@@ -60,7 +61,7 @@ class _FakeCollection:
                 return deepcopy(d)
         return None
 
-    def find(self, query=None):
+    def find(self, query=None, projection=None):
         query = query or {}
         return _FakeCursor([d for d in self.docs if _matches(d, query)])
 

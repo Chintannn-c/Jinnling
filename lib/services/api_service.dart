@@ -277,10 +277,12 @@ class ApiService {
     int page = 1,
     int limit = 50,
   }) async {
-    final response = await _client.get(
-      _uri(ApiConfig.messages(chatId), {'page': '$page', 'limit': '$limit'}),
-      headers: _headers,
-    );
+    final response = await _client
+        .get(
+          _uri(ApiConfig.messages(chatId), {'page': '$page', 'limit': '$limit'}),
+          headers: _headers,
+        )
+        .timeout(const Duration(seconds: 15));
 
     if (response.statusCode != 200) {
       throw Exception('Failed to load messages: ${response.body}');
@@ -725,6 +727,62 @@ class ApiService {
       throw Exception(_parseErrorDetail(response.body, 'Could not update status'));
     }
     return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  /// Fork a conversation up to [fromMessageId] into an independent branch chat.
+  Future<Map<String, dynamic>> branchChat(
+    String chatId,
+    String fromMessageId, {
+    String? title,
+  }) async {
+    final response = await _client.post(
+      _uri('/api/chat/$chatId/branch'),
+      headers: _headers,
+      body: jsonEncode({
+        'from_message_id': fromMessageId,
+        if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
+      }),
+    );
+    if (response.statusCode != 200) {
+      throw Exception(_parseErrorDetail(response.body, 'Failed to branch conversation'));
+    }
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  /// List reusable RAG knowledge collections for the signed-in user.
+  Future<List<Map<String, dynamic>>> listCollections() async {
+    final response = await _client.get(
+      _uri('/api/collections'),
+      headers: _headers,
+    );
+    if (response.statusCode != 200) {
+      throw Exception(_parseErrorDetail(response.body, 'Failed to load collections'));
+    }
+    final data = jsonDecode(response.body) as Map<String, dynamic>;
+    return List<Map<String, dynamic>>.from(data['collections'] ?? const []);
+  }
+
+  /// Create a reusable RAG knowledge collection.
+  Future<Map<String, dynamic>> createCollection(String name, List<String> fileIds) async {
+    final response = await _client.post(
+      _uri('/api/collections'),
+      headers: _headers,
+      body: jsonEncode({'name': name.trim(), 'file_ids': fileIds}),
+    );
+    if (response.statusCode != 200) {
+      throw Exception(_parseErrorDetail(response.body, 'Failed to create collection'));
+    }
+    final data = jsonDecode(response.body) as Map<String, dynamic>;
+    return Map<String, dynamic>.from(data['collection'] ?? const {});
+  }
+
+  /// Resolve a pending human-in-the-loop approval request (pre-write diff gate).
+  Future<bool> resolveApproval(String requestId, bool approved) async {
+    final response = await _client.post(
+      _uri('/api/orchestration/approvals/$requestId?approved=$approved'),
+      headers: _headers,
+    );
+    return response.statusCode == 200;
   }
 
   String _parseErrorDetail(String rawBody, String fallback) {

@@ -1260,6 +1260,20 @@ class _PostStreamActionBarState extends State<_PostStreamActionBar> {
               color: palette.muted,
               onPressed: () => cp.retryMessage(widget.message),
             ),
+            if (cp.currentChatId != null && widget.message.messageId.isNotEmpty)
+              _ActionButton(
+                icon: Icons.call_split_rounded,
+                tooltip: 'Branch conversation',
+                color: palette.muted,
+                onPressed: () async {
+                  final newId = await cp.branchFromMessage(widget.message.messageId);
+                  if (newId != null && context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Branched into a new conversation')),
+                    );
+                  }
+                },
+              ),
             const SizedBox(width: 6),
             Text(
               _relativeTimestamp(widget.message.timestamp),

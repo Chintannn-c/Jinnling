@@ -154,15 +154,19 @@ async def generate_plan(
 @router.get("/user/{user_id}")
 async def get_user_plans(
     user_id: str,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=100),
     current_user_id: str = Depends(get_current_user_id),
 ):
-    """Retrieve all saved plans for a user (sidebar sessions)."""
+    """Retrieve saved plans for a user (paginated)."""
     if user_id != current_user_id:
         raise HTTPException(status_code=403, detail="Access denied")
     try:
         db = await get_db()
         cursor = db.plans.find({"user_id": user_id}).sort("created_at", -1)
-        plans = await cursor.to_list(length=100)
+        if hasattr(cursor, "skip"):
+            cursor = cursor.skip(skip)
+        plans = await cursor.to_list(length=limit)
         for p in plans:
             p.pop("_id", None)
         return plans

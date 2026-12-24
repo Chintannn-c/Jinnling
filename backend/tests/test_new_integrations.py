@@ -66,7 +66,7 @@ def _make_support_db():
                 [
                     {"user_id": "u1", "email": "alice@example.com", "role": "user"},
                     {"user_id": "u2", "email": "bob@example.com", "role": "user"},
-                    {"user_id": "staff1", "email": "support@example.com", "role": "admin"},
+                    {"_id": "staff1", "user_id": "staff1", "email": "support@example.com", "role": "admin"},
                 ]
             )
             self.chats = _Col([{"chat_id": "c1", "user_id": "u1"}])

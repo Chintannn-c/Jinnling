@@ -562,12 +562,19 @@ async def branch_chat(
         "updated_at": now,
     })
 
+    clones = []
     for msg in copied_msgs:
         cloned = {k: v for k, v in msg.items() if k != "_id"}
         cloned["chat_id"] = new_chat_id
         cloned["message_id"] = str(uuid4())
         cloned["branched_from_message_id"] = msg.get("message_id")
-        await db.messages.insert_one(cloned)
+        clones.append(cloned)
+    if clones:
+        if hasattr(db.messages, "insert_many"):
+            await db.messages.insert_many(clones)
+        else:
+            for cloned in clones:
+                await db.messages.insert_one(cloned)
 
     return {
         "chat_id": new_chat_id,

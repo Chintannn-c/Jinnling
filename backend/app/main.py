@@ -2,7 +2,7 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 import uuid
-from fastapi import FastAPI, Request, Depends
+from fastapi import FastAPI, Request, Depends, HTTPException
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 import os
@@ -11,7 +11,7 @@ from app.config import get_settings
 from app.database import connect_to_mongo, close_mongo_connection, get_db, get_database
 from app.routes.deps import get_current_user_id, hash_token
 from app.services.task_engine import task_engine
-from app.routes import chat, history, upload, auth, notifications, storage, execution, planning, sync, security, critic, editor, analytics, tools, support, collections
+from app.routes import chat, history, upload, auth, notifications, storage, execution, planning, sync, security, critic, editor, analytics, tools, support, collections, approvals
 from app.services.socket_manager import manager as socket_manager
 from app.logging_config import setup_logging
 from app.middleware import ProductionSecurityMiddleware, RateLimitMiddleware
@@ -222,15 +222,31 @@ async def orchestration_stats(current_user_id: str = Depends(get_current_user_id
     stats["approval_gates"] = approval_gate_manager.get_stats()
     return stats
 
+async def _require_admin(current_user_id: str = Depends(get_current_user_id)) -> str:
+    """Restrict global SOC/audit dashboards to staff/admin accounts."""
+    db = get_database()
+    user = await db.users.find_one({"_id": current_user_id}, {"email": 1, "role": 1})
+    role = str((user or {}).get("role") or "").strip().lower()
+    email = str((user or {}).get("email") or "").strip().lower()
+    admin_emails = {
+        e.strip().lower()
+        for e in (settings.SUPPORT_ADMIN_EMAILS or "").split(",")
+        if e.strip()
+    }
+    if role not in {"admin", "support", "staff"} and (not email or email not in admin_emails):
+        raise HTTPException(status_code=403, detail="Admin access required.")
+    return current_user_id
+
+
 @app.get("/api/orchestration/security")
-async def security_dashboard(current_user_id: str = Depends(get_current_user_id)):
-    """Security Operations Center (SOC) data."""
+async def security_dashboard(current_user_id: str = Depends(_require_admin)):
+    """Security Operations Center (SOC) data (admin only)."""
     from app.services.security_gateway import security_gateway
     return security_gateway.get_stats()
 
 @app.get("/api/orchestration/audit")
-async def audit_trail(current_user_id: str = Depends(get_current_user_id)):
-    """Recent audit events for forensic inspection."""
+async def audit_trail(current_user_id: str = Depends(_require_admin)):
+    """Recent audit events for forensic inspection (admin only)."""
     from app.services.audit_logger import audit_logger
     return {
         "recent_events": audit_logger.get_recent(30),
@@ -239,24 +255,9 @@ async def audit_trail(current_user_id: str = Depends(get_current_user_id)):
     }
 
 @app.get("/api/orchestration/workflows")
-async def list_workflows(current_user_id: str = Depends(get_current_user_id)):
-    """List all active workflows."""
+async def list_workflows(current_user_id: str = Depends(_require_admin)):
+    """List all active workflows (admin only)."""
     return {"workflows": []}
-
-@app.get("/api/orchestration/approvals")
-async def list_approvals(current_user_id: str = Depends(get_current_user_id)):
-    """List pending approval requests."""
-    from app.services.approval_gates import approval_gate_manager
-    return {"pending": approval_gate_manager.get_pending()}
-
-@app.post("/api/orchestration/approvals/{request_id}")
-async def resolve_approval(request_id: str, approved: bool = True, current_user_id: str = Depends(get_current_user_id)):
-    """Approve or deny a pending gate request."""
-    from app.services.approval_gates import approval_gate_manager
-    result = approval_gate_manager.resolve(request_id, approved)
-    if not result:
-        return JSONResponse(status_code=404, content={"detail": "Request not found"})
-    return result
 
 
 @app.get("/")
@@ -313,6 +314,7 @@ app.include_router(analytics.router)
 app.include_router(tools.router)
 app.include_router(support.router)
 app.include_router(collections.router)
+app.include_router(approvals.router)
 
 @app.websocket("/ws/{user_id}")
 async def websocket_endpoint(websocket: WebSocket, user_id: str, token: str | None = None):

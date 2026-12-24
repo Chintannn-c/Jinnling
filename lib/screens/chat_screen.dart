@@ -20,6 +20,7 @@ import '../widgets/attachment_button.dart';
 import '../widgets/workspace_search_panel.dart';
 
 import '../widgets/plan_questions_sheet.dart';
+import '../widgets/diff_approval_modal.dart';
 import '../providers/planning_provider.dart';
 import '../providers/orchestration_provider.dart';
 import '../services/haptic_service.dart';
@@ -725,6 +726,19 @@ class _ChatScreenState extends State<ChatScreen>
                   ),
                 ),
             ],
+          ),
+          Selector<ChatProvider, Map<String, dynamic>?>(
+            selector: (_, cp) => cp.activeApproval,
+            builder: (context, approval, _) {
+              if (approval == null) return const SizedBox.shrink();
+              final reqId = approval['request_id']?.toString() ?? '';
+              return DiffApprovalModal(
+                approval: approval,
+                isDark: isDark,
+                onApprove: () => chatProvider.resolveApproval(reqId, true),
+                onReject: () => chatProvider.resolveApproval(reqId, false),
+              );
+            },
           ),
           Selector<ChatProvider, bool>(
             selector: (_, cp) => cp.isSessionExpired,
