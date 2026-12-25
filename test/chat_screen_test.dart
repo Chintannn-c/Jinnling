@@ -327,8 +327,10 @@ void main() {
       streamService.controller!.add(
         StreamChunk(text: ' guide**\n\n```dart\nvoid hi() {', done: false),
       );
-      await tester.pump(const Duration(milliseconds: 900));
-      expect(find.text('Dart'), findsOneWidget);
+      for (var tick = 0; tick < 12; tick++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.text('Dart / Flutter'), findsOneWidget);
 
       // Finish stream
       streamService.controller!.add(

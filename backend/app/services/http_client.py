@@ -27,4 +27,7 @@ async def close_http_clients() -> None:
     for client in clients:
         aclose = getattr(client, "aclose", None)
         if aclose is not None and not getattr(client, "is_closed", False):
-            await aclose()
+            try:
+                await aclose()
+            except RuntimeError:
+                pass

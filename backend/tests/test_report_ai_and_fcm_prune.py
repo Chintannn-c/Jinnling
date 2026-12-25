@@ -21,6 +21,9 @@ class _Col:
     async def insert_one(self, doc):
         self.docs.append(doc)
 
+    async def delete_many(self, query):
+        return None
+
     async def update_one(self, query, update):
         self.updates.append((query, update))
         for d in self.docs:
@@ -76,10 +79,9 @@ def test_dispatch_prunes_unregistered_fcm_tokens(monkeypatch):
 
     monkeypatch.setattr(firebase_service, "send_fcm_notification", _fake_send)
     monkeypatch.setattr(notification_dispatcher, "dispatch_webhooks", AsyncMock(return_value={}))
-    monkeypatch.setattr(notification_dispatcher, "resolve_user_notification_settings", lambda u: {"enabled": True, "push": True, "sound": True, "channels": {"ai_alerts": True}})
 
     res = asyncio.run(
-        notification_dispatcher.dispatch_notification(
+        notification_dispatcher.emit_notification(
             db,
             user_id="u1",
             title="Hi",
