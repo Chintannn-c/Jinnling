@@ -1,4 +1,5 @@
 # Jinnling: Local & Production Docker Orchestration
+# Outside this internal Compose network, enable TLS on MONGO_URI (?tls=true) and Redis (rediss://).
 services:
   backend:
     build: ./backend
@@ -9,7 +10,8 @@ services:
       - ./backend/.env
     environment:
       PORT: "8000"
-      MONGO_URI: mongodb://mongodb:27017
+      MONGO_URI: mongodb://${MONGO_ROOT_USER:?set MONGO_ROOT_USER}:${MONGO_ROOT_PASSWORD:?set MONGO_ROOT_PASSWORD}@mongodb:27017/ai_code_assistant?authSource=admin
+      REDIS_URL: redis://redis:6379/0
       CHROMADB_URL: http://chromadb:8000
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -18,30 +20,47 @@ services:
     depends_on:
       mongodb:
         condition: service_healthy
+      redis:
+        condition: service_healthy
       chromadb:
         condition: service_started
     restart: unless-stopped
 
   chromadb:
-    image: chromadb/chroma:latest
+    image: chromadb/chroma:1.5.9
     container_name: genie_chromadb
-    ports:
-      - "8001:8000"
+    # Internal network only — no public host port.
     volumes:
       - chroma_data:/chroma/chroma
     environment:
       ANONYMIZED_TELEMETRY: "FALSE"
     restart: unless-stopped
 
+  redis:
+    image: redis:7.4-alpine
+    container_name: genie_redis
+    # Internal network only — no public host port.
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
   mongodb:
-    image: mongo:7
+    image: mongo:7.0
     container_name: genie_db
-    ports:
-      - "27017:27017"
+    # Internal network only — no public host port.
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:?set MONGO_ROOT_USER}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?set MONGO_ROOT_PASSWORD}
     volumes:
       - mongo_data:/data/db
     healthcheck:
-      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')", "--quiet"]
+      test: ["CMD", "mongosh", "-u", "${MONGO_ROOT_USER}", "-p", "${MONGO_ROOT_PASSWORD}", "--authenticationDatabase", "admin", "--eval", "db.adminCommand('ping')", "--quiet"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -51,3 +70,4 @@ volumes:
   genie_data:
   mongo_data:
   chroma_data:
+  redis_data:
