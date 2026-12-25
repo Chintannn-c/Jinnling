@@ -187,4 +187,28 @@ void main() {
     expect(cp.messages.last.retryPrompt, 'Edited Q');
     cp.dispose();
   });
+
+  test('SSE user_message_id syncs local ID to server UUID while preserving widget key', () async {
+    final stream = _TestStreamService();
+    final cp = ChatProvider(streamService: stream);
+
+    await cp.sendMessage(prompt: 'Sync ID test');
+    final initialKey = cp.widgetKeyFor(cp.messages.first.messageId);
+    final initialId = cp.messages.first.messageId;
+
+    stream.controllers.last.add(
+      StreamChunk(text: '', done: false, chatId: 'c-sync', userMessageId: 'srv-u-123'),
+    );
+    stream.controllers.last.add(StreamChunk(text: 'Reply', done: false));
+    stream.controllers.last.add(StreamChunk(text: '', done: true, messageId: 'srv-a-456'));
+    for (var i = 0; i < 40 && cp.isStreaming; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
+
+    expect(cp.messages.first.messageId, 'srv-u-123');
+    expect(cp.messages.first.messageId, isNot(initialId));
+    expect(cp.widgetKeyFor('srv-u-123'), initialKey);
+    expect(cp.messages.last.messageId, 'srv-a-456');
+    cp.dispose();
+  });
 }

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../theme/app_palette.dart';
+import '../../theme/motion.dart';
 import '../design/app_primitives.dart';
 import 'glow_icon.dart';
 
@@ -31,7 +33,10 @@ class SettingsToggle extends StatelessWidget {
     return AppCard(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       margin: const EdgeInsets.only(bottom: 12),
-      onTap: () => onChanged(!value),
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onChanged(!value);
+      },
       child: Row(
         children: [
           if (icon != null) ...[
@@ -69,13 +74,12 @@ class SettingsToggle extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 12),
-          Switch.adaptive(
-            value: value,
-            onChanged: onChanged,
-            activeTrackColor: accent,
-            activeThumbColor: palette.surface,
-            inactiveTrackColor: palette.chipSurface,
-            inactiveThumbColor: palette.muted,
+          IgnorePointer(
+            child: AppBouncyToggle(
+              value: value,
+              onChanged: onChanged,
+              activeColor: accent,
+            ),
           ),
         ],
       ),

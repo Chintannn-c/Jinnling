@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../models/app_file.dart';
 import '../providers/chat_provider.dart';
 import '../theme/app_palette.dart';
+import '../theme/motion.dart';
 import 'design/app_primitives.dart';
 
 /// Compact horizontal attachment strip rendered inside the top of the composer.
@@ -79,11 +80,11 @@ class _AttachmentChipState extends State<_AttachmentChip>
     super.initState();
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 150),
+      duration: AppMotion.fast,
     );
     final curved = CurvedAnimation(
       parent: _controller,
-      curve: Curves.easeOutCubic,
+      curve: AppMotion.standard,
     );
     _fade = curved;
     _scale = Tween<double>(begin: 0.94, end: 1.0).animate(curved);

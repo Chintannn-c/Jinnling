@@ -10,6 +10,7 @@ import 'settings/account_page.dart';
 import 'settings/appearance_page.dart';
 import 'settings/editor_page.dart';
 import 'settings/help_faq_page.dart';
+import 'settings/jinnling_agent_page.dart';
 import 'settings/notifications_page.dart';
 import 'settings/privacy_security_page.dart';
 import 'settings/storage_page.dart';
@@ -103,6 +104,12 @@ class SettingsScreen extends StatelessWidget {
                 title: 'Account & Profile',
                 subtitle: 'Profile details, sessions, connected login',
                 onTap: () => _push(context, const AccountPage()),
+              ),
+              _SettingsNavItem(
+                icon: Icons.auto_awesome_rounded,
+                title: 'Jinnling Agent',
+                subtitle: 'Model usage limits and refresh timers',
+                onTap: () => _push(context, const JinnlingAgentPage()),
               ),
               _SettingsNavItem(
                 icon: Icons.code_rounded,
@@ -254,9 +261,12 @@ class SettingsScreen extends StatelessWidget {
       ),
     );
     if (confirmed == true) {
-      await auth.signOut();
-      if (context.mounted) {
-        Navigator.of(context).popUntil((route) => route.isFirst);
+      // Fire instant local sign-out (ignores repeated taps, never awaits server).
+      auth.signOut();
+      if (!context.mounted) return;
+      final nav = Navigator.of(context);
+      if (nav.canPop()) {
+        nav.popUntil((r) => r.isFirst);
       }
     }
   }

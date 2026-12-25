@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../theme/app_palette.dart';
+import 'design/bouncy_popup_menu.dart';
 
 /// Composer attachment button with a 240px floating menu anchored 8px above
 /// the `+` button (never covers the input). Supports hover, keyboard focus,
@@ -165,38 +166,42 @@ class _AttachmentButtonState extends State<AttachmentButton> {
           child: Focus(
             focusNode: _menuFocus,
             onKeyEvent: _handleMenuKey,
-            child: Material(
-              color: Colors.transparent,
-              child: Container(
-                width: 240,
-                padding: const EdgeInsets.all(4),
-                decoration: BoxDecoration(
-                  color: palette.surface,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: palette.border, width: 1),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: palette.isDark ? 0.42 : 0.12),
-                      blurRadius: 16,
-                      offset: const Offset(0, 6),
-                    ),
-                  ],
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (var i = 0; i < options.length; i++)
-                      _MenuRow(
-                        option: options[i],
-                        palette: palette,
-                        highlighted: _hoveredIndex == i,
-                        onHoverChanged: (hovering) {
-                          setState(() => _hoveredIndex = hovering ? i : -1);
-                        },
-                        onTap: () => _selectOption(options[i].id),
+            child: BouncyPopoverTransition(
+              alignment: Alignment.bottomLeft,
+              slideOffset: const Offset(0, 0.08),
+              child: Material(
+                color: Colors.transparent,
+                child: Container(
+                  width: 240,
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: palette.surface,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: palette.border, width: 1),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: palette.isDark ? 0.42 : 0.12),
+                        blurRadius: 16,
+                        offset: const Offset(0, 6),
                       ),
-                  ],
+                    ],
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (var i = 0; i < options.length; i++)
+                        _MenuRow(
+                          option: options[i],
+                          palette: palette,
+                          highlighted: _hoveredIndex == i,
+                          onHoverChanged: (hovering) {
+                            setState(() => _hoveredIndex = hovering ? i : -1);
+                          },
+                          onTap: () => _selectOption(options[i].id),
+                        ),
+                    ],
+                  ),
                 ),
               ),
             ),

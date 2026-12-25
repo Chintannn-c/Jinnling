@@ -96,8 +96,8 @@ def test_format_reported_model_tokens_fallback_retry_and_summary(capture_llm_log
 
 def test_na_and_estimated_tokens(capture_llm_logs):
     llm_logger.log_llm_call(
-        provider="huggingface",
-        model_requested="mistralai/Mistral-7B-Instruct-v0.3",
+        provider="mistral",
+        model_requested="mistral-small-latest",
         elapsed_s=0.9,
         status="ok",
     )

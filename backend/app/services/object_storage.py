@@ -29,11 +29,7 @@ class ObjectStorageService:
     @property
     def is_remote_enabled(self) -> bool:
         settings = get_settings()
-        return bool(
-            settings.S3_BUCKET
-            and settings.S3_ACCESS_KEY_ID
-            and settings.S3_SECRET_ACCESS_KEY
-        )
+        return bool((settings.S3_BUCKET or "").strip())
 
     def _get_local_root(self) -> str:
         return os.path.realpath(os.path.abspath(self._local_root or get_settings().UPLOAD_PATH))
@@ -53,10 +49,13 @@ class ObjectStorageService:
 
         settings = get_settings()
         kwargs = {
-            "aws_access_key_id": settings.S3_ACCESS_KEY_ID,
-            "aws_secret_access_key": settings.S3_SECRET_ACCESS_KEY,
-            "region_name": settings.S3_REGION or "auto",
+            "region_name": settings.S3_REGION or "us-east-1",
         }
+        # Only pass static keys when explicitly set; on AWS ECS/EC2/App Runner
+        # boto3 automatically uses the attached IAM Task / Instance Role.
+        if settings.S3_ACCESS_KEY_ID and settings.S3_SECRET_ACCESS_KEY:
+            kwargs["aws_access_key_id"] = settings.S3_ACCESS_KEY_ID
+            kwargs["aws_secret_access_key"] = settings.S3_SECRET_ACCESS_KEY
         if settings.S3_ENDPOINT_URL:
             kwargs["endpoint_url"] = settings.S3_ENDPOINT_URL
         self._s3_client = boto3.client("s3", **kwargs)
@@ -113,6 +112,28 @@ class ObjectStorageService:
                 return f.read()
 
         return await asyncio.to_thread(_read)
+
+    async def put_file(
+        self,
+        key: str,
+        file_path: str,
+        *,
+        content_type: str = "application/octet-stream",
+    ) -> str:
+        """Stream a local file to S3/R2 without loading the whole payload into RAM."""
+        safe = _safe_key(key)
+        if self.is_remote_enabled:
+            settings = get_settings()
+            client = self._get_s3_client()
+            await asyncio.to_thread(
+                client.upload_file,
+                file_path,
+                settings.S3_BUCKET,
+                safe,
+                ExtraArgs={"ContentType": content_type},
+            )
+            return f"s3://{settings.S3_BUCKET}/{safe}"
+        return file_path
 
     async def delete_object(self, key: str) -> bool:
         safe = _safe_key(key)

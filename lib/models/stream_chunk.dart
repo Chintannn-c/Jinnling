@@ -6,6 +6,7 @@ class StreamChunk {
   final bool done;
   final String? chatId;
   final String? messageId;
+  final String? userMessageId;
   final String? error;
   final String? modelName;
   final String? status;
@@ -20,12 +21,18 @@ class StreamChunk {
   final int? webCount;
   final List<Map<String, String>>? sources;
   final bool notWebVerified;
+  final Map<String, dynamic>? agentStatus;
+  final bool limitReached;
+  final bool modelUnavailable;
+  final bool deepUnavailable;
+  final String? nextRefreshAt;
 
   StreamChunk({
     required this.text,
     required this.done,
     this.chatId,
     this.messageId,
+    this.userMessageId,
     this.error,
     this.modelName,
     this.status,
@@ -38,6 +45,11 @@ class StreamChunk {
     this.webCount,
     this.sources,
     this.notWebVerified = false,
+    this.agentStatus,
+    this.limitReached = false,
+    this.modelUnavailable = false,
+    this.deepUnavailable = false,
+    this.nextRefreshAt,
   });
 
   static bool isSafeHttpUrl(String url) {
@@ -70,6 +82,7 @@ class StreamChunk {
       done: json['done'] ?? false,
       chatId: json['chat_id'],
       messageId: json['message_id'],
+      userMessageId: json['user_message_id']?.toString(),
       error: isAgentStatus ? null : json['error'] as String?,
       modelName: json['model_name'],
       status: json['status'],
@@ -86,6 +99,13 @@ class StreamChunk {
       webCount: (json['count'] as num?)?.toInt(),
       sources: parsedSources,
       notWebVerified: json['not_verified'] == true,
+      agentStatus: json['agent_status'] is Map
+          ? Map<String, dynamic>.from(json['agent_status'] as Map)
+          : null,
+      limitReached: json['limit_reached'] == true,
+      modelUnavailable: json['model_unavailable'] == true,
+      deepUnavailable: json['deep_unavailable'] == true,
+      nextRefreshAt: json['next_refresh_at']?.toString(),
     );
   }
 

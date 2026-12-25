@@ -8,6 +8,7 @@ import '../providers/chat_provider.dart';
 import '../providers/planning_provider.dart';
 import '../theme/app_palette.dart';
 import 'design/app_primitives.dart';
+import 'design/bouncy_popup_menu.dart';
 import 'diff_viewer.dart';
 import 'plan_file_panel.dart';
 
@@ -192,7 +193,7 @@ class _PlanningTimelineState extends State<PlanningTimeline> {
                 cacheWidth: 64,
                 cacheHeight: 64,
                 errorBuilder: (_, _, _) =>
-                    Icon(Icons.auto_awesome, size: 16, color: palette.accent),
+                    Icon(Icons.help_outline_rounded, size: 16, color: palette.accent),
               ),
               const SizedBox(width: 8),
               Expanded(
@@ -399,136 +400,134 @@ class _PlanningTimelineState extends State<PlanningTimeline> {
         plan.steps.any((s) => s.status == PlanStepStatus.failed);
     final showSteps = !isFinished || _summaryExpanded;
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.only(right: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (pp.lastError != null) ...[
-            Container(
-              margin: const EdgeInsets.only(bottom: 8),
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: palette.danger.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: palette.danger.withValues(alpha: 0.4)),
-              ),
-              child: Text(
-                pp.lastError!,
-                style: GoogleFonts.inter(fontSize: 12, color: palette.danger),
-              ),
-            ),
-          ],
-          if (plan.pausedInfo != null && plan.runState == PlanRunState.paused)
-            _buildPausedRecoveryCard(context, pp, palette, plan),
-          if (isFinished)
-            _buildFinishedSummaryRow(palette, plan, hasUnresolvedFailure),
-          if (plan.successCriteria.isNotEmpty && !isFinished) ...[
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                children: plan.successCriteria
-                    .take(3)
-                    .map((c) => AppPill(label: c))
-                    .toList(),
-              ),
-            ),
-          ],
-          if (showSteps)
-            ReorderableListView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              buildDefaultDragHandles: plan.runState == PlanRunState.draft,
-              itemCount: plan.steps.length,
-              onReorderItem: (oldIndex, newIndex) {
-                final rawNew = newIndex > oldIndex ? newIndex + 1 : newIndex;
-                final err = pp.reorderSteps(oldIndex, rawNew);
-                if (err != null && context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(err)),
-                  );
-                }
-              },
-              itemBuilder: (context, index) {
-                final step = plan.steps[index];
-                return _StepItem(
-                  key: ValueKey(step.id),
-                  step: step,
-                  planId: plan.id,
-                  isDraft: plan.runState == PlanRunState.draft,
-                  canRetryOrSkip: plan.runState == PlanRunState.paused ||
-                      step.status == PlanStepStatus.failed,
-                );
-              },
-            ),
-          if (isFinished && hasUnresolvedFailure && !_summaryExpanded) ...[
-            const SizedBox(height: 6),
-            for (final s in plan.steps.where((st) => st.status == PlanStepStatus.failed))
-              _StepItem(
-                key: ValueKey('fail_${s.id}'),
-                step: s,
-                planId: plan.id,
-                isDraft: false,
-                canRetryOrSkip: true,
-              ),
-          ],
-          if (isFinished && plan.checks.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            _buildChecksStrip(palette, plan.checks),
-          ],
-          if (isFinished && plan.runInstructions.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: palette.background,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: palette.border),
-              ),
-              child: Text(
-                'Run instructions: ${plan.runInstructions}',
-                style: GoogleFonts.jetBrainsMono(fontSize: 11.5, color: palette.text),
-              ),
-            ),
-          ],
-          if (isFinished || plan.runState == PlanRunState.paused) ...[
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _followUpCtrl,
-                    style: GoogleFonts.inter(fontSize: 12.5, color: palette.text),
-                    decoration: InputDecoration(
-                      isDense: true,
-                      hintText: 'Add a follow-up change to this project…',
-                      hintStyle: GoogleFonts.inter(fontSize: 12, color: palette.muted),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        borderSide: BorderSide(color: palette.border),
-                      ),
-                    ),
+    final items = <Widget>[
+      if (pp.lastError != null)
+        Container(
+          margin: const EdgeInsets.only(bottom: 8),
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: palette.danger.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: palette.danger.withValues(alpha: 0.4)),
+          ),
+          child: Text(
+            pp.lastError!,
+            style: GoogleFonts.inter(fontSize: 12, color: palette.danger),
+          ),
+        ),
+      if (plan.pausedInfo != null && plan.runState == PlanRunState.paused)
+        _buildPausedRecoveryCard(context, pp, palette, plan),
+      if (isFinished)
+        _buildFinishedSummaryRow(palette, plan, hasUnresolvedFailure),
+      if (plan.successCriteria.isNotEmpty && !isFinished)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: plan.successCriteria
+                .take(3)
+                .map((c) => AppPill(label: c))
+                .toList(),
+          ),
+        ),
+      if (showSteps)
+        ReorderableListView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          buildDefaultDragHandles: plan.runState == PlanRunState.draft,
+          itemCount: plan.steps.length,
+          onReorderItem: (oldIndex, newIndex) {
+            final rawNew = newIndex > oldIndex ? newIndex + 1 : newIndex;
+            final err = pp.reorderSteps(oldIndex, rawNew);
+            if (err != null && context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text(err)),
+              );
+            }
+          },
+          itemBuilder: (context, index) {
+            final step = plan.steps[index];
+            return _StepItem(
+              key: ValueKey(step.id),
+              step: step,
+              planId: plan.id,
+              isDraft: plan.runState == PlanRunState.draft,
+              canRetryOrSkip: plan.runState == PlanRunState.paused ||
+                  step.status == PlanStepStatus.failed,
+            );
+          },
+        ),
+      if (isFinished && hasUnresolvedFailure && !_summaryExpanded) ...[
+        const SizedBox(height: 6),
+        for (final s in plan.steps.where((st) => st.status == PlanStepStatus.failed))
+          _StepItem(
+            key: ValueKey('fail_${s.id}'),
+            step: s,
+            planId: plan.id,
+            isDraft: false,
+            canRetryOrSkip: true,
+          ),
+      ],
+      if (isFinished && plan.checks.isNotEmpty) ...[
+        const SizedBox(height: 8),
+        _buildChecksStrip(palette, plan.checks),
+      ],
+      if (isFinished && plan.runInstructions.isNotEmpty) ...[
+        const SizedBox(height: 8),
+        Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: palette.background,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: palette.border),
+          ),
+          child: Text(
+            'Run instructions: ${plan.runInstructions}',
+            style: GoogleFonts.jetBrainsMono(fontSize: 11.5, color: palette.text),
+          ),
+        ),
+      ],
+      if (isFinished || plan.runState == PlanRunState.paused) ...[
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _followUpCtrl,
+                style: GoogleFonts.inter(fontSize: 12.5, color: palette.text),
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: 'Add a follow-up change to this project...',
+                  hintStyle: GoogleFonts.inter(fontSize: 12, color: palette.muted),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide(color: palette.border),
                   ),
                 ),
-                const SizedBox(width: 6),
-                OutlinedButton(
-                  onPressed: () {
-                    final text = _followUpCtrl.text.trim();
-                    if (text.isEmpty) return;
-                    final token = context.read<AuthProvider>().user?.token;
-                    pp.addFollowUp(text, token);
-                    _followUpCtrl.clear();
-                  },
-                  child: const Text('Follow up'),
-                ),
-              ],
+              ),
+            ),
+            const SizedBox(width: 6),
+            OutlinedButton(
+              onPressed: () {
+                final text = _followUpCtrl.text.trim();
+                if (text.isEmpty) return;
+                final token = context.read<AuthProvider>().user?.token;
+                pp.addFollowUp(text, token);
+                _followUpCtrl.clear();
+              },
+              child: const Text('Follow up'),
             ),
           ],
-        ],
-      ),
+        ),
+      ],
+    ];
+
+    return ListView.builder(
+      padding: const EdgeInsets.only(right: 4),
+      itemCount: items.length,
+      itemBuilder: (_, index) => items[index],
     );
   }
 
@@ -549,19 +548,19 @@ class _PlanningTimelineState extends State<PlanningTimeline> {
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: Colors.amber.withValues(alpha: 0.1),
+        color: palette.warning.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.amber.withValues(alpha: 0.45)),
+        border: Border.all(color: palette.warning.withValues(alpha: 0.45)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Paused — needs your input',
+            'Paused: needs your input',
             style: GoogleFonts.inter(
               fontSize: 12.5,
               fontWeight: FontWeight.w600,
-              color: Colors.amber,
+              color: palette.warning,
             ),
           ),
           if (tried.isNotEmpty) ...[
@@ -1029,9 +1028,10 @@ class _StepItemState extends State<_StepItem> {
     PlanningProvider pp,
     PlanStep step,
   ) {
-    return PopupMenuButton<String>(
+    return BouncyPopupMenu<String>(
+      alignEnd: true,
+      minWidth: 140,
       icon: Icon(Icons.more_horiz_rounded, size: 16, color: palette.muted),
-      color: palette.surface,
       onSelected: (value) {
         if (value == 'edit') {
           _showEditDialog(context, palette, pp, step);
@@ -1042,9 +1042,14 @@ class _StepItemState extends State<_StepItem> {
           }
         }
       },
-      itemBuilder: (_) => const [
-        PopupMenuItem(value: 'edit', child: Text('Edit')),
-        PopupMenuItem(value: 'delete', child: Text('Delete')),
+      items: const [
+        BouncyMenuItem(value: 'edit', label: 'Edit', icon: Icons.edit_outlined),
+        BouncyMenuItem(
+          value: 'delete',
+          label: 'Delete',
+          icon: Icons.delete_outline_rounded,
+          destructive: true,
+        ),
       ],
     );
   }

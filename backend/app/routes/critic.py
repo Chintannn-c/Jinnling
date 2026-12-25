@@ -73,10 +73,27 @@ async def critique_code(request: Request, body_req: CriticRequest, current_user_
     """
 
     from app.services.llm_gateway import generate_with_failover
+    from app.services.provider_limits import reserve_quota_or_429, settle_quota
+    from app.services.subscriptions import get_user_subscription
+
+    sub = await get_user_subscription(current_user_id)
+    reservation, err_resp = await reserve_quota_or_429(
+        current_user_id, critic_prompt, None, plan=sub["plan"]
+    )
+    if err_resp is not None:
+        return err_resp
+    raw_response = ""
     try:
-        raw_response = await generate_with_failover(critic_prompt, preferred_provider="gemini")
+        raw_response = await generate_with_failover(
+            critic_prompt,
+            preferred_provider="gemini",
+            user_id=current_user_id,
+            plan=sub["plan"],
+        )
         result = parse_critic_response(raw_response)
         return result
     except Exception as e:
         logger.error(f"Error in AI Critic: {e}")
         raise HTTPException(status_code=500, detail="Critic pipeline failed due to a server error.")
+    finally:
+        await settle_quota(reservation, prompt_text=critic_prompt, output_text=raw_response, plan=sub["plan"])

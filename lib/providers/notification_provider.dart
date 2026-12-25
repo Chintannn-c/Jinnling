@@ -114,7 +114,10 @@ class NotificationProvider extends ChangeNotifier {
     try {
       final response = await http.get(
         Uri.parse('${ApiConfig.baseUrl}/api/auth/notifications'),
-        headers: {'Authorization': 'Bearer $_token'},
+        headers: {
+          'Authorization': 'Bearer $_token',
+          'ngrok-skip-browser-warning': 'true',
+        },
       );
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -397,7 +400,21 @@ class NotificationProvider extends ChangeNotifier {
         }
         final notif = data['notification'];
         if (notif is Map) {
-          _upsertRemoteNotification(Map<String, dynamic>.from(notif));
+          final map = Map<String, dynamic>.from(notif);
+          _upsertRemoteNotification(map);
+          final id = (map['id'] ?? '').toString();
+          final title = (map['title'] ?? '').toString();
+          if (id.isNotEmpty && title.isNotEmpty) {
+            await _service.showNotification(NotificationModel(
+              id: id,
+              title: title,
+              body: (map['message'] ?? '').toString(),
+              type: (map['channel'] ?? 'ai_alerts').toString(),
+              timestamp: DateTime.tryParse((map['timestamp'] ?? '').toString()) ?? DateTime.now(),
+              isRead: false,
+              data: {'severity': map['severity'] ?? 'info'},
+            ));
+          }
         }
         return 'Test notification sent.';
       }

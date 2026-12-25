@@ -634,7 +634,7 @@ Rules:
         added: list[dict[str, Any]] = []
         try:
             with llm_request_scope(stage="plan/followup"):
-                raw = await generate_with_failover(prompt)
+                raw = await generate_with_failover(prompt, user_id=str(plan_doc.get("user_id") or ""))
             data = _extract_json_block(raw)
             for idx, item in enumerate((data.get("steps") or [])[:remaining_budget]):
                 sid = f"step_{len(existing_steps) + idx + 1}"
@@ -953,7 +953,7 @@ Rules:
                                 raw_out = await step_executor(doc, step, step_attempts, existing_files)
                             else:
                                 with llm_stage(f"plan/{step['id']}/a{attempt_num}"):
-                                    raw_out = await generate_with_failover(prompt_str)
+                                    raw_out = await generate_with_failover(prompt_str, user_id=user_id)
 
                             total_tokens_est += max(1, len(raw_out) // 4)
                             validated, val_err = validate_step_output(

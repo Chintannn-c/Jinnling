@@ -55,128 +55,136 @@ class _PlanQuestionsSheetBodyState extends State<_PlanQuestionsSheetBody> {
     final screenHeight = MediaQuery.sizeOf(context).height;
     final maxSheetHeight = ((screenHeight - bottomInset).clamp(160.0, screenHeight)) * 0.85;
 
+    final items = <Widget>[
+      Center(
+        child: Container(
+          width: 36,
+          height: 4,
+          decoration: BoxDecoration(
+            color: palette.border,
+            borderRadius: BorderRadius.circular(2),
+          ),
+        ),
+      ),
+      const SizedBox(height: 14),
+      Row(
+        children: [
+          Image.asset(
+            'assets/icon/jinnling_icon.png',
+            width: 20,
+            height: 20,
+            cacheWidth: 64,
+            cacheHeight: 64,
+            errorBuilder: (_, _, _) =>
+                Icon(Icons.help_outline_rounded, size: 18, color: palette.accent),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Quick questions before planning',
+              style: GoogleFonts.inter(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                color: palette.text,
+              ),
+            ),
+          ),
+          IconButton(
+            onPressed: () => Navigator.pop(context),
+            icon: Icon(Icons.close_rounded, color: palette.muted, size: 20),
+            tooltip: 'Close',
+          ),
+        ],
+      ),
+      const SizedBox(height: 10),
+      for (var i = 0; i < widget.questions.length; i++)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                '${i + 1}. ${widget.questions[i]}',
+                style: GoogleFonts.inter(
+                  fontSize: 13.5,
+                  height: 1.4,
+                  color: palette.text,
+                ),
+              ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: _ctrlFor(i),
+                style: GoogleFonts.inter(fontSize: 14, color: palette.text),
+                minLines: 1,
+                maxLines: 3,
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: 'Your answer (optional)',
+                  hintStyle: GoogleFonts.inter(fontSize: 13.5, color: palette.muted),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: palette.border),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      const SizedBox(height: 4),
+      Row(
+        mainAxisAlignment: MainAxisAlignment.end,
+        children: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, <String, String>{}),
+            style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+            child: Text(
+              'Skip',
+              style: GoogleFonts.inter(
+                fontWeight: FontWeight.w500,
+                color: palette.muted,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          ElevatedButton(
+            onPressed: () {
+              final answers = <String, String>{};
+              for (var i = 0; i < widget.questions.length; i++) {
+                final val = _ctrlFor(i).text.trim();
+                if (val.isNotEmpty) {
+                  answers[widget.questions[i]] = val;
+                }
+              }
+              Navigator.pop(context, answers);
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: palette.buttonBg,
+              foregroundColor: palette.buttonFg,
+              elevation: 0,
+              minimumSize: const Size(48, 48),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+            child: const Text('Generate plan'),
+          ),
+        ],
+      ),
+    ];
+
     return Padding(
       padding: EdgeInsets.only(bottom: bottomInset),
       child: ConstrainedBox(
         constraints: BoxConstraints(maxHeight: maxSheetHeight),
-        child: SingleChildScrollView(
+        child: ListView.builder(
+          shrinkWrap: true,
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: palette.border,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  Image.asset(
-                    'assets/icon/jinnling_icon.png',
-                    width: 20,
-                    height: 20,
-                    cacheWidth: 64,
-                    cacheHeight: 64,
-                    errorBuilder: (_, _, _) =>
-                        Icon(Icons.help_outline_rounded, size: 18, color: palette.accent),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Quick questions before planning',
-                      style: GoogleFonts.inter(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                        color: palette.text,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: () => Navigator.pop(context),
-                    icon: Icon(Icons.close_rounded, color: palette.muted, size: 20),
-                    tooltip: 'Close',
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              for (var i = 0; i < widget.questions.length; i++) ...[
-                Text(
-                  '${i + 1}. ${widget.questions[i]}',
-                  style: GoogleFonts.inter(
-                    fontSize: 13.5,
-                    height: 1.4,
-                    color: palette.text,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                TextField(
-                  controller: _ctrlFor(i),
-                  style: GoogleFonts.inter(fontSize: 14, color: palette.text),
-                  minLines: 1,
-                  maxLines: 3,
-                  decoration: InputDecoration(
-                    isDense: true,
-                    hintText: 'Your answer (optional)',
-                    hintStyle: GoogleFonts.inter(fontSize: 13.5, color: palette.muted),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: palette.border),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-              ],
-              const SizedBox(height: 4),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(context, <String, String>{}),
-                    child: Text(
-                      'Skip',
-                      style: GoogleFonts.inter(
-                        fontWeight: FontWeight.w500,
-                        color: palette.muted,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  ElevatedButton(
-                    onPressed: () {
-                      final answers = <String, String>{};
-                      for (var i = 0; i < widget.questions.length; i++) {
-                        final val = _ctrlFor(i).text.trim();
-                        if (val.isNotEmpty) {
-                          answers[widget.questions[i]] = val;
-                        }
-                      }
-                      Navigator.pop(context, answers);
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: palette.buttonBg,
-                      foregroundColor: palette.buttonFg,
-                      elevation: 0,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    child: const Text('Generate plan'),
-                  ),
-                ],
-              ),
-            ],
-          ),
+          itemCount: items.length,
+          itemBuilder: (_, index) => items[index],
         ),
       ),
     );

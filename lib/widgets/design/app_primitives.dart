@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../theme/app_palette.dart';
+import '../../theme/motion.dart';
 
 /// Gentle press scale feedback (`0.97` over `100 ms`), disabled when reduce motion is on.
 class AppPressScale extends StatefulWidget {
@@ -24,7 +25,6 @@ class _AppPressScaleState extends State<AppPressScale> {
 
   @override
   Widget build(BuildContext context) {
-    final disableAnimations = MediaQuery.disableAnimationsOf(context);
     final enabled = widget.onTap != null;
 
     return GestureDetector(
@@ -37,10 +37,8 @@ class _AppPressScaleState extends State<AppPressScale> {
       onTap: widget.onTap,
       child: AnimatedScale(
         scale: _pressed ? 0.97 : 1.0,
-        duration: disableAnimations
-            ? Duration.zero
-            : const Duration(milliseconds: 100),
-        curve: Curves.easeOut,
+        duration: AppMotion.duration(context, AppMotion.press),
+        curve: AppMotion.gentle,
         child: widget.child,
       ),
     );

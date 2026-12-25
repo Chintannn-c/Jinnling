@@ -17,26 +17,30 @@ class WebSocketService {
   
   Timer? _reconnectTimer;
   String? _currentUserId;
+  String? _currentToken;
 
   void connect(String userId, [String? token]) {
-    if (_currentUserId == userId && _channel != null) return;
+    if (_currentUserId == userId && _currentToken == token && _channel != null) return;
     
     _currentUserId = userId;
+    _currentToken = token;
     _disconnectInternal();
     
     final tokenQuery = token != null ? '?token=$token' : '';
     final wsUrl = '${ApiConfig.baseUrl.replaceFirst('http', 'ws')}/ws/$userId$tokenQuery';
     
     try {
-      if (kIsWeb) {
-        // Explicit Web Connection
-        _channel = WebSocketChannel.connect(Uri.parse(wsUrl));
-      } else {
-        // Native/Mobile Connection
-        _channel = WebSocketChannel.connect(Uri.parse(wsUrl));
-      }
+      final channel = WebSocketChannel.connect(Uri.parse(wsUrl));
+      _channel = channel;
+      unawaited(
+        channel.ready.catchError((e) {
+          if (_channel != channel) return;
+          debugPrint('WS Connect Error: $e');
+          _handleReconnect();
+        }),
+      );
       
-      _channel!.stream.listen(
+      channel.stream.listen(
         (message) {
           try {
             final data = jsonDecode(message);
@@ -61,13 +65,14 @@ class WebSocketService {
     _reconnectTimer?.cancel();
     _reconnectTimer = Timer(const Duration(seconds: 5), () {
       if (_currentUserId != null) {
-        connect(_currentUserId!);
+        connect(_currentUserId!, _currentToken);
       }
     });
   }
 
   void disconnect() {
     _currentUserId = null;
+    _currentToken = null;
     _reconnectTimer?.cancel();
     _disconnectInternal();
   }

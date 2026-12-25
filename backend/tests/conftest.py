@@ -12,6 +12,24 @@ async def _noop(*args, **kwargs):
     return None
 
 
+@pytest.fixture(autouse=True)
+def _isolate_agent_quota_store(monkeypatch, tmp_path):
+    """Prevent unit tests from polluting backend/data/genie_settings.db."""
+    from app.routes import agent as agent_route
+    from app.services import llm_gateway, provider_limits
+
+    isolated_quota = provider_limits.AgentQuotaStore(db_path=str(tmp_path / "test_quota.db"))
+    monkeypatch.setattr(provider_limits, "agent_quota_store", isolated_quota)
+    monkeypatch.setattr(llm_gateway, "agent_quota_store", isolated_quota)
+    monkeypatch.setattr(agent_route, "agent_quota_store", isolated_quota)
+    try:
+        from app.routes import chat as chat_route
+        monkeypatch.setattr(chat_route, "agent_quota_store", isolated_quota)
+    except ImportError:
+        pass
+    return isolated_quota
+
+
 @pytest.fixture
 def make_isolated_client(monkeypatch):
     """Factory fixture creating a FastAPI TestClient wired to an isolated fake DB.

@@ -26,8 +26,12 @@ from datetime import datetime, timezone
 from . import gemini_service as gemini_mod
 from . import groq_service as groq_mod
 from . import openrouter_service as openrouter_mod
-from . import github_service as github_mod
-from . import mistral_service as mistral_mod
+from .provider_limits import (
+    get_unlocked_model_options,
+    mark_model_unavailable,
+)
+from .subscriptions import get_user_subscription, is_model_allowed_for_plan
+from app.config import get_settings
 
 # 2.0 Modules
 from .agent_roles import AgentRole, AGENT_PERSONAS, get_agent_config
@@ -167,7 +171,7 @@ class AIOrchestrator:
             try:
                 role_enum = AgentRole(agent_role_name)
                 agent_tasks.append(
-                    self._execute_agent(role_enum, clean_prompt, history, context_str, workflow_id)
+                    self._execute_agent(role_enum, clean_prompt, history, context_str, workflow_id, user_id=user_id)
                 )
             except ValueError:
                 logger.warning(f"Unknown agent role: {agent_role_name}")
@@ -366,7 +370,7 @@ class AIOrchestrator:
             })
             try:
                 result = await self._execute_agent(
-                    role_enum, clean_prompt, history, context_str, workflow_id
+                    role_enum, clean_prompt, history, context_str, workflow_id, user_id=user_id
                 )
                 if isinstance(result, dict) and "error" not in result:
                     used_model = str(result.get("model") or model_hint or "").strip()
@@ -503,6 +507,8 @@ class AIOrchestrator:
         history: List[Dict],
         context: str,
         workflow_id: str,
+        *,
+        user_id: str = "",
     ) -> Dict[str, Any]:
         """
         Executes a single agent with its role-specific system prompt,
@@ -540,7 +546,7 @@ class AIOrchestrator:
 
             try:
                 content = await asyncio.wait_for(
-                    self._call_provider(model_provider, enhanced_prompt, history, model_name),
+                    self._call_provider(model_provider, enhanced_prompt, history, model_name, user_id=user_id),
                     timeout=15.0,
                 )
 
@@ -575,9 +581,18 @@ class AIOrchestrator:
                 return {"agent_name": agent_name, "error": str(e)}
 
     async def _call_provider(
-        self, provider: str, prompt: str, history: List[Dict], model_name: str
+        self, provider: str, prompt: str, history: List[Dict], model_name: str, *, user_id: str = ""
     ) -> str:
-        """Routes to the correct LLM provider and raises on provider error strings."""
+        """Routes to an unlocked, available LLM provider and raises on error."""
+        settings = get_settings()
+        sub = await get_user_subscription(user_id, settings=settings) if user_id else {"plan": "free"}
+        user_plan = sub["plan"]
+        if not is_model_allowed_for_plan(model_name, user_plan, settings):
+            unlocked = get_unlocked_model_options(settings, plan=user_plan, include_frontier=False)
+            if not unlocked:
+                raise RuntimeError("No unlocked models available")
+            provider, model_name = unlocked[0]["provider"], unlocked[0]["model"]
+
         if provider == "gemini":
             contents = []
             for msg in history:
@@ -596,18 +611,12 @@ class AIOrchestrator:
             messages = history + [{"role": "user", "content": prompt}]
             result = await openrouter_mod.generate(messages, model=model_name)
 
-        elif provider == "github":
-            messages = history + [{"role": "user", "content": prompt}]
-            result = await github_mod.generate(messages, model=model_name)
-
-        elif provider == "mistral":
-            messages = history + [{"role": "user", "content": prompt}]
-            result = await mistral_mod.generate(messages, model=model_name)
-
         else:
             raise ValueError(f"Unknown provider: {provider}")
 
         if not result or not result.strip() or result.lstrip().startswith(("[Error:", "Error:")):
+            if result and "404" in result:
+                mark_model_unavailable(model_name, "HTTP 404 Not Found")
             raise RuntimeError(result or f"Empty response from {provider}")
         return result
 
@@ -674,7 +683,12 @@ class AIOrchestrator:
 
         try:
             with llm_request_scope(stage="plan/generate"):
-                raw_response = await self._call_provider("gemini", planning_prompt, history, "gemini-2.5-pro")
+                raw_response = await self._call_provider(
+                    "gemini",
+                    planning_prompt,
+                    history,
+                    get_settings().GEMINI_MODEL,
+                )
             content = raw_response
 
             if "```json" in content:
@@ -884,22 +898,16 @@ class AIOrchestrator:
                     "Primary & synthesis engine",
                 ),
                 _entry(
-                    "Groq (qwen/qwen3.8-27b)",
-                    bool(s.GROQ_API_KEY),
-                    "Fast OpenAI-compat SSE",
+                    f"Groq ({s.GROQ_MODEL})",
+                    bool(s.groq_keys),
+                    f"{len(s.groq_keys)} key(s) configured",
                     "Parallel specialist & failover",
                 ),
                 _entry(
-                    "Mistral AI",
-                    bool(s.MISTRAL_API_KEY),
-                    "Key set" if s.MISTRAL_API_KEY else "No key",
-                    "Optional specialist",
-                ),
-                _entry(
-                    "OpenRouter",
-                    bool(s.OPENROUTER_API_KEY),
-                    "Key set" if s.OPENROUTER_API_KEY else "No key",
-                    "Optional backup",
+                    f"OpenRouter ({s.OPENROUTER_MODEL})",
+                    bool(s.openrouter_keys),
+                    f"{len(s.openrouter_keys)} key(s) configured",
+                    "Paid-tier specialist & failover",
                 ),
             ],
         }

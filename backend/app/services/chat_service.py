@@ -1,4 +1,5 @@
 import logging
+import re
 from datetime import datetime, timezone
 from uuid import uuid4
 from app.database import get_database
@@ -280,12 +281,27 @@ async def _run_in_tx_if_supported(db, op):
     return await op(None)
 
 
-async def _cancel_active_stream(chat_id: str) -> bool:
+async def _cancel_active_stream(chat_id: str, *, discard_partial: bool = False) -> bool:
     try:
         from app.services.llm_gateway import cancel_stream
-        return await cancel_stream(chat_id)
+        return await cancel_stream(chat_id, discard_partial=discard_partial)
     except Exception:
         return False
+
+
+async def _collect_ordered_tail_ids(db, chat_id: str, target_id: str, *, inclusive: bool) -> list[str]:
+    """Return message_ids from target onward in chronological order (safe on timestamp ties)."""
+    ordered = []
+    async for doc in db.messages.find(
+        {"chat_id": chat_id, "deleted": {"$ne": True}},
+        {"message_id": 1, "timestamp": 1},
+    ).sort("timestamp", 1):
+        ordered.append(doc)
+    idx = next((i for i, d in enumerate(ordered) if d.get("message_id") == target_id), -1)
+    if idx == -1:
+        return []
+    start = idx if inclusive else idx + 1
+    return [d["message_id"] for d in ordered[start:] if d.get("message_id")]
 
 
 async def edit_and_truncate(
@@ -309,18 +325,11 @@ async def edit_and_truncate(
     if trimmed == (target.get("content") or "").strip():
         return {"changed": False, "deleted_count": 0, "message_id": message_id, "content": target["content"]}
 
-    cancelled_stream = await _cancel_active_stream(chat_id)
+    cancelled_stream = await _cancel_active_stream(chat_id, discard_partial=True)
     now = _now()
-    cutoff_ts = target["timestamp"]
 
-    # Collect IDs that will be removed/replaced so stale vectors are purged cleanly
-    stale_ids: list[str] = [message_id]
-    async for doc in db.messages.find(
-        {"chat_id": chat_id, "timestamp": {"$gt": cutoff_ts}, "deleted": {"$ne": True}},
-        {"message_id": 1},
-    ):
-        if doc.get("message_id"):
-            stale_ids.append(doc["message_id"])
+    tail_ids = await _collect_ordered_tail_ids(db, chat_id, message_id, inclusive=False)
+    stale_ids: list[str] = [message_id, *tail_ids]
 
     async def _op(session):
         kw = {"session": session} if session is not None else {}
@@ -329,15 +338,18 @@ async def edit_and_truncate(
             {"$set": {"content": trimmed, "edited": True, "edited_at": now}},
             **kw,
         )
-        res = await db.messages.update_many(
-            {
-                "chat_id": chat_id,
-                "timestamp": {"$gt": cutoff_ts},
-                "deleted": {"$ne": True},
-            },
-            {"$set": {"deleted": True, "deleted_at": now}},
-            **kw,
-        )
+        modified = 0
+        if tail_ids:
+            res = await db.messages.update_many(
+                {
+                    "chat_id": chat_id,
+                    "message_id": {"$in": tail_ids},
+                    "deleted": {"$ne": True},
+                },
+                {"$set": {"deleted": True, "deleted_at": now}},
+                **kw,
+            )
+            modified = getattr(res, "modified_count", 0)
         remaining = await db.messages.count_documents(
             {"chat_id": chat_id, "deleted": {"$ne": True}}, **kw
         )
@@ -349,7 +361,7 @@ async def edit_and_truncate(
             },
             **kw,
         )
-        return getattr(res, "modified_count", 0)
+        return modified
 
     deleted_count = await _run_in_tx_if_supported(db, _op)
     try:
@@ -384,29 +396,25 @@ async def unsend_and_truncate(
     if not target:
         return {"error": "not_found"}
 
-    cancelled_stream = await _cancel_active_stream(chat_id)
+    cancelled_stream = await _cancel_active_stream(chat_id, discard_partial=True)
     now = _now()
-    cutoff_ts = target["timestamp"]
 
-    stale_ids: list[str] = []
-    async for doc in db.messages.find(
-        {"chat_id": chat_id, "timestamp": {"$gte": cutoff_ts}, "deleted": {"$ne": True}},
-        {"message_id": 1},
-    ):
-        if doc.get("message_id"):
-            stale_ids.append(doc["message_id"])
+    stale_ids = await _collect_ordered_tail_ids(db, chat_id, message_id, inclusive=True)
 
     async def _op(session):
         kw = {"session": session} if session is not None else {}
-        res = await db.messages.update_many(
-            {
-                "chat_id": chat_id,
-                "timestamp": {"$gte": cutoff_ts},
-                "deleted": {"$ne": True},
-            },
-            {"$set": {"deleted": True, "deleted_at": now}},
-            **kw,
-        )
+        modified = 0
+        if stale_ids:
+            res = await db.messages.update_many(
+                {
+                    "chat_id": chat_id,
+                    "message_id": {"$in": stale_ids},
+                    "deleted": {"$ne": True},
+                },
+                {"$set": {"deleted": True, "deleted_at": now}},
+                **kw,
+            )
+            modified = getattr(res, "modified_count", 0)
         remaining = await db.messages.count_documents(
             {"chat_id": chat_id, "deleted": {"$ne": True}}, **kw
         )
@@ -418,7 +426,7 @@ async def unsend_and_truncate(
             },
             **kw,
         )
-        return getattr(res, "modified_count", 0)
+        return modified
 
     deleted_count = await _run_in_tx_if_supported(db, _op)
     try:
@@ -432,26 +440,6 @@ async def unsend_and_truncate(
         "deleted_count": deleted_count,
         "cancelled_stream": cancelled_stream,
     }
-
-
-async def update_message(chat_id: str, message_id: str, content: str) -> bool:
-    """Legacy single-message update (kept for compatibility)."""
-    db = get_database()
-    result = await db.messages.update_one(
-        {"chat_id": chat_id, "message_id": message_id, "role": "user", "deleted": {"$ne": True}},
-        {"$set": {"content": content, "edited": True, "edited_at": _now()}},
-    )
-    return result.matched_count > 0
-
-
-async def delete_message(chat_id: str, message_id: str) -> bool:
-    """Soft-delete a user message within a chat."""
-    db = get_database()
-    result = await db.messages.update_one(
-        {"chat_id": chat_id, "message_id": message_id, "role": "user"},
-        {"$set": {"deleted": True, "deleted_at": _now()}},
-    )
-    return result.matched_count > 0
 
 
 async def set_message_feedback(
@@ -551,11 +539,14 @@ async def branch_chat(
     now = datetime.now(timezone.utc)
     new_chat_id = str(uuid4())
     parent_title = str(source_chat.get("title") or "Chat").strip()
-    new_title = (title or f"{parent_title} (branch)").strip()[:80]
+    base_title = re.sub(r"^(?:↳\s*)+", "", parent_title).strip()
+    base_title = re.sub(r"(?:\s*\(branch\))+$", "", base_title, flags=re.IGNORECASE).strip() or "Chat"
+    new_title = (title or f"↳ {base_title}").strip()[:80]
     await db.chats.insert_one({
         "chat_id": new_chat_id,
         "user_id": current_user_id,
         "title": new_title,
+        "message_count": len(copied_msgs),
         "parent_chat_id": source_chat_id,
         "branch_from_message_id": from_message_id,
         "created_at": now,
@@ -603,7 +594,8 @@ async def save_file_metadata(
     file_name: str,
     file_path: str,
     language: str,
-    size: int
+    size: int,
+    storage_key: str | None = None,
 ) -> None:
     """Save file metadata to MongoDB."""
     db = get_database()
@@ -612,6 +604,7 @@ async def save_file_metadata(
         "user_id": user_id,
         "file_name": file_name,
         "file_path": file_path,
+        "storage_key": storage_key,
         "language": language,
         "size": size,
         "sha256": "",

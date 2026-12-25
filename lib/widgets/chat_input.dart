@@ -7,10 +7,12 @@ import 'package:provider/provider.dart';
 import 'package:record/record.dart';
 import '../models/plan_model.dart';
 import '../providers/auth_provider.dart';
+import '../models/agent_status.dart';
 import '../providers/chat_provider.dart';
 import '../providers/planning_provider.dart';
 import '../services/audio_recorder_helper.dart';
 import '../theme/app_palette.dart';
+import 'design/bouncy_popup_menu.dart';
 import '../utils/clipboard_image_helper.dart';
 import 'file_upload_bar.dart';
 
@@ -314,7 +316,10 @@ class _ChatInputState extends State<ChatInput>
 
   String _hintFor(ChatProvider cp) {
     if (cp.isRateLimited) {
-      return 'Rate limit reached. Wait ${cp.rateLimitRemainingSeconds}s...';
+      final cd = formatAgentCountdown(
+        Duration(seconds: cp.rateLimitRemainingSeconds),
+      );
+      return 'Limit reached · $cd';
     }
     if (cp.isMissionMode) return 'Describe what you want to build';
     if (cp.webSearchEnabled) return 'Ask a question to search the web...';
@@ -393,6 +398,7 @@ class _ChatInputState extends State<ChatInput>
                 enabled: !cp.isSessionExpired && !cp.isBusy,
                 isPlanActive: cp.isMissionMode,
                 isDeepActive: cp.useParallelOrchestration,
+                deepEnabled: !cp.deepDisabled,
                 isWebActive: cp.webSearchEnabled,
                 onTogglePlan: () {
                   HapticFeedback.selectionClick();
@@ -748,6 +754,7 @@ class _ModesMenuButton extends StatefulWidget {
   final bool enabled;
   final bool isPlanActive;
   final bool isDeepActive;
+  final bool deepEnabled;
   final bool isWebActive;
   final VoidCallback onTogglePlan;
   final VoidCallback onToggleDeep;
@@ -758,6 +765,7 @@ class _ModesMenuButton extends StatefulWidget {
     required this.enabled,
     required this.isPlanActive,
     required this.isDeepActive,
+    this.deepEnabled = true,
     required this.isWebActive,
     required this.onTogglePlan,
     required this.onToggleDeep,
@@ -829,59 +837,65 @@ class _ModesMenuButtonState extends State<_ModesMenuButton> {
               }
               return KeyEventResult.ignored;
             },
-            child: Material(
-              color: Colors.transparent,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                decoration: BoxDecoration(
-                  color: palette.surface,
-                  borderRadius: BorderRadius.circular(22),
-                  border: Border.all(color: palette.border),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black
-                          .withValues(alpha: palette.isDark ? 0.42 : 0.12),
-                      blurRadius: 16,
-                      offset: const Offset(0, 6),
-                    ),
-                  ],
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _ModeToggleChip(
-                      label: 'Deep',
-                      tooltip: 'Several AI roles work together',
-                      icon: Icons.psychology_outlined,
-                      iconOnly: true,
-                      isActive: widget.isDeepActive,
-                      enabled: widget.enabled,
-                      palette: palette,
-                      onTap: widget.onToggleDeep,
-                    ),
-                    const SizedBox(width: 4),
-                    _ModeToggleChip(
-                      label: 'Plan',
-                      tooltip: 'Review steps before running',
-                      icon: Icons.flag_outlined,
-                      iconOnly: true,
-                      isActive: widget.isPlanActive,
-                      enabled: widget.enabled,
-                      palette: palette,
-                      onTap: widget.onTogglePlan,
-                    ),
-                    const SizedBox(width: 4),
-                    _ModeToggleChip(
-                      label: 'Web',
-                      tooltip: 'Search the web with sources',
-                      icon: Icons.public_rounded,
-                      iconOnly: true,
-                      isActive: widget.isWebActive,
-                      enabled: widget.enabled,
-                      palette: palette,
-                      onTap: widget.onToggleWeb,
-                    ),
-                  ],
+            child: BouncyPopoverTransition(
+              alignment: Alignment.bottomCenter,
+              slideOffset: const Offset(0, 0.1),
+              child: Material(
+                color: Colors.transparent,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: palette.surface,
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(color: palette.border),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black
+                            .withValues(alpha: palette.isDark ? 0.42 : 0.12),
+                        blurRadius: 16,
+                        offset: const Offset(0, 6),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _ModeToggleChip(
+                        label: 'Deep',
+                        tooltip: widget.deepEnabled
+                            ? 'Several AI roles work together'
+                            : 'Not enough limit left for Deep mode',
+                        icon: Icons.psychology_outlined,
+                        iconOnly: true,
+                        isActive: widget.isDeepActive,
+                        enabled: widget.enabled && widget.deepEnabled,
+                        palette: palette,
+                        onTap: widget.onToggleDeep,
+                      ),
+                      const SizedBox(width: 4),
+                      _ModeToggleChip(
+                        label: 'Plan',
+                        tooltip: 'Review steps before running',
+                        icon: Icons.flag_outlined,
+                        iconOnly: true,
+                        isActive: widget.isPlanActive,
+                        enabled: widget.enabled,
+                        palette: palette,
+                        onTap: widget.onTogglePlan,
+                      ),
+                      const SizedBox(width: 4),
+                      _ModeToggleChip(
+                        label: 'Web',
+                        tooltip: 'Search the web with sources',
+                        icon: Icons.public_rounded,
+                        iconOnly: true,
+                        isActive: widget.isWebActive,
+                        enabled: widget.enabled,
+                        palette: palette,
+                        onTap: widget.onToggleWeb,
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),

@@ -5,7 +5,15 @@ class ApiConfig {
   // Toggle this to true ONLY for local dev debugging
   static const bool useNgrok = false;
   static const String railwayUrl = 'https://code-genie.up.railway.app';
-  static const String localUrl = 'http://192.168.1.7:8000';
+  static const String localUrl = 'http://localhost:8000';
+
+  /// Shared request headers (includes ngrok bypass only when targeting ngrok).
+  static Map<String, String> headers({String? token, bool json = true}) => {
+        if (json) 'Content-Type': 'application/json',
+        if (useNgrok || baseUrl.contains('ngrok'))
+          'ngrok-skip-browser-warning': 'true',
+        if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+      };
 
   // Allow overriding the base URL via --dart-define=BASE_URL=https://your-api.com
   static String get baseUrl {
@@ -44,6 +52,9 @@ class ApiConfig {
   static const String editorLint = '/api/editor/lint';
   static const String editorFormat = '/api/editor/format';
   static const String aiComplete = '/api/ai/complete';
+  static const String agentStatus = '/api/agent/status';
+  static const String plans = '/api/plans';
+  static const String subscription = '/api/subscription';
   
   // File Upload & Analysis
   static const String upload = '/api/upload';

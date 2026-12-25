@@ -36,7 +36,7 @@ class ConnectionManager:
         for ws, t_hash in list(self.websocket_tokens.items()):
             if t_hash == token_hash:
                 try:
-                    logger.info(f"🔌 [WEBSOCKET] Remote revocation: closing WS connection for token hash {token_hash}")
+                    logger.info("🔌 [WEBSOCKET] Remote revocation: closing WS connection for token hash %s", token_hash[:12])
                     await ws.send_json({"type": "session_revoked", "message": "This session has been revoked remotely."})
                     await ws.close(code=1008)  # Policy Violation / Forced Logout
                 except Exception as e:

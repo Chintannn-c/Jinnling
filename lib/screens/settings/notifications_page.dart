@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../../models/notification_model.dart';
 import '../../providers/notification_provider.dart';
 import '../../theme/app_palette.dart';
+import '../../theme/motion.dart';
 import '../../widgets/design/app_primitives.dart';
 import '../../widgets/settings/settings_toggle.dart';
 
@@ -460,10 +461,10 @@ class _NotificationsPageState extends State<NotificationsPage>
                       ],
                     ),
                   ),
-                  Switch.adaptive(
+                  AppBouncyToggle(
                     value: np.quietHoursEnabled,
-                    activeTrackColor: palette.accent,
-                    activeThumbColor: palette.surface,
+                    activeColor: palette.accent,
+                    semanticLabel: 'Quiet hours',
                     onChanged: (v) {
                       HapticFeedback.lightImpact();
                       np.updateSettings(quietHoursEnabledVal: v);

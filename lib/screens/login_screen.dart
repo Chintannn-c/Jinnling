@@ -7,6 +7,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import '../providers/auth_provider.dart';
 import '../theme/app_palette.dart';
+import '../theme/motion.dart';
 import '../widgets/floating_mascot.dart';
 import '../widgets/jinnling_mascot.dart';
 
@@ -118,7 +119,7 @@ class _LoginScreenState extends State<LoginScreen>
     );
     _shakeCtrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 300),
+      duration: AppMotion.bouncy,
     );
     _successCtrl = AnimationController(
       vsync: this,
@@ -127,24 +128,24 @@ class _LoginScreenState extends State<LoginScreen>
     _swapCtrl = AnimationController(vsync: this, duration: _webSwapDuration);
     _revealCtrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 280),
+      duration: AppMotion.normal,
     );
     _revealSize = CurvedAnimation(
       parent: _revealCtrl,
-      curve: Curves.easeOutCubic,
-      reverseCurve: Curves.easeInCubic,
+      curve: AppMotion.standard,
+      reverseCurve: AppMotion.exit,
     );
     _revealFade = CurvedAnimation(
       parent: _revealCtrl,
-      curve: const Interval(0.15, 1.0, curve: Curves.easeOut),
+      curve: const Interval(0.15, 1.0, curve: AppMotion.gentle),
       reverseCurve: Curves.easeIn,
     );
     _revealSlide =
         Tween<Offset>(begin: const Offset(0, -0.08), end: Offset.zero).animate(
           CurvedAnimation(
             parent: _revealCtrl,
-            curve: Curves.easeOutCubic,
-            reverseCurve: Curves.easeInCubic,
+            curve: AppMotion.standard,
+            reverseCurve: AppMotion.exit,
           ),
         );
     _loginFade = Tween<double>(begin: 1.0, end: 0.0).animate(

@@ -2,11 +2,27 @@ import json
 import logging
 import asyncio
 from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse, ServerSentEvent
+from app.config import get_settings
 from app.models.requests import GenerateRequest, DebugRequest, ExplainRequest, StreamRequest, StopGenerationRequest, SearchRequest, TransformRequest
 from app.models.responses import ChatResponse
 from app.services import chat_service, file_service, ai_service as gemini_service, groq_service, orchestrator_service
+from app.services.provider_limits import (
+    agent_quota_store,
+    build_agent_status,
+    reserve_quota_or_429 as _reserve_quota_or_429,
+    settle_quota as _settle_quota,
+)
+from app.services.subscriptions import (
+    get_model_weight,
+    get_plan_monthly_limit,
+    get_plan_token_limit,
+    get_user_subscription,
+    is_model_allowed_for_plan,
+    required_plan_for_model,
+)
 from app.services.socket_manager import manager as socket_manager
 from app.prompts.templates import build_prompt
 from app.routes.deps import get_current_user_id
@@ -117,39 +133,11 @@ async def _build_file_context(file_ids: list[str] | None, current_user_id: str, 
     return file_context
 
 async def _apply_user_settings(prompt_text: str, current_user_id: str, chat_id: str | None = None) -> tuple[str, float | None, int | None]:
-    """Hydrate prompt text and model parameters based on user's active cloud settings resolved globally."""
-    from app.services.pg_settings import resolve_active_configuration
-    try:
-        ai_settings = await resolve_active_configuration(current_user_id, chat_id)
-    except Exception as dbe:
-        logger.warning(f"SQL layered settings resolution failed: {dbe}")
-        ai_settings = {}
+    """Hydrate prompt text and model parameters via the shared settings helper."""
+    from app.services.pg_settings import apply_user_settings
+    out_prompt, temperature, max_tokens, _ = await apply_user_settings(prompt_text, current_user_id, chat_id)
+    return out_prompt, temperature, max_tokens
 
-    temperature = None
-    max_tokens = None
-
-    if ai_settings:
-        if ai_settings.get("temperature") is not None:
-            temperature = float(ai_settings["temperature"])
-        if ai_settings.get("max_tokens") is not None:
-            max_tokens = int(ai_settings["max_tokens"])
-
-        # Pinned Memories
-        if ai_settings.get("memory_persist", False):
-            memories = ai_settings.get("memories", [])
-            pinned_memories = [m for m in memories if m.get("pinned") == True and not m.get("encrypted")]
-            if pinned_memories:
-                prompt_text += "\n\n[STRICT USER COGNITIVE MEMORIES & STYLE GUIDELINES]:\n"
-                for pm in pinned_memories:
-                    prompt_text += f"- {pm.get('text')}\n"
-
-        # RAG suppression
-        if not ai_settings.get("rag_context", True):
-            import re
-            prompt_text = re.sub(r"--- FILE ATTACHED:.*?\n.*?(?=\n--- FILE ATTACHED:|\Z)", "", prompt_text, flags=re.DOTALL)
-            prompt_text = re.sub(r"--- FILE:.*?\n.*?(?=\n--- FILE:|\Z)", "", prompt_text, flags=re.DOTALL)
-
-    return prompt_text, temperature, max_tokens
 
 @router.post("/generate", response_model=ChatResponse)
 async def generate_code(request: GenerateRequest, current_user_id: str = Depends(get_current_user_id)):
@@ -182,8 +170,25 @@ async def generate_code(request: GenerateRequest, current_user_id: str = Depends
             response_language=request.response_language,
         )
         prompt_text, temperature, max_tokens = await _apply_user_settings(prompt_text, current_user_id, chat_id)
-        contents = [{"role": "user", "parts": [{"text": prompt_text}]}]
-        content = await gemini_service.generate(contents, temperature=temperature, max_output_tokens=max_tokens, deep_mode=request.deep_mode)
+        reservation, err_resp = await _reserve_quota_or_429(
+            current_user_id,
+            prompt_text,
+            max_tokens,
+            is_deep=request.deep_mode,
+        )
+        if err_resp is not None:
+            return err_resp
+        content = ""
+        try:
+            contents = [{"role": "user", "parts": [{"text": prompt_text}]}]
+            content = await gemini_service.generate(
+                contents,
+                temperature=temperature,
+                max_output_tokens=reservation.capped_max_tokens,
+                deep_mode=request.deep_mode,
+            )
+        finally:
+            await _settle_quota(reservation, prompt_text=prompt_text, output_text=content, is_deep=request.deep_mode)
 
         # SECURITY FIX: Pass current_user_id for ownership verification
         message_id = await chat_service.save_message(
@@ -234,8 +239,25 @@ async def debug_code(request: DebugRequest, current_user_id: str = Depends(get_c
         file_context = await _build_file_context(request.file_ids, current_user_id, request.error)
         prompt_text = build_prompt(prompt="Fix this code" + file_context, language=request.language, difficulty=request.difficulty, type="debug", code=request.code, error=request.error)
         prompt_text, temperature, max_tokens = await _apply_user_settings(prompt_text, current_user_id, chat_id)
-        contents = [{"role": "user", "parts": [{"text": prompt_text}]}]
-        content = await gemini_service.generate(contents, temperature=temperature, max_output_tokens=max_tokens, deep_mode=request.deep_mode)
+        reservation, err_resp = await _reserve_quota_or_429(
+            current_user_id,
+            prompt_text,
+            max_tokens,
+            is_deep=request.deep_mode,
+        )
+        if err_resp is not None:
+            return err_resp
+        content = ""
+        try:
+            contents = [{"role": "user", "parts": [{"text": prompt_text}]}]
+            content = await gemini_service.generate(
+                contents,
+                temperature=temperature,
+                max_output_tokens=reservation.capped_max_tokens,
+                deep_mode=request.deep_mode,
+            )
+        finally:
+            await _settle_quota(reservation, prompt_text=prompt_text, output_text=content, is_deep=request.deep_mode)
 
         # SECURITY FIX: Pass current_user_id
         message_id = await chat_service.save_message(
@@ -278,8 +300,25 @@ async def explain_code(request: ExplainRequest, current_user_id: str = Depends(g
         file_context = await _build_file_context(request.file_ids, current_user_id, request.code)
         prompt_text = build_prompt(prompt="Explain this code" + file_context, language=request.language, difficulty=request.difficulty, type="explain", code=request.code)
         prompt_text, temperature, max_tokens = await _apply_user_settings(prompt_text, current_user_id, chat_id)
-        contents = [{"role": "user", "parts": [{"text": prompt_text}]}]
-        content = await gemini_service.generate(contents, temperature=temperature, max_output_tokens=max_tokens, deep_mode=request.deep_mode)
+        reservation, err_resp = await _reserve_quota_or_429(
+            current_user_id,
+            prompt_text,
+            max_tokens,
+            is_deep=request.deep_mode,
+        )
+        if err_resp is not None:
+            return err_resp
+        content = ""
+        try:
+            contents = [{"role": "user", "parts": [{"text": prompt_text}]}]
+            content = await gemini_service.generate(
+                contents,
+                temperature=temperature,
+                max_output_tokens=reservation.capped_max_tokens,
+                deep_mode=request.deep_mode,
+            )
+        finally:
+            await _settle_quota(reservation, prompt_text=prompt_text, output_text=content, is_deep=request.deep_mode)
 
         # SECURITY FIX: Pass current_user_id
         message_id = await chat_service.save_message(
@@ -321,12 +360,30 @@ async def orchestrate_response(request: StreamRequest, current_user_id: str = De
             msg_type="orchestrate", language=request.language,
             file_id=fid,
         )
-        result = await orchestrator_service.orchestrator.get_parallel_response(
-            prompt=request.prompt + file_context,
-            history=history,
-            user_id=current_user_id,
-            user_level="intermediate",
+        orch_prompt = request.prompt + file_context
+        reservation, err_resp = await _reserve_quota_or_429(
+            current_user_id,
+            orch_prompt,
+            request.max_tokens,
+            is_deep=True,
         )
+        if err_resp is not None:
+            return err_resp
+        result = None
+        try:
+            result = await orchestrator_service.orchestrator.get_parallel_response(
+                prompt=orch_prompt,
+                history=history,
+                user_id=current_user_id,
+                user_level="intermediate",
+            )
+        finally:
+            await _settle_quota(
+                reservation,
+                prompt_text=orch_prompt,
+                output_text=(result or {}).get("answer", ""),
+                is_deep=True,
+            )
 
         # SECURITY FIX: Pass current_user_id
         message_id = await chat_service.save_message(
@@ -385,22 +442,10 @@ async def stream_response(request: StreamRequest, current_user_id: str = Depends
             m for m, on in (("plan", request.plan_mode), ("deep", request.deep_mode), ("web", request.web_search))
             if on
         ]
-        # Read history and validate attached files BEFORE saving the user message
-        # so the prompt isn't duplicated in history and failed attachments leave no orphan msg.
+        # Read history and validate attached files, subscription, locked-model,
+        # and quota BEFORE saving the user message so rejected requests leave no orphan msg.
         history = await chat_service.get_chat_context(chat_id, max_messages=10)
         file_context = await _build_file_context(request.file_ids, current_user_id, request.prompt)
-
-        # SECURITY FIX: Pass current_user_id (skip duplicate save when regenerating after an edit)
-        fid = request.file_ids[0] if request.file_ids else None
-        if not request.skip_save_user_message:
-            await chat_service.save_message(
-                chat_id=chat_id, role="user", content=user_content,
-                current_user_id=current_user_id,
-                msg_type=request.type, language=request.language,
-                file_id=fid,
-                modes=active_modes,
-                skip_ownership_check=True,
-            )
 
         prompt_text = build_prompt(
             prompt=(request.prompt if request.prompt else f"Process this {request.type} request")
@@ -414,7 +459,53 @@ async def stream_response(request: StreamRequest, current_user_id: str = Depends
             response_language=request.response_language,
         )
 
-        from app.services import openrouter_service, groq_service
+        s = get_settings()
+        sub = await get_user_subscription(current_user_id, settings=s)
+        if request.model_name and not request.deep_mode:
+            if not is_model_allowed_for_plan(request.model_name, sub["plan"], s):
+                req_plan = required_plan_for_model(request.model_name, s)
+                status_snap = build_agent_status(
+                    current_user_id, s, quota_store=agent_quota_store, plan=sub["plan"], subscription=sub
+                )
+                return JSONResponse(
+                    status_code=403,
+                    content={
+                        "error": f"{request.model_name} requires the {req_plan.title()} plan.",
+                        "detail": f"{request.model_name} requires the {req_plan.title()} plan.",
+                        "locked": True,
+                        "required_plan": req_plan,
+                        "agent_status": status_snap,
+                    },
+                )
+
+        reservation, err_resp = await _reserve_quota_or_429(
+            current_user_id,
+            prompt_text,
+            request.max_tokens,
+            is_deep=request.deep_mode,
+            plan=sub["plan"],
+            model_name=request.model_name,
+        )
+        if err_resp is not None:
+            return err_resp
+
+        # SECURITY FIX: Pass current_user_id (skip duplicate save when regenerating after an edit)
+        # Release reservation if saving user message or creating stream fails before streaming begins.
+        fid = request.file_ids[0] if request.file_ids else None
+        user_message_id = None
+        if not request.skip_save_user_message:
+            try:
+                user_message_id = await chat_service.save_message(
+                    chat_id=chat_id, role="user", content=user_content,
+                    current_user_id=current_user_id,
+                    msg_type=request.type, language=request.language,
+                    file_id=fid,
+                    modes=active_modes,
+                    skip_ownership_check=True,
+                )
+            except Exception:
+                await _settle_quota(reservation, prompt_text=prompt_text, output_text="", plan=sub["plan"])
+                raise
 
         from app.services.llm_gateway import stream_with_failover
         return EventSourceResponse(
@@ -428,7 +519,7 @@ async def stream_response(request: StreamRequest, current_user_id: str = Depends
                 msg_type=request.type,
                 language=request.language,
                 temperature=request.temperature,
-                max_tokens=request.max_tokens,
+                max_tokens=reservation.capped_max_tokens,
                 custom_api_keys=request.custom_api_keys,
                 file_id=fid,
                 deep_mode=request.deep_mode,
@@ -445,6 +536,9 @@ async def stream_response(request: StreamRequest, current_user_id: str = Depends
                 tone=request.tone,
                 response_language=request.response_language,
                 bypass_cache=request.bypass_cache,
+                quota_reservation=reservation,
+                user_message_id=user_message_id,
+                user_sub=sub,
             ),
             headers={"X-Accel-Buffering": "no"}
         )
@@ -477,8 +571,20 @@ async def transform_content(
         tone=body_req.tone,
         response_language=body_req.response_language,
     )
+    sub = await get_user_subscription(current_user_id, settings=get_settings())
+    reservation, err_resp = await _reserve_quota_or_429(
+        current_user_id, prompt_text, None, plan=sub["plan"]
+    )
+    if err_resp is not None:
+        return err_resp
+    output = ""
     try:
-        output = await generate_with_failover(prompt_text, preferred_provider="gemini")
+        output = await generate_with_failover(
+            prompt_text,
+            preferred_provider="gemini",
+            user_id=current_user_id,
+            plan=sub["plan"],
+        )
         parsed_json = None
         if body_req.task in {"extract_json", "classify"}:
             import re as _re
@@ -504,6 +610,8 @@ async def transform_content(
     except Exception as exc:
         logger.error("Transform failed (%s) for user %s: %s", body_req.task, current_user_id, exc)
         raise HTTPException(status_code=500, detail="Content transform failed due to a server error.")
+    finally:
+        await _settle_quota(reservation, prompt_text=prompt_text, output_text=output, plan=sub["plan"])
 
 
 @router.get("/resume-stream")
@@ -540,6 +648,10 @@ async def resume_stream(
 
             try:
                 async with cond:
+                    # Re-check buffer length and active flag inside the lock to avoid lost wakeups.
+                    buffer = stream_buffers.get(chat_id, [])
+                    if idx < len(buffer) or chat_id not in active_streams:
+                        continue
                     await asyncio.wait_for(cond.wait(), timeout=15.0)
             except asyncio.TimeoutError:
                 yield ServerSentEvent(data=json.dumps({"type": "ping", "text": "", "done": False}))

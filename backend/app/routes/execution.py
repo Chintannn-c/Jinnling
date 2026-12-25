@@ -41,6 +41,10 @@ _docker_init_attempted = False
 is_cloud = any([
     os.getenv("RAILWAY_ENVIRONMENT"),
     os.getenv("RAILWAY_PROJECT_ID"),
+    os.getenv("AWS_EXECUTION_ENV"),
+    os.getenv("ECS_CONTAINER_METADATA_URI"),
+    os.getenv("ECS_CONTAINER_METADATA_URI_V4"),
+    os.getenv("AWS_LAMBDA_FUNCTION_NAME"),
     os.getenv("DYNO"),           # Heroku
     os.getenv("K_SERVICE"),      # Google Cloud Run
     os.environ.get("PORT") and not os.environ.get("LOCAL_DEV") # General cloud heuristic
@@ -203,16 +207,21 @@ def _run_in_tmpdir(code: str, lang: str, start_time: float, max_retries: int = 1
                 else:
                     return ExecutionResponse(
                         output="",
-                        error=f"Language '{lang}' is not supported for execution.",
+                        error=f"Language '{lang}' cannot run here. Only Python and JavaScript are supported in execution.",
                         execution_time=round(time.time() - start_time, 3)
                     )
 
+                safe_env = {
+                    k: v for k, v in os.environ.items()
+                    if k in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "HOME", "LANG", "NODE_PATH", "PYTHONIOENCODING")
+                }
                 proc = subprocess.run(
                     cmd,
                     capture_output=True,
                     text=True,
                     timeout=15.0,
-                    cwd=tmpdir
+                    cwd=tmpdir,
+                    env=safe_env,
                 )
                 execution_time = round(time.time() - start_time, 3)
 
@@ -388,7 +397,7 @@ async def execute_code(
     if lang not in config:
         return ExecutionResponse(
             output="",
-            error=f"Language '{lang}' is not supported for secure execution.",
+            error=f"Language '{lang}' cannot run in the sandbox. Only Python and JavaScript are supported (TypeScript, Java, C, C++, C#, Go, Rust, PHP, Dart/Flutter, R, Assembly, Kotlin, Swift, SQL, Ruby, Scala, Bash, and MATLAB cannot run here).",
             execution_time=round(time.time() - start_time, 3)
         )
 

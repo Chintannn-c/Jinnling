@@ -1,103 +1,89 @@
-import logging
 from typing import AsyncGenerator
 
 from app.config import get_settings
-from app.services.openai_compat import generate_openai_compat, stream_openai_compat
+from app.services.openai_compat import (
+    generate_openai_compat,
+    sanitize_openai_messages as sanitize_messages,
+    stream_openai_compat,
+)
 
-logger = logging.getLogger(__name__)
+OPENROUTER_API_BASE = "https://openrouter.ai/api/v1/chat/completions"
 
-OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
-
-# Currently available FREE models on OpenRouter
-FREE_MODELS = [
-    "meta-llama/llama-3.3-70b-instruct:free",
-    "qwen/qwen-2.5-coder-32b:free",
-    "openai/gpt-oss-120b:free",
-    "google/gemini-3.1-flash:free",
-    "google/gemini-3.1-pro:free",
-    "google/gemini-3-pro:free",
-    "google/gemini-3-flash:free",
-    "google/gemini-2.0-flash-exp:free",
-    "google/gemini-pro-1.5:free",
-    "google/lyria-3-pro-preview",
-    "qwen/qwen3-coder:free",
-    "z-ai/glm-4.5-air:free",
-    "nousresearch/hermes-3-llama-3.1-405b:free",
-    "liquid/lfm-2.5-1.2b-thinking:free",
-    "nvidia/nemotron-3-super-120b-a12b:free",
-    "google/gemma-4-31b-it:free",
-    "meta-llama/llama-3.2-3b-instruct:free",
-    "openrouter/owl-alpha",
-    "liquid/lfm-2.5-1.2b-instruct:free",
-    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-]
-
-# List of models that are free but might not have the :free suffix
-VERIFIED_FREE_MODELS = [
-    "google/gemini-3.1-pro",
-    "google/gemini-3.1-flash",
-    "google/gemini-3-pro",
-    "google/gemini-3-flash",
-    "google/gemini-2.0-flash-exp",
-    "google/gemini-pro-1.5",
-    "google/gemini-flash-1.5",
-    "google/lyria-3-pro-preview",
-]
+__all__ = ["OPENROUTER_API_BASE", "sanitize_messages", "stream_generate", "generate"]
 
 
-def validate_free_model(model_id: str):
-    """CRITICAL SAFETY FILTER: Ensures we NEVER call a paid model by accident."""
-    if ":free" in model_id or model_id in VERIFIED_FREE_MODELS:
-        return True
-
-    logger.error(f"❌ BLOCKING PAID MODEL CALL: {model_id}")
-    raise ValueError(
-        f"Safety Error: {model_id} is not a verified FREE model. Request blocked to prevent billing."
-    )
+def _resolve_keys(settings, model: str | None, api_key: str | None) -> list[str]:
+    override = (api_key or "").strip()
+    if override:
+        return [override]
+    if model and model == getattr(settings, "OPENROUTER_MODEL_2", "") and settings.OPENROUTER_API_KEY_2.strip():
+        return [settings.OPENROUTER_API_KEY_2.strip()]
+    k1 = (
+        getattr(settings, "openrouter_key_1", "")
+        or getattr(settings, "OPENROUTER_API_KEY_1", "")
+        or getattr(settings, "OPENROUTER_API_KEY", "")
+        or ""
+    ).strip()
+    if model and model == settings.OPENROUTER_MODEL and k1:
+        return [k1]
+    return settings.openrouter_keys or [""]
 
 
 async def stream_generate(
     messages: list[dict],
-    model: str = "meta-llama/llama-3.3-70b-instruct:free",
+    model: str | None = None,
     temperature: float = None,
     max_tokens: int = None,
-    api_key: str = None,
+    api_key: str | None = None,
+    meta_out: dict | None = None,
+    raise_on_error: bool = False,
 ) -> AsyncGenerator[str, None]:
-    """Stream a response from OpenRouter API (free models only)."""
     settings = get_settings()
-    async for chunk in stream_openai_compat(
-        provider="openrouter",
-        display_name="OpenRouter",
-        url=OPENROUTER_URL,
-        api_key=api_key or settings.OPENROUTER_API_KEY,
-        messages=messages,
-        model=model,
-        temperature=temperature,
-        max_tokens=max_tokens,
-        extra_headers={
-            "HTTP-Referer": "http://localhost:3000",
-            "X-Title": "Jinnling AI",
-        },
-        default_max_tokens=None,
-        strip_empty_chunks=True,
-        missing_key_message="[Error: OpenRouter API Key is missing. Please check your .env file.]",
-        error_prefix="Could not connect to OpenRouter. ",
-        validator=validate_free_model,
-    ):
-        yield chunk
+    keys = _resolve_keys(settings, model, api_key)
+    last_exc: Exception | None = None
+    for idx, key in enumerate(keys):
+        emitted = False
+        try:
+            async for chunk in stream_openai_compat(
+                provider="openrouter",
+                display_name="OpenRouter",
+                url=OPENROUTER_API_BASE,
+                api_key=key,
+                messages=messages,
+                model=model or settings.OPENROUTER_MODEL or settings.OPENROUTER_MODEL_2,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                meta_out=meta_out,
+                raise_on_error=raise_on_error or idx < len(keys) - 1,
+            ):
+                emitted = True
+                yield chunk
+            return
+        except Exception as exc:
+            last_exc = exc
+            if emitted or idx == len(keys) - 1 or getattr(exc, "status_code", None) == 404:
+                raise
+    if last_exc is not None:
+        raise last_exc
 
 
-async def generate(messages: list[dict], model: str = "meta-llama/llama-3.3-70b-instruct:free") -> str:
-    """Generate a complete response from OpenRouter API (free models only)."""
+async def generate(
+    messages: list[dict],
+    model: str | None = None,
+    api_key: str | None = None,
+) -> str:
     settings = get_settings()
-    return await generate_openai_compat(
-        provider="openrouter",
-        display_name="OpenRouter",
-        url=OPENROUTER_URL,
-        api_key=settings.OPENROUTER_API_KEY,
-        messages=messages,
-        model=model,
-        max_tokens=None,
-        missing_key_message="[Error: OpenRouter API Key is missing.]",
-        validator=validate_free_model,
-    )
+    keys = _resolve_keys(settings, model, api_key)
+    last_res = ""
+    for key in keys:
+        last_res = await generate_openai_compat(
+            provider="openrouter",
+            display_name="OpenRouter",
+            url=OPENROUTER_API_BASE,
+            api_key=key,
+            messages=messages,
+            model=model or settings.OPENROUTER_MODEL or settings.OPENROUTER_MODEL_2,
+        )
+        if last_res and not last_res.lstrip().startswith("[Error:"):
+            return last_res
+    return last_res

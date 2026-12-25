@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
@@ -6,6 +7,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:firebase_auth/firebase_auth.dart' as fb_auth;
 import 'package:google_sign_in/google_sign_in.dart';
 import '../config/api_config.dart';
+import 'notification_service.dart';
 
 class User {
   final String userId;
@@ -13,6 +15,7 @@ class User {
   final String? fullName;
   final String? pictureUrl; // ASSET FIX: Profile image URL
   final String token;
+  final String? refreshToken;
 
   User({
     required this.userId,
@@ -20,6 +23,7 @@ class User {
     this.fullName,
     this.pictureUrl,
     required this.token,
+    this.refreshToken,
   });
 
   factory User.fromJson(Map<String, dynamic> json) {
@@ -29,13 +33,44 @@ class User {
       fullName: json['full_name'],
       pictureUrl: json['picture_url'], // ASSET FIX: Map from API response
       token: json['access_token'],
+      refreshToken: json['refresh_token'] as String?,
     );
   }
 }
 
+/// Minimal token storage seam so AuthService can be tested without platform channels.
+abstract class TokenStore {
+  Future<String?> read({required String key});
+  Future<void> write({required String key, required String value});
+  Future<void> delete({required String key});
+}
+
+class SecureTokenStore implements TokenStore {
+  final FlutterSecureStorage _storage;
+  const SecureTokenStore([this._storage = const FlutterSecureStorage()]);
+
+  @override
+  Future<String?> read({required String key}) => _storage.read(key: key);
+
+  @override
+  Future<void> write({required String key, required String value}) =>
+      _storage.write(key: key, value: value);
+
+  @override
+  Future<void> delete({required String key}) => _storage.delete(key: key);
+}
+
 class AuthService {
-  final http.Client _client = http.Client();
-  final FlutterSecureStorage _secureStorage = const FlutterSecureStorage();
+  static const String tokenKey = 'token';
+  static const String refreshTokenKey = 'refresh_token';
+  static const String pendingRevocationKey = 'pending_revocation_refresh_token';
+
+  final http.Client _client;
+  final bool _ownsClient;
+  final TokenStore _secureStorage;
+  final Duration logoutTimeout;
+  final bool _skipPlatformSignOut;
+  bool _isRetryingRevocation = false;
   
   static final GoogleSignIn _googleSignIn = kIsWeb
       ? GoogleSignIn(
@@ -51,11 +86,21 @@ class AuthService {
           serverClientId: '725571310802-jtfme5sq1spjpr3ae28voaffdtihsc67.apps.googleusercontent.com',
         );
 
-  AuthService();
+  AuthService({
+    http.Client? client,
+    TokenStore? tokenStore,
+    this.logoutTimeout = const Duration(seconds: 5),
+    bool skipPlatformSignOut = false,
+  })  : _client = client ?? http.Client(),
+        _ownsClient = client == null,
+        _secureStorage = tokenStore ?? const SecureTokenStore(),
+        _skipPlatformSignOut = skipPlatformSignOut;
 
   bool _isSigningIn = false;
 
-  void dispose() => _client.close();
+  void dispose() {
+    if (_ownsClient) _client.close();
+  }
 
   String _extractErrorMessage(http.Response response, String fallback) {
     try {
@@ -241,26 +286,34 @@ class AuthService {
 
   /// Save session to secure storage
   Future<void> _saveSession(User user) async {
-    // 1. Save sensitive token to encrypted storage
-    await _secureStorage.write(key: 'token', value: user.token);
-    
-    // 2. Save other data to SharedPreferences for fast access
+    await _secureStorage.write(key: tokenKey, value: user.token);
+    if (user.refreshToken != null && user.refreshToken!.isNotEmpty) {
+      await _secureStorage.write(key: refreshTokenKey, value: user.refreshToken!);
+    } else {
+      await _secureStorage.delete(key: refreshTokenKey);
+    }
+
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('user_id', user.userId);
     await prefs.setString('email', user.email);
     if (user.fullName != null) {
       await prefs.setString('full_name', user.fullName!);
+    } else {
+      await prefs.remove('full_name');
     }
     if (user.pictureUrl != null) {
       await prefs.setString('picture_url', user.pictureUrl!);
+    } else {
+      await prefs.remove('picture_url');
     }
   }
 
-  /// Get current session
+  /// Get current session (never restores from pendingRevocationKey).
   Future<User?> getSession() async {
-    final token = await _secureStorage.read(key: 'token');
-    if (token == null) return null;
+    final token = await _secureStorage.read(key: tokenKey);
+    if (token == null || token.isEmpty) return null;
 
+    final refreshToken = await _secureStorage.read(key: refreshTokenKey);
     final prefs = await SharedPreferences.getInstance();
     return User(
       userId: prefs.getString('user_id') ?? '',
@@ -268,34 +321,120 @@ class AuthService {
       fullName: prefs.getString('full_name'),
       pictureUrl: prefs.getString('picture_url'),
       token: token,
+      refreshToken: refreshToken,
     );
   }
 
-  /// Revoke session server-side (best-effort) and clear local auth storage
-  Future<void> signOut() async {
-    final token = await _secureStorage.read(key: 'token');
-    if (token != null && token.isNotEmpty) {
+  /// Clears active local tokens & cached user profile data (never touches pendingRevocationKey).
+  Future<void> clearLocalSession() async {
+    await _secureStorage.delete(key: tokenKey);
+    await _secureStorage.delete(key: refreshTokenKey);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('user_id');
+    await prefs.remove('email');
+    await prefs.remove('full_name');
+    await prefs.remove('picture_url');
+    if (!_skipPlatformSignOut) {
       try {
-        await _client
-            .post(
-              Uri.parse('${ApiConfig.baseUrl}${ApiConfig.logout}'),
-              headers: {
-                ..._authHeaders,
-                'Authorization': 'Bearer $token',
-              },
-            )
-            .timeout(const Duration(seconds: 5));
-      } catch (e) {
-        debugPrint('⚠️ [AuthService] Server logout failed (clearing local session anyway): $e');
+        await _googleSignIn.signOut();
+      } catch (_) {}
+      try {
+        await fb_auth.FirebaseAuth.instance.signOut();
+      } catch (_) {}
+    }
+  }
+
+  /// Revoke captured tokens on the server (5s timeout, never throws).
+  /// Returns true when server confirmed revocation or rejected token as already invalid.
+  Future<bool> revokeTokensOnServer({
+    String? accessToken,
+    String? refreshToken,
+  }) async {
+    final hasAccess = accessToken != null && accessToken.isNotEmpty;
+    final hasRefresh = refreshToken != null && refreshToken.isNotEmpty;
+    if (!hasAccess && !hasRefresh) return true;
+
+    try {
+      final response = await _client
+          .post(
+            Uri.parse('${ApiConfig.baseUrl}${ApiConfig.logout}'),
+            headers: {
+              ..._authHeaders,
+              if (hasAccess) 'Authorization': 'Bearer $accessToken',
+            },
+            body: hasRefresh ? jsonEncode({'refresh_token': refreshToken}) : null,
+          )
+          .timeout(logoutTimeout);
+      final code = response.statusCode;
+      return code == 200 || code == 204 || code == 401 || code == 403;
+    } catch (e) {
+      debugPrint('⚠️ [AuthService] Server logout failed/timed out: $e');
+      return false;
+    }
+  }
+
+  /// Stores ONLY the refresh token for later revocation retry (never used to restore a session).
+  Future<void> savePendingRevocation(String refreshToken) async {
+    if (refreshToken.isEmpty) return;
+    await _secureStorage.write(key: pendingRevocationKey, value: refreshToken);
+  }
+
+  /// Retries any pending refresh-token revocation stored from a failed/timed-out sign-out.
+  Future<void> retryPendingRevocation() async {
+    if (_isRetryingRevocation) return;
+    _isRetryingRevocation = true;
+    try {
+      final pending = await _secureStorage.read(key: pendingRevocationKey);
+      if (pending == null || pending.isEmpty) return;
+      final confirmed = await revokeTokensOnServer(refreshToken: pending);
+      if (confirmed) {
+        final current = await _secureStorage.read(key: pendingRevocationKey);
+        if (current == pending) {
+          await _secureStorage.delete(key: pendingRevocationKey);
+        }
+      }
+    } catch (_) {
+    } finally {
+      _isRetryingRevocation = false;
+    }
+  }
+
+  /// Background sign-out helper: unregisters FCM token, revokes captured tokens,
+  /// and saves only the refresh token as pending revocation if server revocation fails.
+  Future<void> signOutOnServerInBackground({
+    String? accessToken,
+    String? refreshToken,
+  }) async {
+    if (!_skipPlatformSignOut && accessToken != null && accessToken.isNotEmpty) {
+      try {
+        await NotificationService().unregisterFcmToken(accessToken);
+      } catch (_) {}
+    }
+    final ok = await revokeTokensOnServer(
+      accessToken: accessToken,
+      refreshToken: refreshToken,
+    );
+    if (!ok && refreshToken != null && refreshToken.isNotEmpty) {
+      await savePendingRevocation(refreshToken);
+    } else if (ok && refreshToken != null && refreshToken.isNotEmpty) {
+      final existing = await _secureStorage.read(key: pendingRevocationKey);
+      if (existing == refreshToken) {
+        await _secureStorage.delete(key: pendingRevocationKey);
       }
     }
+  }
 
-    await _clearLocalSession();
+  /// Revoke session server-side (best-effort) and clear local auth storage.
+  Future<void> signOut() async {
+    final token = await _secureStorage.read(key: tokenKey);
+    final refreshToken = await _secureStorage.read(key: refreshTokenKey);
+    await clearLocalSession();
+    unawaited(signOutOnServerInBackground(accessToken: token, refreshToken: refreshToken));
   }
 
   /// Permanently delete the authenticated user's account on the server, then clear local storage.
   Future<void> deleteAccount() async {
-    final token = await _secureStorage.read(key: 'token');
+    final token = await _secureStorage.read(key: tokenKey);
     if (token == null || token.isEmpty) {
       throw Exception('Not authenticated');
     }
@@ -311,22 +450,6 @@ class AuthService {
     if (response.statusCode != 200) {
       throw Exception(_extractErrorMessage(response, 'Failed to delete account'));
     }
-    await _clearLocalSession();
-  }
-
-  Future<void> _clearLocalSession() async {
-    await _secureStorage.delete(key: 'token');
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('user_id');
-    await prefs.remove('email');
-    await prefs.remove('full_name');
-    await prefs.remove('picture_url');
-    // Also sign out from Google & Firebase to allow switching accounts
-    try {
-      await _googleSignIn.signOut();
-    } catch (_) {}
-    try {
-      await fb_auth.FirebaseAuth.instance.signOut();
-    } catch (_) {}
+    await clearLocalSession();
   }
 }

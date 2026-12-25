@@ -9,6 +9,7 @@ import 'screens/splash_screen.dart';
 import 'providers/chat_provider.dart';
 import 'providers/theme_provider.dart';
 import 'providers/auth_provider.dart';
+import 'providers/agent_status_provider.dart';
 import 'providers/orchestration_provider.dart';
 import 'providers/settings_provider.dart';
 import 'providers/session_provider.dart';
@@ -17,6 +18,7 @@ import 'services/notification_service.dart';
 import 'providers/notification_provider.dart';
 import 'providers/planning_provider.dart';
 import 'theme/app_palette.dart';
+import 'theme/motion.dart';
 import 'widgets/floating_mascot.dart';
 import 'firebase_options.dart';
 
@@ -28,7 +30,7 @@ void main() async {
   await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
 
   try {
-    debugPrint('🚀 Starting App Initialization...');
+    debugPrint('Starting App Initialization...');
 
     // Initialize Firebase
     await Firebase.initializeApp(
@@ -39,9 +41,9 @@ void main() async {
     final notificationService = NotificationService();
     await notificationService.init();
 
-    debugPrint('✅ All services initialized');
+    debugPrint('All services initialized');
   } catch (e) {
-    debugPrint('⚠️ Initialization issue (continuing anyway): $e');
+    debugPrint('Initialization issue (continuing anyway): $e');
   }
 
   runApp(
@@ -63,13 +65,43 @@ void main() async {
           create: (_) => SessionProvider(),
           update: (_, auth, sessions) => sessions!..setToken(auth.user?.token),
         ),
-        ChangeNotifierProxyProvider<AuthProvider, ChatProvider>(
+        ChangeNotifierProxyProvider<AuthProvider, AgentStatusProvider>(
+          create: (_) => AgentStatusProvider(),
+          update: (_, auth, agentStatus) =>
+              agentStatus!..setToken(auth.user?.token),
+        ),
+        ChangeNotifierProxyProvider2<AuthProvider, AgentStatusProvider, ChatProvider>(
           create: (_) => ChatProvider(),
-          update: (_, auth, chat) => chat!
-            ..setUserId(auth.user?.userId, auth.user?.token)
-            ..onSessionExpired(() {
-              auth.triggerSessionExpiry();
-            }),
+          update: (_, auth, agentStatus, chat) {
+            chat!
+              ..setUserId(auth.user?.userId, auth.user?.token)
+              ..onAgentStatusUpdate(agentStatus.applySnapshot)
+              ..onStreamCompleted(() => agentStatus.fetchStatus(silent: true))
+              ..onSessionExpired(() {
+                auth.triggerSessionExpiry();
+              });
+            final limitReached = agentStatus.status?.isLimitReached ?? false;
+            final deepAvailable = agentStatus.status?.deepAvailable ?? true;
+            final resetAt = agentStatus.status?.windowLimit?.resetAt ??
+                agentStatus.status?.nextRefreshAt;
+            final offset = agentStatus.serverClockOffset;
+            final opt = agentStatus.selectedModelOption;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (opt != null) {
+                chat.syncSelectedModel(
+                  provider: opt.provider,
+                  model: opt.model,
+                );
+              }
+              chat.syncDeepAvailability(deepAvailable && !limitReached);
+              chat.syncLimitState(
+                limitReached: limitReached,
+                resetAt: resetAt,
+                clockOffset: offset,
+              );
+            });
+            return chat;
+          },
         ),
         ChangeNotifierProxyProvider<AuthProvider, OrchestrationProvider>(
           create: (_) => OrchestrationProvider(),
@@ -114,14 +146,29 @@ class MyApp extends StatefulWidget {
   State<MyApp> createState() => _MyAppState();
 }
 
-class _MyAppState extends State<MyApp> {
+class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   bool _splashCompleted = false;
   bool _holdLoginTransition = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _startSplashTimer();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      // Retry any pending refresh-token revocation when the app returns to foreground.
+      context.read<AuthProvider>().retryPendingRevocation();
+    }
   }
 
   void _startSplashTimer() {
@@ -139,15 +186,14 @@ class _MyAppState extends State<MyApp> {
     final themeProvider = context.watch<ThemeProvider>();
     final authProvider = context.watch<AuthProvider>();
 
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
-
     return MaterialApp(
       title: 'Jinnling',
       debugShowCheckedModeBanner: false,
       showPerformanceOverlay: kShowPerfOverlay,
+      scrollBehavior: const AppScrollBehavior(),
       themeMode: themeProvider.themeMode,
-      themeAnimationDuration: const Duration(milliseconds: 250),
-      themeAnimationCurve: Curves.easeOut,
+      themeAnimationDuration: AppMotion.normal,
+      themeAnimationCurve: AppMotion.gentle,
       builder: (context, child) =>
           GlobalPointerTracker(child: child ?? const SizedBox.shrink()),
       theme: ThemeData(
@@ -195,6 +241,7 @@ class _MyAppState extends State<MyApp> {
             borderRadius: BorderRadius.circular(12),
           ),
         ),
+        pageTransitionsTheme: AppMotion.pageTransitionsTheme,
         extensions: const <ThemeExtension<dynamic>>[AppPalette.light],
       ),
       darkTheme: ThemeData(
@@ -243,12 +290,15 @@ class _MyAppState extends State<MyApp> {
             borderRadius: BorderRadius.circular(12),
           ),
         ),
+        pageTransitionsTheme: AppMotion.pageTransitionsTheme,
         extensions: const <ThemeExtension<dynamic>>[AppPalette.dark],
       ),
       home: AnimatedSwitcher(
-        duration: Duration(milliseconds: reduceMotion ? 0 : 280),
-        switchInCurve: Curves.easeOutCubic,
-        switchOutCurve: Curves.easeInCubic,
+        duration: AppMotion.duration(context, AppMotion.logout),
+        switchInCurve: AppMotion.standard,
+        switchOutCurve: AppMotion.exit,
+        transitionBuilder: (child, animation) =>
+            AppMotion.buildRootSwitchTransition(context, child, animation),
         child:
             _splashCompleted && authProvider.status != AuthStatus.uninitialized
             ? _getHome(authProvider)

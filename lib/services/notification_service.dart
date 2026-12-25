@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:hive_flutter/hive_flutter.dart';
+import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../models/notification_model.dart';
 import '../config/api_config.dart';
@@ -15,6 +17,16 @@ class NotificationService {
   final FlutterLocalNotificationsPlugin _localNotifications = FlutterLocalNotificationsPlugin();
   WebSocketChannel? _channel;
   bool _isConnected = false;
+  bool _manuallyDisconnected = false;
+  String? _connectedUserId;
+  String? _connectedToken;
+  String? _fcmToken;
+  String? _fcmAuthToken;
+  StreamSubscription<String>? _tokenRefreshSub;
+  StreamSubscription<RemoteMessage>? _fcmMessageSub;
+  StreamSubscription<RemoteMessage>? _fcmOpenedSub;
+  final Set<String> _shownIds = {};
+  Timer? _reconnectTimer;
   bool pushEnabled = true;
   bool soundEnabled = true;
   
@@ -57,10 +69,124 @@ class NotificationService {
           _navigationStreamController.add(details.payload);
         },
       );
-      await requestPermission();
+      // Pre-create Android channels so FCM background pushes land on a high-importance channel.
+      final android = _localNotifications
+          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+      if (android != null) {
+        await android.createNotificationChannel(
+          const AndroidNotificationChannel(
+            'main_channel',
+            'Main Notifications',
+            description: 'Used for app notifications with sound',
+            importance: Importance.max,
+            playSound: true,
+          ),
+        );
+        await android.createNotificationChannel(
+          const AndroidNotificationChannel(
+            'silent_channel',
+            'Silent Notifications',
+            description: 'Used for muted app notifications',
+            importance: Importance.high,
+            playSound: false,
+          ),
+        );
+      }
     }
     
     debugPrint('🔔 NotificationService Initialized');
+  }
+
+  /// Registers the device's FCM token with the backend and listens for foreground/tap events.
+  /// Call after the first frame (once the user is signed in) so Android 13+ shows the prompt cleanly.
+  Future<void> registerFcmToken(String authToken) async {
+    if (kIsWeb || authToken.isEmpty) return;
+    if (_fcmAuthToken == authToken && _fcmToken != null) return;
+    _fcmAuthToken = authToken;
+    try {
+      final messaging = FirebaseMessaging.instance;
+      await messaging.requestPermission(alert: true, badge: true, sound: true);
+      await requestPermission();
+
+      final token = await messaging.getToken();
+      if (token != null && token.isNotEmpty) {
+        _fcmToken = token;
+        await _sendFcmToken(authToken, token, delete: false);
+      }
+
+      await _tokenRefreshSub?.cancel();
+      _tokenRefreshSub = messaging.onTokenRefresh.listen((newToken) {
+        _fcmToken = newToken;
+        if (_fcmAuthToken != null) {
+          unawaited(_sendFcmToken(_fcmAuthToken!, newToken, delete: false));
+        }
+      });
+
+      await _fcmMessageSub?.cancel();
+      _fcmMessageSub = FirebaseMessaging.onMessage.listen((msg) {
+        final notif = msg.notification;
+        final id = (msg.data['id'] ?? msg.messageId ?? '').toString();
+        final title = notif?.title ?? (msg.data['title'] ?? '').toString();
+        if (id.isEmpty || title.isEmpty) return;
+        final model = NotificationModel(
+          id: id,
+          title: title,
+          body: notif?.body ?? (msg.data['body'] ?? '').toString(),
+          type: (msg.data['channel'] ?? 'ai_alerts').toString(),
+          timestamp: DateTime.tryParse((msg.data['timestamp'] ?? '').toString()) ?? DateTime.now(),
+          isRead: false,
+          data: {'severity': msg.data['severity'] ?? 'info'},
+        );
+        if (Hive.isBoxOpen(boxName)) {
+          unawaited(Hive.box<NotificationModel>(boxName).put(model.id, model));
+        }
+        _notificationStreamController.add(model);
+        unawaited(_showLocalNotification(model));
+      });
+
+      await _fcmOpenedSub?.cancel();
+      _fcmOpenedSub = FirebaseMessaging.onMessageOpenedApp.listen((msg) {
+        _navigationStreamController.add(jsonEncode(msg.data));
+      });
+
+      final initial = await messaging.getInitialMessage();
+      if (initial != null) {
+        _navigationStreamController.add(jsonEncode(initial.data));
+      }
+    } catch (e) {
+      debugPrint('⚠️ FCM registration failed: $e');
+    }
+  }
+
+  /// Removes this device's FCM token from the backend (call BEFORE revoking JWT on logout).
+  Future<void> unregisterFcmToken(String? authToken) async {
+    final tok = _fcmToken;
+    await _tokenRefreshSub?.cancel();
+    await _fcmMessageSub?.cancel();
+    await _fcmOpenedSub?.cancel();
+    _tokenRefreshSub = null;
+    _fcmMessageSub = null;
+    _fcmOpenedSub = null;
+    _fcmAuthToken = null;
+    _fcmToken = null;
+    if (!kIsWeb && authToken != null && authToken.isNotEmpty && tok != null && tok.isNotEmpty) {
+      await _sendFcmToken(authToken, tok, delete: true);
+    }
+  }
+
+  Future<void> _sendFcmToken(String authToken, String fcmToken, {required bool delete}) async {
+    final uri = Uri.parse('${ApiConfig.baseUrl}/api/auth/fcm-token');
+    final headers = ApiConfig.headers(token: authToken);
+    final body = jsonEncode({'token': fcmToken});
+    try {
+      if (delete) {
+        await http.delete(uri, headers: headers, body: body).timeout(const Duration(seconds: 5));
+      } else {
+        await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 5));
+      }
+    } catch (e) {
+      debugPrint('⚠️ Failed to ${delete ? 'remove' : 'register'} FCM token: $e');
+    }
   }
 
   /// Requests Android 13+ / iOS notification runtime permission safely.
@@ -84,28 +210,53 @@ class NotificationService {
   }
 
   void connect(String userId, String? token) {
-    if (_isConnected) return;
+    if (_isConnected && _connectedUserId == userId && _connectedToken == token) return;
+    if (_isConnected) disconnect();
+    _connectedUserId = userId;
+    _connectedToken = token;
+    _manuallyDisconnected = false;
+    _reconnectTimer?.cancel();
 
     final wsUrl = Uri.parse('${ApiConfig.wsBaseUrl}${ApiConfig.wsNotifications(userId)}${token != null ? '?token=$token' : ''}');
     final safeWsUrl = '${wsUrl.scheme}://${wsUrl.host}${wsUrl.hasPort ? ':${wsUrl.port}' : ''}${wsUrl.path}';
     debugPrint('🔌 Connecting to Notifications WebSocket: $safeWsUrl');
 
     try {
-      _channel = WebSocketChannel.connect(wsUrl);
+      final channel = WebSocketChannel.connect(wsUrl);
+      _channel = channel;
       _isConnected = true;
 
-      _channel!.stream.listen(
+      // In web_socket_channel 3.x, connect failures surface on `ready` and become
+      // unhandled exceptions unless caught explicitly.
+      unawaited(
+        channel.ready.catchError((error) {
+          if (_channel != channel) return;
+          _isConnected = false;
+          debugPrint('❌ Notifications WebSocket connect failed: $error');
+          if (!_manuallyDisconnected) {
+            _reconnectTimer?.cancel();
+            _reconnectTimer = Timer(const Duration(seconds: 5), () => connect(userId, token));
+          }
+        }),
+      );
+
+      channel.stream.listen(
         (message) {
           _handleIncomingMessage(message);
         },
         onDone: () {
           _isConnected = false;
+          if (_manuallyDisconnected) return;
           debugPrint('📡 Notifications WebSocket Closed. Retrying in 5s...');
-          Future.delayed(const Duration(seconds: 5), () => connect(userId, token));
+          _reconnectTimer?.cancel();
+          _reconnectTimer = Timer(const Duration(seconds: 5), () => connect(userId, token));
         },
         onError: (error) {
           _isConnected = false;
           debugPrint('❌ Notifications WebSocket Error: $error');
+          if (_manuallyDisconnected) return;
+          _reconnectTimer?.cancel();
+          _reconnectTimer = Timer(const Duration(seconds: 5), () => connect(userId, token));
         },
       );
     } catch (e) {
@@ -115,6 +266,9 @@ class NotificationService {
   }
 
   void disconnect() {
+    _manuallyDisconnected = true;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     _channel?.sink.close();
     _isConnected = false;
     debugPrint('🔌 Notifications WebSocket Disconnected');
@@ -171,6 +325,9 @@ class NotificationService {
     if (kIsWeb || !pushEnabled) {
       return;
     }
+    // Deduplicate when both WebSocket and foreground FCM deliver the same alert.
+    if (_shownIds.length > 200) _shownIds.clear();
+    if (!_shownIds.add(notification.id)) return;
 
     final androidDetails = soundEnabled
         ? const AndroidNotificationDetails(
@@ -194,7 +351,7 @@ class NotificationService {
     final platformDetails = NotificationDetails(android: androidDetails);
 
     await _localNotifications.show(
-      id: notification.id.hashCode,
+      id: notification.id.hashCode & 0x7fffffff,
       title: notification.title,
       body: notification.body,
       notificationDetails: platformDetails,

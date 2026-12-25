@@ -12,36 +12,72 @@ GROQ_API_BASE = "https://api.groq.com/openai/v1/chat/completions"
 __all__ = ["GROQ_API_BASE", "sanitize_messages", "stream_generate", "generate"]
 
 
+def _resolve_keys(settings, model: str | None, api_key: str | None) -> list[str]:
+    override = (api_key or "").strip()
+    if override:
+        return [override]
+    if model and model == getattr(settings, "GROQ_MODEL_2", "") and settings.GROQ_API_KEY_2.strip():
+        return [settings.GROQ_API_KEY_2.strip()]
+    if model and model == settings.GROQ_MODEL and settings.GROQ_API_KEY.strip():
+        return [settings.GROQ_API_KEY.strip()]
+    return settings.groq_keys or [""]
+
+
 async def stream_generate(
     messages: list[dict],
-    model: str = "qwen/qwen3.8-27b",
+    model: str | None = None,
     temperature: float = None,
     max_tokens: int = None,
     api_key: str = None,
     meta_out: dict | None = None,
+    raise_on_error: bool = False,
 ) -> AsyncGenerator[str, None]:
     settings = get_settings()
-    async for chunk in stream_openai_compat(
-        provider="groq",
-        display_name="Groq",
-        url=GROQ_API_BASE,
-        api_key=api_key or settings.GROQ_API_KEY,
-        messages=messages,
-        model=model,
-        temperature=temperature,
-        max_tokens=max_tokens,
-        meta_out=meta_out,
-    ):
-        yield chunk
+    keys = _resolve_keys(settings, model, api_key)
+    last_exc: Exception | None = None
+    for idx, key in enumerate(keys):
+        emitted = False
+        try:
+            async for chunk in stream_openai_compat(
+                provider="groq",
+                display_name="Groq",
+                url=GROQ_API_BASE,
+                api_key=key,
+                messages=messages,
+                model=model or settings.GROQ_MODEL,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                meta_out=meta_out,
+                raise_on_error=raise_on_error or idx < len(keys) - 1,
+            ):
+                emitted = True
+                yield chunk
+            return
+        except Exception as exc:
+            last_exc = exc
+            if emitted or idx == len(keys) - 1 or getattr(exc, "status_code", None) == 404:
+                raise
+    if last_exc is not None:
+        raise last_exc
 
 
-async def generate(messages: list[dict], model: str = "qwen/qwen3.8-27b") -> str:
+async def generate(
+    messages: list[dict],
+    model: str | None = None,
+    api_key: str | None = None,
+) -> str:
     settings = get_settings()
-    return await generate_openai_compat(
-        provider="groq",
-        display_name="Groq",
-        url=GROQ_API_BASE,
-        api_key=settings.GROQ_API_KEY,
-        messages=messages,
-        model=model,
-    )
+    keys = _resolve_keys(settings, model, api_key)
+    last_res = ""
+    for key in keys:
+        last_res = await generate_openai_compat(
+            provider="groq",
+            display_name="Groq",
+            url=GROQ_API_BASE,
+            api_key=key,
+            messages=messages,
+            model=model or settings.GROQ_MODEL,
+        )
+        if last_res and not last_res.lstrip().startswith("[Error:"):
+            return last_res
+    return last_res

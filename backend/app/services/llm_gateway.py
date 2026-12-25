@@ -7,24 +7,39 @@ from app.services import (
     gemini_service,
     groq_service,
     openrouter_service,
-    github_service,
-    mistral_service,
-    huggingface_service,
-    ollama_service,
 )
 from app.services.local_inference_provider import local_inference_provider
 from app.services.routing import task_router
 from app.config import get_settings
 from app.services.tracing_service import trace_span
 from app.services.llm_logger import llm_request_scope, llm_stage
+from app.services.provider_limits import (
+    ProviderRateLimitError,
+    agent_quota_store,
+    build_agent_status,
+    get_unlocked_model_options,
+    is_model_unavailable,
+    mark_model_unavailable,
+)
+from app.services.subscriptions import (
+    get_model_weight,
+    get_plan_monthly_limit,
+    get_plan_token_limit,
+    get_user_subscription,
+    is_model_allowed_for_plan,
+    required_plan_for_model,
+)
 
 import asyncio
 import time
+from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
 
 # Registry to track active generation loops for interrupt signaling (cross-device support)
 active_streams: Dict[str, asyncio.Event] = {}
+# Events cancelled by edit/unsend: abort cleanly without saving a partial reply.
+_discard_on_cancel: set[asyncio.Event] = set()
 
 # Stream Recovery Buffer: chat_id -> List[str]
 # Stores the ongoing generation so a dropped connection can resume & tail live.
@@ -32,6 +47,20 @@ stream_buffers: Dict[str, List[str]] = {}
 stream_conditions: Dict[str, asyncio.Condition] = {}
 
 STREAM_CANCEL_CHANNEL = "stream:cancel"
+
+
+async def _wait_or_cancel(cancel_event: asyncio.Event, timeout_s: float) -> bool:
+    """Sleep up to timeout_s via asyncio.sleep, returning True immediately if cancel_event fires."""
+    if cancel_event.is_set():
+        return True
+    sleep_task = asyncio.create_task(asyncio.sleep(timeout_s))
+    cancel_task = asyncio.create_task(cancel_event.wait())
+    done, pending = await asyncio.wait(
+        {sleep_task, cancel_task}, return_when=asyncio.FIRST_COMPLETED
+    )
+    for task in pending:
+        task.cancel()
+    return cancel_event.is_set()
 
 
 async def _notify_stream_listeners(chat_id: str) -> None:
@@ -43,7 +72,7 @@ async def _notify_stream_listeners(chat_id: str) -> None:
 
 async def _append_stream_chunk(chat_id: str, chunk: str) -> None:
     buf = stream_buffers.get(chat_id)
-    if buf is not None:
+    if buf is not None and len(buf) < 4000:
         buf.append(chunk)
     await _notify_stream_listeners(chat_id)
 
@@ -58,20 +87,22 @@ async def _close_gen(gen) -> None:
             logger.debug("Stream generator aclose warning: %s", exc)
 
 
-async def cancel_stream(chat_id: str) -> bool:
+async def cancel_stream(chat_id: str, *, discard_partial: bool = False) -> bool:
     """Cancel an active stream locally and broadcast cancellation via Redis Pub/Sub for multi-worker setups."""
     local_hit = False
     ev = active_streams.get(chat_id)
     if ev is not None:
+        if discard_partial:
+            _discard_on_cancel.add(ev)
         ev.set()
         local_hit = True
     try:
         from app.services.redis_service import redis_service
         if redis_service._redis is not None:
-            await redis_service.publish(
-                STREAM_CANCEL_CHANNEL,
-                {"type": "stream_cancel", "chat_id": chat_id},
-            )
+            payload = {"type": "stream_cancel", "chat_id": chat_id}
+            if discard_partial:
+                payload["discard_partial"] = True
+            await redis_service.publish(STREAM_CANCEL_CHANNEL, payload)
     except Exception as exc:
         logger.warning("Redis stream cancel publish failed for %s: %s", chat_id, exc)
     return local_hit
@@ -81,6 +112,7 @@ async def _build_gemini_contents(
     prompt_text: str,
     file_id: Optional[str],
     log_vision: bool = False,
+    owner_user_id: Optional[str] = None,
 ) -> List[Dict]:
     """Build Gemini-compatible message history with optional vision image attachment."""
     contents = []
@@ -93,13 +125,20 @@ async def _build_gemini_contents(
     user_parts: list = [{"text": prompt_text}]
     if file_id:
         meta = await chat_service.get_file_metadata(file_id)
+        if owner_user_id and meta and meta.get("user_id") != owner_user_id:
+            logger.warning("Blocked cross-user file_id %s attachment in vision loader", file_id)
+            meta = None
         if meta and meta.get("mime_type", "").startswith("image/"):
             import os
 
-            if os.path.exists(meta["file_path"]):
+            file_path = meta.get("file_path") or ""
+            if await asyncio.to_thread(os.path.exists, file_path):
                 try:
-                    with open(meta["file_path"], "rb") as img_f:
-                        img_data = img_f.read()
+                    def _read_bytes(p: str) -> bytes:
+                        with open(p, "rb") as img_f:
+                            return img_f.read()
+
+                    img_data = await asyncio.to_thread(_read_bytes, file_path)
                     from google.genai import types
 
                     user_parts.append(
@@ -153,6 +192,107 @@ async def _stream_local_guarded(
             yield chunk
 
 
+def _compute_retry_after_seconds(next_refresh_at: Optional[str]) -> Optional[int]:
+    if not next_refresh_at:
+        return None
+    try:
+        target = datetime.fromisoformat(next_refresh_at).timestamp()
+        return max(1, int(round(target - time.time())))
+    except Exception:
+        return None
+
+
+def _build_agent_status_snapshot(
+    settings,
+    user_id: str = "",
+    *,
+    plan: str = "free",
+    subscription: Optional[dict] = None,
+) -> dict:
+    try:
+        return build_agent_status(
+            user_id,
+            settings,
+            quota_store=agent_quota_store,
+            plan=plan,
+            subscription=subscription,
+        )
+    except Exception as exc:
+        logger.debug("Agent status snapshot failed: %s", exc)
+        return {}
+
+
+def _retry_after_cap(err: Exception) -> float:
+    """Cap Retry-After sleep at 10s so SSE streams stay responsive."""
+    raw = getattr(err, "retry_after_seconds", None)
+    try:
+        return min(max(0.0, float(raw if raw is not None else 1.0)), 10.0)
+    except (TypeError, ValueError):
+        return 1.0
+
+
+async def _stream_cloud_provider(
+    prov: str,
+    *,
+    history: List[Dict],
+    prompt_text: str,
+    file_id: Optional[str],
+    model_name: Optional[str],
+    temperature: Optional[float],
+    max_tokens: Optional[int],
+    keys: Dict[str, str],
+    response_meta: dict,
+) -> AsyncGenerator[str, None]:
+    settings = get_settings()
+    if prov == "gemini":
+        contents = await _build_gemini_contents(history, prompt_text, file_id, log_vision=True)
+        resolved_model = model_name or settings.GEMINI_MODEL
+        response_meta["provider"] = "gemini"
+        response_meta["model"] = resolved_model
+        async for chunk in gemini_service.stream_generate(
+            contents,
+            model=model_name,
+            temperature=temperature,
+            max_output_tokens=max_tokens,
+            api_key=keys.get("gemini"),
+            meta_out=response_meta,
+        ):
+            yield chunk
+        return
+
+    if prov == "openrouter":
+        resolved_model = model_name or settings.OPENROUTER_MODEL
+        response_meta["provider"] = "openrouter"
+        response_meta["model"] = resolved_model
+        messages = history + [{"role": "user", "content": prompt_text}]
+        async for chunk in openrouter_service.stream_generate(
+            messages,
+            model=resolved_model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            api_key=keys.get("openrouter"),
+            meta_out=response_meta,
+            raise_on_error=True,
+        ):
+            yield chunk
+        return
+
+    resolved_model = model_name or settings.GROQ_MODEL
+    response_meta["provider"] = "groq"
+    response_meta["model"] = resolved_model
+    messages = history + [{"role": "user", "content": prompt_text}]
+    async for chunk in groq_service.stream_generate(
+        messages,
+        model=resolved_model,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        api_key=keys.get("groq"),
+        meta_out=response_meta,
+        raise_on_error=True,
+    ):
+        yield chunk
+
+
 async def _stream_cloud_backup(
     history: List[Dict],
     prompt_text: str,
@@ -161,39 +301,56 @@ async def _stream_cloud_backup(
     max_tokens: Optional[int],
     keys: Dict[str, str],
     response_meta: dict,
+    *,
+    preferred: str = "gemini",
+    plan: str = "free",
+    exclude_models: Optional[set[str]] = None,
 ) -> AsyncGenerator[str, None]:
-    """Try Gemini cloud backup first, escalating to Groq if Gemini fails."""
+    """Route across unlocked, available models only (429: wait Retry-After + retry once; 404: mark unavailable)."""
     settings = get_settings()
-    try:
-        contents = await _build_gemini_contents(history, prompt_text, file_id)
-        response_meta["provider"] = "gemini"
-        response_meta["model"] = settings.GEMINI_MODEL
-        with llm_stage("fallback/gemini"):
-            async for chunk in gemini_service.stream_generate(
-                contents,
-                temperature=temperature,
-                max_output_tokens=max_tokens,
-                api_key=keys.get("gemini"),
-                meta_out=response_meta,
-            ):
-                yield chunk
-        return
-    except Exception as gemini_err:
-        logger.warning(f"Cloud Gemini backup failed ({gemini_err}); escalating to Groq...")
-
-    response_meta["provider"] = "groq"
-    response_meta["model"] = "qwen/qwen3.8-27b"
-    messages = history + [{"role": "user", "content": prompt_text}]
-    with llm_stage("fallback/groq"):
-        async for chunk in groq_service.stream_generate(
-            messages,
-            model="qwen/qwen3.8-27b",
-            temperature=temperature,
-            max_tokens=max_tokens,
-            api_key=keys.get("groq"),
-            meta_out=response_meta,
-        ):
-            yield chunk
+    excluded = exclude_models or set()
+    options = [
+        o for o in get_unlocked_model_options(settings, plan=plan, include_frontier=False)
+        if o["model"] not in excluded
+    ]
+    options.sort(key=lambda o: 0 if o["provider"] == preferred else 1)
+    last_err: Optional[Exception] = None
+    for idx, opt in enumerate(options):
+        prov, mod = opt["provider"], opt["model"]
+        stage_label = f"fallback/{prov}" if idx > 0 or preferred == "local" else prov
+        for attempt in range(2):
+            emitted = False
+            try:
+                with llm_stage(stage_label):
+                    async for chunk in _stream_cloud_provider(
+                        prov,
+                        history=history,
+                        prompt_text=prompt_text,
+                        file_id=file_id,
+                        model_name=mod,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        keys=keys,
+                        response_meta=response_meta,
+                    ):
+                        emitted = True
+                        yield chunk
+                return
+            except Exception as err:
+                last_err = err
+                if emitted:
+                    raise
+                if getattr(err, "status_code", None) == 404:
+                    mark_model_unavailable(mod, "HTTP 404 Not Found")
+                    break
+                if isinstance(err, ProviderRateLimitError) and attempt == 0:
+                    await asyncio.sleep(_retry_after_cap(err))
+                    continue
+                logger.warning("Cloud model %s (%s) failed (%s); trying next unlocked model...", mod, prov, err)
+                break
+    if last_err is not None:
+        raise last_err
+    raise RuntimeError("No unlocked cloud models available")
 
 
 async def stream_with_failover(
@@ -223,6 +380,9 @@ async def stream_with_failover(
     tone: Optional[str] = None,
     response_language: Optional[str] = None,
     bypass_cache: bool = False,
+    quota_reservation=None,
+    user_message_id: Optional[str] = None,
+    user_sub: Optional[dict] = None,
 ) -> AsyncGenerator[ServerSentEvent, None]:
     """
     Centralized streaming logic with automatic failover to Gemini.
@@ -234,45 +394,62 @@ async def stream_with_failover(
         m for m, enabled in (("plan", plan_mode), ("deep", deep_mode), ("web", web_search))
         if enabled
     ]
+    quota_used_model = False
+    quota_actual_tokens: Optional[int] = None
+    saved_ai_message = False
     saved_web_sources: list[dict] = []
     saved_not_web_verified = False
     saved_agent_statuses_map: dict[str, dict] = {}
     settings = get_settings()
-    keys = custom_api_keys or {}
+    user_sub = user_sub if user_sub is not None else await get_user_subscription(current_user_id, settings=settings)
+    user_plan = user_sub["plan"]
+    user_tok_limit = get_plan_token_limit(user_plan, settings)
+    user_monthly_limit = get_plan_monthly_limit(user_plan, settings)
+    billing_model_name = (model_name or "").strip() if (model_name and not deep_mode) else ""
 
-    # Fetch active user settings dynamically from central SQL/Postgres layered store
-    from app.services.pg_settings import resolve_active_configuration
-    try:
-        ai_settings = await resolve_active_configuration(current_user_id, chat_id)
-    except Exception as dbe:
-        logger.warning(f"SQL settings hydration failed, using defaults: {dbe}")
-        ai_settings = {}
+    def _settle_quota(actual_tokens: Optional[int], used_model: bool):
+        if actual_tokens is not None and used_model:
+            w = max(
+                get_model_weight(billing_model_name, settings),
+                get_model_weight(final_model_name, settings),
+            )
+            actual_tokens = int(
+                round(
+                    actual_tokens
+                    * w
+                    * (settings.AGENT_DEEP_TOKEN_MULTIPLIER if deep_mode else 1.0)
+                )
+            )
+        return agent_quota_store.settle(
+            quota_reservation,
+            actual_tokens=actual_tokens,
+            used_model=used_model,
+            tok_limit=user_tok_limit,
+            window_hours=settings.AGENT_WINDOW_HOURS,
+            deep_min_tokens=settings.AGENT_DEEP_MIN_TOKENS,
+            monthly_limit=user_monthly_limit,
+        )
+    keys = {
+        str(k).lower(): str(v).strip()
+        for k, v in (custom_api_keys or {}).items()
+        if v and str(v).strip()
+    }
 
-    # Enforce active global settings overrides
-    pinned_memories_text = ""
-    if ai_settings:
-        if ai_settings.get("temperature") is not None:
-            temperature = float(ai_settings["temperature"])
-        if ai_settings.get("max_tokens") is not None:
-            max_tokens = int(ai_settings["max_tokens"])
+    # Hydrate active user settings via shared helper
+    from app.services.pg_settings import apply_user_settings
+    prompt_text, temperature, max_tokens, pinned_memories_text = await apply_user_settings(
+        prompt_text,
+        current_user_id,
+        chat_id,
+        temperature=temperature,
+        max_tokens=max_tokens,
+    )
 
-        # Enforce memory persistence context directly into system/prompt guidelines
-        if ai_settings.get("memory_persist", False):
-            memories = ai_settings.get("memories", [])
-            # Inject pinned, non-encrypted development memories
-            pinned_memories = [m for m in memories if m.get("pinned") == True and not m.get("encrypted")]
-            if pinned_memories:
-                mem_block = "\n\n[STRICT USER COGNITIVE MEMORIES & STYLE GUIDELINES]:\n"
-                for pm in pinned_memories:
-                    mem_block += f"- {pm.get('text')}\n"
-                pinned_memories_text = mem_block
-                prompt_text += mem_block
-
-        # Suppress RAG if disabled globally
-        if not ai_settings.get("rag_context", True):
-            import re
-            prompt_text = re.sub(r"--- FILE ATTACHED:.*?\n.*?(?=\n--- FILE ATTACHED:|\Z)", "", prompt_text, flags=re.DOTALL)
-            prompt_text = re.sub(r"--- FILE:.*?\n.*?(?=\n--- FILE:|\Z)", "", prompt_text, flags=re.DOTALL)
+    if quota_reservation is not None:
+        max_tokens = min(
+            int(max_tokens) if max_tokens is not None else quota_reservation.capped_max_tokens,
+            quota_reservation.capped_max_tokens,
+        )
 
     cancel_event = asyncio.Event()
     active_streams[chat_id] = cancel_event
@@ -293,8 +470,11 @@ async def stream_with_failover(
         },
     ) as root_span:
         try:
-            # Emit chat_id immediately so interrupted/stopped first replies stay in one chat.
-            yield ServerSentEvent(data=json.dumps({"text": "", "chat_id": chat_id, "status": "Retrieving prior conversation memory...", "done": False}))
+            # Emit chat_id (and saved user_message_id) immediately so stop/edit/unsend stay in sync.
+            init_evt: dict = {"text": "", "chat_id": chat_id, "status": "Retrieving prior conversation memory...", "done": False}
+            if user_message_id:
+                init_evt["user_message_id"] = user_message_id
+            yield ServerSentEvent(data=json.dumps(init_evt))
 
             if "FILE ATTACHED" in prompt_text or "--- FILE" in prompt_text:
                 yield ServerSentEvent(data=json.dumps({"text": "", "status": "Parsing attached documents...", "done": False}))
@@ -321,9 +501,11 @@ async def stream_with_failover(
             cache_scope_hash = ""
             if cache_eligible:
                 cache_norm_prompt = semantic_cache.normalize_prompt(raw_prompt)
-                system_basis = (
-                    prompt_text.replace(raw_prompt, "", 1) if raw_prompt else prompt_text
-                )
+                if raw_prompt and raw_prompt in prompt_text:
+                    before, _, after = prompt_text.rpartition(raw_prompt)
+                    system_basis = before + after
+                else:
+                    system_basis = prompt_text
                 cache_scope_hash = semantic_cache.build_scope_hash(
                     user_id=current_user_id,
                     msg_type=msg_type,
@@ -360,6 +542,8 @@ async def stream_with_failover(
                         file_id=file_id,
                         modes=active_modes,
                     )
+                    saved_ai_message = True
+                    _settle_quota(0, False)
                     yield ServerSentEvent(
                         event="message",
                         data=json.dumps({
@@ -369,6 +553,29 @@ async def stream_with_failover(
                             "message_id": message_id,
                             "model_name": cached_model,
                             "cached": True,
+                            "agent_status": _build_agent_status_snapshot(settings, current_user_id, plan=user_plan, subscription=user_sub),
+                        }),
+                    )
+                    return
+
+            # --- PREFLIGHT QUOTA CHECK (before paid web search) ---
+            explicit_selection = bool(model_name and model_name.strip()) and not deep_mode
+            if provider in ("gemini", "groq", "openrouter") and not force_local and not deep_mode and not explicit_selection:
+                preflight_snap = _build_agent_status_snapshot(settings, current_user_id, plan=user_plan, subscription=user_sub)
+                if preflight_snap.get("status") == "limit_reached":
+                    _settle_quota(0, False)
+                    refresh_iso = preflight_snap.get("next_refresh_at")
+                    yield ServerSentEvent(
+                        event="message",
+                        data=json.dumps({
+                            "text": "",
+                            "done": True,
+                            "chat_id": chat_id,
+                            "error": "Limit reached",
+                            "limit_reached": True,
+                            "next_refresh_at": refresh_iso,
+                            "retry_after_seconds": _compute_retry_after_seconds(refresh_iso),
+                            "agent_status": preflight_snap,
                         }),
                     )
                     return
@@ -464,7 +671,7 @@ async def stream_with_failover(
             # --- PHASE 1: Complexity Routing + Primary Request ---
             route_decision = None
             active_provider = provider
-            if provider in ("gemini", "local") and not deep_mode:
+            if provider in ("gemini", "local") and not deep_mode and not explicit_selection:
                 route_decision = task_router.route(
                     prompt_text,
                     history=history,
@@ -485,6 +692,42 @@ async def stream_with_failover(
                 "provider": active_provider,
                 "model": model_name or settings.GEMINI_MODEL,
             }
+
+            if explicit_selection and model_name:
+                if not is_model_allowed_for_plan(model_name, user_plan, settings):
+                    req_plan = required_plan_for_model(model_name, settings)
+                    _settle_quota(0, False)
+                    yield ServerSentEvent(
+                        event="message",
+                        data=json.dumps({
+                            "text": "",
+                            "done": True,
+                            "chat_id": chat_id,
+                            "error": f"{model_name} requires the {req_plan.title()} plan.",
+                            "model_unavailable": True,
+                            "locked": True,
+                            "required_plan": req_plan,
+                            "unavailable_model": model_name,
+                            "agent_status": _build_agent_status_snapshot(settings, current_user_id, plan=user_plan, subscription=user_sub),
+                        }),
+                    )
+                    return
+                if is_model_unavailable(model_name):
+                    _settle_quota(0, False)
+                    yield ServerSentEvent(
+                        event="message",
+                        data=json.dumps({
+                            "text": "",
+                            "done": True,
+                            "chat_id": chat_id,
+                            "error": f"{model_name} is unavailable (404). Please choose another model.",
+                            "model_unavailable": True,
+                            "unavailable_model": model_name,
+                            "agent_status": _build_agent_status_snapshot(settings, current_user_id, plan=user_plan, subscription=user_sub),
+                        }),
+                    )
+                    return
+
             try:
                 if deep_mode:
                     from app.services.orchestrator_service import orchestrator
@@ -522,7 +765,6 @@ async def stream_with_failover(
                                 try:
                                     item = await asyncio.wait_for(event_queue.get(), timeout=5.0)
                                 except asyncio.TimeoutError:
-                                    # Keep SSE alive during parallel role waits / synthesis.
                                     yield {
                                         "kind": "event",
                                         "data": {"type": "ping", "timestamp": time.time()},
@@ -540,7 +782,7 @@ async def stream_with_failover(
                                 pump_task.cancel()
 
                     stream = _deep_stream_gen()
-                    final_model_name = settings.GEMINI_MODEL
+                    final_model_name = "unknown"
                 elif active_provider == "local":
                     yield ServerSentEvent(data=json.dumps({
                         "text": "",
@@ -558,7 +800,7 @@ async def stream_with_failover(
                     )
                     final_model_name = model_name or settings.LOCAL_LLM_MODEL or "local-model"
                 elif active_provider == "gemini":
-                    contents = await _build_gemini_contents(history, prompt_text, file_id, log_vision=True)
+                    contents = await _build_gemini_contents(history, prompt_text, file_id, log_vision=True, owner_user_id=current_user_id)
                     stream = gemini_service.stream_generate(
                         contents,
                         model=model_name,
@@ -568,19 +810,8 @@ async def stream_with_failover(
                         meta_out=response_meta,
                     )
                     final_model_name = model_name or settings.GEMINI_MODEL
-                elif active_provider == "openrouter":
-                    model = model_name or "meta-llama/llama-3.3-70b-instruct:free"
-                    messages = history + [{"role": "user", "content": prompt_text}]
-                    stream = openrouter_service.stream_generate(
-                        messages,
-                        model=model,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                        api_key=keys.get("openrouter"),
-                    )
-                    final_model_name = model
                 elif active_provider == "groq":
-                    model = model_name or "qwen/qwen3.8-27b"
+                    model = model_name or settings.GROQ_MODEL
                     messages = history + [{"role": "user", "content": prompt_text}]
                     stream = groq_service.stream_generate(
                         messages,
@@ -589,44 +820,22 @@ async def stream_with_failover(
                         max_tokens=max_tokens,
                         api_key=keys.get("groq"),
                         meta_out=response_meta,
+                        raise_on_error=True,
                     )
                     final_model_name = model
-                elif active_provider == "huggingface":
+                elif active_provider == "openrouter":
+                    model = model_name or settings.OPENROUTER_MODEL
                     messages = history + [{"role": "user", "content": prompt_text}]
-                    stream = huggingface_service.stream_generate(messages)
-                    final_model_name = model_name or "mistralai/Mistral-7B-Instruct-v0.3"
-                elif active_provider == "github":
-                    model = model_name or "gpt-4o-mini"
-                    messages = history + [{"role": "user", "content": prompt_text}]
-                    stream = github_service.stream_generate(
+                    stream = openrouter_service.stream_generate(
                         messages,
                         model=model,
                         temperature=temperature,
                         max_tokens=max_tokens,
-                        api_key=keys.get("github"),
+                        api_key=keys.get("openrouter"),
+                        meta_out=response_meta,
+                        raise_on_error=True,
                     )
                     final_model_name = model
-                elif active_provider == "mistral":
-                    model = model_name or "mistral-large-latest"
-                    messages = history + [{"role": "user", "content": prompt_text}]
-                    stream = mistral_service.stream_generate(
-                        messages,
-                        model=model,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                        api_key=keys.get("mistral"),
-                    )
-                    final_model_name = model
-                elif active_provider == "ollama":
-                    model = model_name or settings.OLLAMA_MODEL
-                    messages = history + [{"role": "user", "content": prompt_text}]
-                    stream = ollama_service.stream_generate(
-                        messages,
-                        model=model,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                    )
-                    final_model_name = f"ollama/{model}"
                 else:
                     raise ValueError(f"Unsupported provider: {active_provider}")
 
@@ -670,46 +879,103 @@ async def stream_with_failover(
             except Exception as e:
                 root_span.set_attribute("llm.failover_triggered", True)
                 root_span.record_exception(e)
-                if current_user_id:
+                if getattr(e, "status_code", None) == 404 and model_name:
+                    mark_model_unavailable(model_name, "HTTP 404 Not Found")
+                if isinstance(e, ProviderRateLimitError) and not full_response and explicit_selection and model_name:
+                    wait_s = _retry_after_cap(e)
+                    yield ServerSentEvent(data=json.dumps({
+                        "text": "",
+                        "status": f"Rate limited on {model_name}; retrying in {int(round(wait_s))}s...",
+                        "done": False,
+                    }))
+                    await _wait_or_cancel(cancel_event, wait_s)
+                    if cancel_event.is_set():
+                        return
                     try:
-                        from app.database import get_database
-                        from app.services.notification_dispatcher import emit_notification
-                        fallback_label = "Groq" if active_provider == "gemini" else "cloud backup"
-                        await emit_notification(
-                            get_database(),
-                            current_user_id,
-                            title="Model failover triggered",
-                            message=f"Primary provider ({active_provider}) failed; switched to {fallback_label}.",
-                            channel="model_failure",
-                            severity="high",
-                        )
-                    except Exception as n_exc:
-                        logger.debug("Failover notification skipped: %s", n_exc)
-                if active_provider == "gemini":
-                    logger.warning(f"Primary provider (gemini) failed: {e}. Attempting failover to Groq...")
-                    final_model_name = "qwen/qwen3.8-27b"
-                    response_meta = {"provider": "groq", "model": final_model_name}
-                    messages = history + [{"role": "user", "content": prompt_text}]
-                    async def _groq_failover():
-                        with llm_stage("fallback/groq"):
-                            async for c in groq_service.stream_generate(
-                                messages,
-                                model="qwen/qwen3.8-27b",
-                                temperature=temperature,
-                                max_tokens=max_tokens,
-                                api_key=keys.get("groq"),
-                                meta_out=response_meta,
-                            ):
-                                yield c
-                    stream = _groq_failover()
-                else:
-                    logger.warning(f"Primary provider ({active_provider}) failed: {e}. Escalating to Cloud API...")
-                    if active_provider == "local":
+                        async for chunk in _stream_cloud_provider(
+                            active_provider,
+                            history=history,
+                            prompt_text=prompt_text,
+                            file_id=file_id,
+                            model_name=model_name,
+                            temperature=temperature,
+                            max_tokens=max_tokens,
+                            keys=keys,
+                            response_meta=response_meta,
+                        ):
+                            if cancel_event.is_set():
+                                break
+                            full_response.append(chunk)
+                            await _append_stream_chunk(chat_id, chunk)
+                            yield ServerSentEvent(data=json.dumps({"text": chunk, "done": False}))
+                    except Exception as retry_err:
+                        if getattr(retry_err, "status_code", None) == 404:
+                            mark_model_unavailable(model_name, "HTTP 404 Not Found")
+                        e = retry_err
+                if not full_response and explicit_selection and not isinstance(e, ProviderRateLimitError):
+                    # Non-429 explicit failure: never switch silently — report unavailable and let user pick.
+                    _settle_quota(0, False)
+                    unavail_msg = f"{model_name} is unavailable right now. Please choose another model."
+                    yield ServerSentEvent(
+                        event="message",
+                        data=json.dumps({
+                            "text": "",
+                            "done": True,
+                            "chat_id": chat_id,
+                            "error": unavail_msg,
+                            "model_unavailable": True,
+                            "unavailable_model": model_name,
+                            "agent_status": _build_agent_status_snapshot(settings, current_user_id, plan=user_plan, subscription=user_sub),
+                        }),
+                    )
+                    return
+                if deep_mode and not full_response:
+                    raise
+                if not full_response:
+                    if current_user_id:
+                        try:
+                            from app.database import get_database
+                            from app.services.notification_dispatcher import emit_notification
+                            await emit_notification(
+                                get_database(),
+                                current_user_id,
+                                title="Model failover triggered",
+                                message=f"Primary provider ({active_provider}) failed; switched to another unlocked model.",
+                                channel="model_failure",
+                                severity="high",
+                            )
+                        except Exception as n_exc:
+                            logger.debug("Failover notification skipped: %s", n_exc)
+                    if isinstance(e, ProviderRateLimitError):
+                        if not explicit_selection:
+                            wait_s = _retry_after_cap(e)
+                            yield ServerSentEvent(data=json.dumps({
+                                "text": "",
+                                "status": f"Rate limited on {active_provider}; retrying once, then switching to another unlocked model...",
+                                "done": False,
+                            }))
+                            await _wait_or_cancel(cancel_event, wait_s)
+                            if cancel_event.is_set():
+                                return
+                        else:
+                            yield ServerSentEvent(data=json.dumps({
+                                "text": "",
+                                "status": f"Rate limited on {model_name} after retry; switching to another unlocked model.",
+                                "done": False,
+                            }))
+                    elif active_provider == "local":
                         yield ServerSentEvent(data=json.dumps({
                             "text": "",
                             "status": "Local engine unavailable; escalating to Cloud API...",
                             "done": False,
                         }))
+                    else:
+                        yield ServerSentEvent(data=json.dumps({
+                            "text": "",
+                            "status": f"Switched from {active_provider} to another unlocked model.",
+                            "done": False,
+                        }))
+                    excluded = {model_name} if (model_name and (getattr(e, "status_code", None) == 404 or isinstance(e, ProviderRateLimitError))) else None
                     stream = _stream_cloud_backup(
                         history=history,
                         prompt_text=prompt_text,
@@ -718,26 +984,33 @@ async def stream_with_failover(
                         max_tokens=max_tokens,
                         keys=keys,
                         response_meta=response_meta,
+                        preferred=active_provider,
+                        plan=user_plan,
+                        exclude_models=excluded,
                     )
-                    final_model_name = settings.GEMINI_MODEL
-                try:
-                    async for chunk in stream:
-                        if cancel_event.is_set():
-                            logger.info(f"🛑 [STREAM CONTROL] Stream cancellation triggered in backup provider for chat {chat_id}")
-                            break
+                    billing_model_name = ""
+                    final_model_name = "unknown"
+                    try:
+                        async for chunk in stream:
+                            if cancel_event.is_set():
+                                logger.info(f"🛑 [STREAM CONTROL] Stream cancellation triggered in backup provider for chat {chat_id}")
+                                break
 
-                        if time.time() - last_heartbeat > 5.0:
-                            yield ServerSentEvent(data=json.dumps({"type": "ping", "timestamp": time.time()}))
-                            last_heartbeat = time.time()
+                            if time.time() - last_heartbeat > 5.0:
+                                yield ServerSentEvent(data=json.dumps({"type": "ping", "timestamp": time.time()}))
+                                last_heartbeat = time.time()
 
-                        full_response.append(chunk)
-                        await _append_stream_chunk(chat_id, chunk)
-                        yield ServerSentEvent(data=json.dumps({"text": chunk, "done": False}))
-                finally:
-                    await _close_gen(stream)
+                            full_response.append(chunk)
+                            await _append_stream_chunk(chat_id, chunk)
+                            yield ServerSentEvent(data=json.dumps({"text": chunk, "done": False}))
+                    finally:
+                        await _close_gen(stream)
 
             # --- PHASE 3: Success Handling ---
             if cancel_event.is_set():
+                if cancel_event in _discard_on_cancel:
+                    logger.info(f"🛑 [STREAM CONTROL] Discard cancelled stream (edit/unsend) for chat {chat_id}")
+                    return
                 logger.info(f"🛑 [STREAM CONTROL] Save partial generation for cancelled chat {chat_id}")
                 complete_text = "".join(full_response) + "\n\n[Generation stopped by user]"
                 root_span.set_attribute("llm.model_name", final_model_name)
@@ -752,6 +1025,7 @@ async def stream_with_failover(
                     model_name=final_model_name,
                     file_id=file_id,
                 )
+                saved_ai_message = True
                 yield ServerSentEvent(
                     event="message",
                     data=json.dumps({
@@ -817,6 +1091,7 @@ async def stream_with_failover(
                 not_web_verified=saved_not_web_verified,
                 agent_statuses=list(saved_agent_statuses_map.values()) or None,
             )
+            saved_ai_message = True
 
             if cache_eligible and complete_text.strip() and not cancel_event.is_set():
                 await semantic_cache.store(
@@ -827,6 +1102,8 @@ async def stream_with_failover(
                     model_name=final_model_name,
                 )
 
+            _settle_quota(int(usage_payload["total_tokens"]), True)
+            agent_snap = _build_agent_status_snapshot(settings, current_user_id, plan=user_plan, subscription=user_sub)
             yield ServerSentEvent(
                 event="message",
                 data=json.dumps({
@@ -835,18 +1112,30 @@ async def stream_with_failover(
                     "chat_id": chat_id,
                     "message_id": message_id,
                     "model_name": final_model_name,
+                    "agent_status": agent_snap,
                 }),
             )
 
         except Exception as e:
             root_span.record_exception(e)
             logger.error(f"LLM Gateway Error: {e}")
-            error_msg = "AI can't generate answer, please try later"
+            if full_response:
+                quota_used_model = True
+                quota_actual_tokens = max(1, (len(prompt_text) + sum(len(c) for c in full_response)) // 4)
+            _settle_quota(quota_actual_tokens, quota_used_model)
+            agent_snap = _build_agent_status_snapshot(settings, current_user_id, plan=user_plan, subscription=user_sub)
+            is_limit_reached = (
+                isinstance(e, ProviderRateLimitError)
+                and agent_snap.get("status") == "limit_reached"
+            ) or (
+                not full_response and agent_snap.get("status") == "limit_reached"
+            )
+            error_msg = "Limit reached" if is_limit_reached else "AI can't generate answer, please try later"
 
             # Save partial response only if not explicitly cancelled (e.g. edit/unsend)
             if full_response and not cancel_event.is_set():
                 try:
-                    complete_text = "".join(full_response) + f"\n\n[STREAM INTERRUPTED: {e}]"
+                    complete_text = "".join(full_response) + "\n\n[STREAM INTERRUPTED]"
                     await chat_service.save_message(
                         chat_id=chat_id,
                         role="ai",
@@ -857,69 +1146,134 @@ async def stream_with_failover(
                         model_name=final_model_name,
                         file_id=file_id,
                     )
+                    saved_ai_message = True
                 except Exception as save_exc:
                     logger.warning("Failed to persist interrupted stream for chat %s: %s", chat_id, save_exc)
 
-            yield ServerSentEvent(data=json.dumps({"text": error_msg, "done": False}))
+            done_payload: dict = {
+                "text": "",
+                "done": True,
+                "chat_id": chat_id,
+                "error": error_msg,
+                "agent_status": agent_snap,
+            }
+            if is_limit_reached:
+                refresh_iso = agent_snap.get("next_refresh_at")
+                done_payload["limit_reached"] = True
+                done_payload["next_refresh_at"] = refresh_iso
+                done_payload["retry_after_seconds"] = _compute_retry_after_seconds(refresh_iso)
+            else:
+                yield ServerSentEvent(data=json.dumps({"text": error_msg, "done": False}))
             yield ServerSentEvent(
                 event="message",
-                data=json.dumps({
-                    "text": "",
-                    "done": True,
-                    "chat_id": chat_id,
-                    "error": error_msg,
-                }),
+                data=json.dumps(done_payload),
             )
         finally:
-            active_streams.pop(chat_id, None)
+            if full_response and not saved_ai_message and not cancel_event.is_set():
+                try:
+                    asyncio.create_task(
+                        chat_service.save_message(
+                            chat_id=chat_id,
+                            role="ai",
+                            content="".join(full_response),
+                            current_user_id=current_user_id,
+                            msg_type=msg_type,
+                            language=language,
+                            model_name=final_model_name,
+                            file_id=file_id,
+                            modes=active_modes,
+                            sources=saved_web_sources or None,
+                            not_web_verified=saved_not_web_verified,
+                            agent_statuses=list(saved_agent_statuses_map.values()) or None,
+                        )
+                    )
+                except RuntimeError as save_exc:
+                    logger.debug("Skipped partial save for %s: %s", chat_id, save_exc)
+            if quota_reservation is not None and not quota_reservation.settled:
+                reported_tok = response_meta.get("total_tokens")
+                if reported_tok is not None and int(reported_tok) > 0:
+                    _settle_quota(int(reported_tok), True)
+                elif full_response:
+                    partial_tok = max(
+                        1, (len(prompt_text) + sum(len(c) for c in full_response)) // 4
+                    )
+                    _settle_quota(partial_tok, True)
+                else:
+                    _settle_quota(0, False)
+            _discard_on_cancel.discard(cancel_event)
+            is_current = active_streams.get(chat_id) is cancel_event
+            if is_current:
+                active_streams.pop(chat_id, None)
             await _notify_stream_listeners(chat_id)
-            if chat_id in stream_buffers and not cancel_event.is_set():
-                asyncio.create_task(_delayed_buffer_cleanup(chat_id))
-            else:
-                stream_conditions.pop(chat_id, None)
+            if is_current:
+                if chat_id in stream_buffers and not cancel_event.is_set():
+                    asyncio.create_task(_delayed_buffer_cleanup(chat_id))
+                else:
+                    stream_buffers.pop(chat_id, None)
+                    stream_conditions.pop(chat_id, None)
 
 async def generate_with_failover(
     prompt_text: str,
     *,
     preferred_provider: str = "gemini",
     model_name: Optional[str] = None,
+    user_id: str = "",
+    plan: Optional[str] = None,
 ) -> str:
-    """Non-streaming generation with automatic provider failover (Gemini -> Groq -> OpenRouter)."""
-    providers = [preferred_provider]
-    for fallback in ("gemini", "groq", "openrouter"):
-        if fallback not in providers:
-            providers.append(fallback)
+    """Non-streaming generation using only unlocked, available models."""
+    settings = get_settings()
+    effective_plan = plan if plan is not None else (await get_user_subscription(user_id, settings=settings))["plan"]
+    options = get_unlocked_model_options(settings, plan=effective_plan, include_frontier=False)
+    options.sort(key=lambda o: (0 if o["provider"] == preferred_provider else 1, 0 if model_name and o["model"] == model_name else 1))
 
     last_err: Optional[Exception] = None
     with llm_request_scope(stage="generate"):
-        for prov in providers:
-            try:
-                stage_label = "generate" if prov == preferred_provider else f"fallback/{prov}"
-                with llm_stage(stage_label):
-                    if prov == "gemini":
-                        res = await gemini_service.generate(
-                            [{"role": "user", "parts": [{"text": prompt_text}]}],
-                            model=model_name if prov == preferred_provider else None,
-                        )
-                    elif prov == "groq":
-                        res = await groq_service.generate(
-                            [{"role": "user", "content": prompt_text}],
-                            model=model_name if prov == preferred_provider else None,
-                        )
-                    elif prov == "openrouter":
-                        res = await openrouter_service.generate(
-                            [{"role": "user", "content": prompt_text}],
-                            model=model_name if prov == preferred_provider else None,
-                        )
-                    else:
+        for opt in options:
+            prov, mod = opt["provider"], opt["model"]
+            stage_label = "generate" if prov == preferred_provider else f"fallback/{prov}"
+            for attempt in range(2):
+                try:
+                    with llm_stage(stage_label):
+                        if prov == "gemini":
+                            res = await gemini_service.generate(
+                                [{"role": "user", "parts": [{"text": prompt_text}]}],
+                                model=mod,
+                            )
+                        elif prov == "groq":
+                            res = await groq_service.generate(
+                                [{"role": "user", "content": prompt_text}],
+                                model=mod,
+                            )
+                        elif prov == "openrouter":
+                            res = await openrouter_service.generate(
+                                [{"role": "user", "content": prompt_text}],
+                                model=mod,
+                            )
+                        else:
+                            continue
+                    if res and res.strip() and not res.lstrip().startswith(("[Error:", "Error:")):
+                        return res
+                    if res and "404" in res:
+                        mark_model_unavailable(mod, "HTTP 404 Not Found")
+                        last_err = RuntimeError(res)
+                        break
+                    if res and "429" in res and attempt == 0:
+                        await asyncio.sleep(1.0)
                         continue
-                if res and res.strip() and not res.lstrip().startswith(("[Error:", "Error:")):
-                    return res
-                last_err = RuntimeError(res or f"Empty response from {prov}")
-            except Exception as exc:
-                last_err = exc
-                logger.warning(f"generate_with_failover: {prov} failed: {exc}")
-    raise RuntimeError(f"All providers failed: {last_err}")
+                    last_err = RuntimeError(res or f"Empty response from {prov}")
+                    break
+                except Exception as exc:
+                    if getattr(exc, "status_code", None) == 404:
+                        mark_model_unavailable(mod, "HTTP 404 Not Found")
+                        last_err = exc
+                        break
+                    if isinstance(exc, ProviderRateLimitError) and attempt == 0:
+                        await asyncio.sleep(_retry_after_cap(exc))
+                        continue
+                    last_err = exc
+                    logger.warning(f"generate_with_failover: {prov}/{mod} failed: {exc}")
+                    break
+    raise RuntimeError(f"All unlocked providers failed: {last_err}")
 
 
 async def _delayed_buffer_cleanup(chat_id: str, delay: int = 300):

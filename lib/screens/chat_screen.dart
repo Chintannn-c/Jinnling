@@ -7,11 +7,14 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import 'package:flutter_animate/flutter_animate.dart';
+import '../providers/agent_status_provider.dart';
 import '../providers/auth_provider.dart';
 import '../providers/chat_provider.dart';
-import '../providers/theme_provider.dart';
 import '../providers/settings_provider.dart';
+import '../widgets/design/bouncy_popup_menu.dart';
+import '../widgets/settings/jinnling_agent_card.dart';
 import '../theme/app_palette.dart';
+import '../theme/motion.dart';
 import '../widgets/chat_list_tile.dart';
 import '../widgets/message_bubble.dart';
 import '../widgets/floating_mascot.dart';
@@ -26,7 +29,7 @@ import '../providers/orchestration_provider.dart';
 import '../services/haptic_service.dart';
 import '../services/notification_service.dart';
 import '../widgets/design/app_primitives.dart';
-import '../widgets/thinking_indicator.dart';
+import 'ai_thinking_page.dart';
 import 'settings_screen.dart';
 
 /// Main chat screen with sidebar and reading-first chat area.
@@ -44,10 +47,9 @@ class _ChatScreenState extends State<ChatScreen>
   final ValueNotifier<bool> _showScrollButton = ValueNotifier<bool>(false);
   bool _isAtBottom = true;
   bool _scrollScheduled = false;
-  int? _groupedChatsSignature;
-  Map<String, List<dynamic>> _cachedGroupedChats = const {};
   bool _isForceScrolling = false;
   int _lastMessageCount = 0;
+  String? _lastChatId;
   AppLifecycleListener? _lifecycleListener;
   bool _showRightPanel = false;
   bool _isSidebarOpen = true;
@@ -78,21 +80,21 @@ class _ChatScreenState extends State<ChatScreen>
 
     _panelController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 300),
+      duration: AppMotion.bouncy,
     );
     _panelAnimation = CurvedAnimation(
       parent: _panelController,
-      curve: Curves.easeInOutCubic,
+      curve: AppMotion.emphasized,
     );
     _panelController.value = 0.0;
 
     _sidebarController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 280),
+      duration: AppMotion.normal,
     );
     _sidebarAnimation = CurvedAnimation(
       parent: _sidebarController,
-      curve: Curves.easeInOutCubic,
+      curve: AppMotion.emphasized,
     );
     _sidebarController.value = 1.0;
 
@@ -103,6 +105,11 @@ class _ChatScreenState extends State<ChatScreen>
       cp.initialize();
       cp.addListener(_handleProviderUpdates);
       cp.streamingText.addListener(_handleStreamingScroll);
+
+      final authToken = context.read<AuthProvider>().user?.token;
+      if (authToken != null && authToken.isNotEmpty) {
+        unawaited(NotificationService().registerFcmToken(authToken));
+      }
 
       _navSubscription = NotificationService().navigationStream.listen((payload) {
         if (payload != null && mounted) {
@@ -196,8 +203,8 @@ class _ChatScreenState extends State<ChatScreen>
         _scrollController
             .animateTo(
               maxExtent,
-              duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOutCubic,
+              duration: AppMotion.quick,
+              curve: AppMotion.standard,
             )
             .whenComplete(() => _isForceScrolling = false);
       }
@@ -210,15 +217,15 @@ class _ChatScreenState extends State<ChatScreen>
           _scrollController
               .animateTo(
                 maxExtent,
-                duration: const Duration(milliseconds: 140),
-                curve: Curves.easeOutCubic,
+                duration: AppMotion.fast,
+                curve: AppMotion.standard,
               )
               .whenComplete(() => _isForceScrolling = false);
         } else {
           _scrollController.jumpTo(maxExtent);
         }
       }
-    } else if (cp.isStreaming && !_showScrollButton.value) {
+    } else if (cp.isStreaming && maxExtent > 40 && !_showScrollButton.value) {
       _showScrollButton.value = true;
     }
   }
@@ -315,19 +322,7 @@ class _ChatScreenState extends State<ChatScreen>
 
   Widget _buildGroupedChatList(ChatProvider cp, bool isDark) {
     final palette = AppPalette.of(context);
-    final chats = cp.filteredChats;
-    final signature = Object.hashAll(chats.map((chat) => Object.hash(
-          chat.chatId,
-          chat.title,
-          chat.updatedAt,
-          chat.messageCount,
-          chat.lastMessageSnippet,
-        )));
-    if (_groupedChatsSignature != signature) {
-      _groupedChatsSignature = signature;
-      _cachedGroupedChats = _groupChats(chats);
-    }
-    final groups = _cachedGroupedChats;
+    final groups = _groupChats(cp.filteredChats);
 
     return ListView.builder(
       physics: const AlwaysScrollableScrollPhysics(),
@@ -507,9 +502,6 @@ class _ChatScreenState extends State<ChatScreen>
       final keys = {
         if (sp.geminiApiKey.isNotEmpty) 'gemini': sp.geminiApiKey,
         if (sp.groqApiKey.isNotEmpty) 'groq': sp.groqApiKey,
-        if (sp.openrouterApiKey.isNotEmpty) 'openrouter': sp.openrouterApiKey,
-        if (sp.githubApiKey.isNotEmpty) 'github': sp.githubApiKey,
-        if (sp.mistralApiKey.isNotEmpty) 'mistral': sp.mistralApiKey,
       };
 
       chatProvider.sendMessage(
@@ -521,12 +513,13 @@ class _ChatScreenState extends State<ChatScreen>
         customApiKeys: keys.isNotEmpty ? keys : null,
       );
     }
-    _scrollToBottom(force: true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _scrollToBottom(force: true);
+    });
   }
 
   @override
   Widget build(BuildContext context) {
-    final themeProvider = context.watch<ThemeProvider>();
     final chatProvider = context.read<ChatProvider>();
     final ap = context.read<AuthProvider>();
     final palette = AppPalette.of(context);
@@ -549,13 +542,15 @@ class _ChatScreenState extends State<ChatScreen>
           ? null
           : Drawer(
               backgroundColor: palette.surface,
-              child: Selector<ChatProvider, ({List<dynamic> chats, String? currentChatId, String query})>(
-                selector: (_, cp) => (
-                  chats: cp.filteredChats.map((c) => (c.chatId, c.title, c.updatedAt, c.messageCount, c.lastMessageSnippet)).toList(),
-                  currentChatId: cp.currentChatId,
-                  query: cp.searchQuery,
+              child: AppAnimatedDrawerContent(
+                child: Selector<ChatProvider, ({List<dynamic> chats, String? currentChatId, String query})>(
+                  selector: (_, cp) => (
+                    chats: cp.filteredChats.map((c) => (c.chatId, c.title, c.updatedAt, c.messageCount, c.lastMessageSnippet)).toList(),
+                    currentChatId: cp.currentChatId,
+                    query: cp.searchQuery,
+                  ),
+                  builder: (context, _, _) => _buildSidebar(context.read<ChatProvider>(), ap, isDark),
                 ),
-                builder: (context, _, _) => _buildSidebar(context.read<ChatProvider>(), ap, isDark),
               ),
             ),
       body: Stack(
@@ -567,7 +562,9 @@ class _ChatScreenState extends State<ChatScreen>
                   sizeFactor: _sidebarAnimation,
                   axis: Axis.horizontal,
                   alignment: Alignment.centerLeft,
-                  child: RepaintBoundary(
+                  child: FadeTransition(
+                    opacity: _sidebarAnimation,
+                    child: RepaintBoundary(
                     child: SizedBox(
                       width: 280,
                       child: Selector<ChatProvider, ({List<dynamic> chats, String? currentChatId, String query})>(
@@ -581,25 +578,14 @@ class _ChatScreenState extends State<ChatScreen>
                     ),
                   ),
                 ),
+                ),
               Expanded(
                 child: Column(
                   children: [
-                    Selector<ChatProvider, ({String? title, bool isStreaming, bool isOffline})>(
-                      selector: (_, cp) => (
-                        title: cp.currentChat?.title,
-                        isStreaming: cp.isStreaming,
-                        isOffline: cp.isOffline,
-                      ),
-                      builder: (context, headerState, _) => _buildHeader(
-                        title: headerState.title ?? 'New Conversation',
-                        isStreaming: headerState.isStreaming,
-                        isOffline: headerState.isOffline,
-                        ap: ap,
-                        palette: palette,
-                        themeProvider: themeProvider,
-                        isDark: isDark,
-                        isWide: isWide,
-                      ),
+                    _buildHeader(
+                      ap: ap,
+                      palette: palette,
+                      isWide: isWide,
                     ),
                     Expanded(
                       child: Center(
@@ -848,23 +834,107 @@ class _ChatScreenState extends State<ChatScreen>
   );
 }
 
+  Widget _buildHeaderModelPicker(AppPalette palette) {
+    AgentStatusProvider? agent;
+    try {
+      agent = context.watch<AgentStatusProvider>();
+    } on ProviderNotFoundException catch (_) {
+      agent = null;
+    }
+    if (agent != null) {
+      showAgentFallbackNoticeIfNeeded(context, agent);
+    }
+    final opts = (agent?.allowedModelOptions ?? const [])
+        .where((o) => o.available)
+        .toList();
+    if (agent == null || opts.isEmpty) {
+      if (agent != null && agent.status == null && !agent.isLoading) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) agent?.fetchStatus(silent: true);
+        });
+      }
+      return const SizedBox.shrink();
+    }
+    final selected = opts.firstWhere(
+      (o) => o.id == agent?.selectedModelOption?.id,
+      orElse: () => opts.first,
+    );
+
+    final limitReached = agent.status?.isLimitReached ?? false;
+    final dur = AppMotion.duration(context, AppMotion.quick);
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: BouncyPopupMenu<String>(
+        tooltip: 'Select model',
+        enabled: !limitReached,
+        minWidth: 220,
+        maxWidth: 300,
+        borderRadius: 16,
+        onSelected: (id) => agent?.selectModel(id),
+        items: [
+          for (final o in opts)
+            BouncyMenuItem<String>(
+              value: o.id,
+              label: o.readableName,
+              leading: AgentModelIcon(model: o.model, fallbackColor: palette.muted),
+              selected: o.id == selected.id,
+              enabled: o.available,
+            ),
+        ],
+        builder: (_, isOpen) => Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              AnimatedSwitcher(
+                duration: dur,
+                switchInCurve: AppMotion.bounce,
+                child: AgentModelIcon(
+                  key: ValueKey(selected.id),
+                  model: selected.model,
+                  fallbackColor: palette.muted,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: AnimatedSwitcher(
+                  duration: dur,
+                  child: Text(
+                    selected.readableName,
+                    key: ValueKey(selected.id),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.inter(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: limitReached ? palette.muted : palette.text,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 2),
+              AnimatedRotation(
+                turns: isOpen ? 0.5 : 0.0,
+                duration: AppMotion.duration(context, AppMotion.normal),
+                curve: AppMotion.bounce,
+                child: Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 18,
+                  color: palette.muted,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildHeader({
-    required String title,
-    required bool isStreaming,
-    required bool isOffline,
     required AuthProvider ap,
     required AppPalette palette,
-    required ThemeProvider themeProvider,
-    required bool isDark,
     required bool isWide,
   }) {
-    final statusColor = isOffline
-        ? palette.danger
-        : (isStreaming ? palette.accent : palette.muted);
-    final tooltipText = isOffline
-        ? 'Offline'
-        : (isStreaming ? 'Assistant is responding' : 'Ready');
-
     return Container(
       decoration: BoxDecoration(
         color: palette.background,
@@ -897,40 +967,7 @@ class _ChatScreenState extends State<ChatScreen>
                 ),
                 const SizedBox(width: 4),
                 Expanded(
-                  child: Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.inter(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      color: palette.text,
-                    ),
-                  ),
-                ),
-                Tooltip(
-                  message: tooltipText,
-                  triggerMode: TooltipTriggerMode.tap,
-                  child: Padding(
-                    padding: const EdgeInsets.all(10),
-                    child: Container(
-                      width: 6,
-                      height: 6,
-                      decoration: BoxDecoration(
-                        color: statusColor,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                  ),
-                ),
-                IconButton(
-                  onPressed: () => themeProvider.toggleTheme(context),
-                  icon: Icon(
-                    isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
-                    size: 19,
-                    color: palette.muted,
-                  ),
-                  tooltip: isDark ? 'Switch to light theme' : 'Switch to dark theme',
+                  child: _buildHeaderModelPicker(palette),
                 ),
                 const SizedBox(width: 4),
                 InkWell(
@@ -1179,22 +1216,29 @@ class _ChatScreenState extends State<ChatScreen>
     bool isDark,
     AppPalette palette,
   ) {
+    if (_lastChatId != cp.currentChatId) {
+      _lastChatId = cp.currentChatId;
+      _isAtBottom = true;
+      _isForceScrolling = false;
+      _lastMessageCount = 0;
+      if (_showScrollButton.value) {
+        _showScrollButton.value = false;
+      }
+    }
     if (!cp.isLoading && cp.messages.isNotEmpty) {
       final hasNewMessage = cp.messages.length != _lastMessageCount;
       _lastMessageCount = cp.messages.length;
-      if (hasNewMessage) {
+      if (hasNewMessage && _isAtBottom) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _scrollToBottom();
+          if (mounted && _isAtBottom) _scrollToBottom();
         });
       }
     } else if (cp.messages.isEmpty) {
       _lastMessageCount = 0;
     }
 
-    final showOrchestratingInline =
-        cp.isOrchestrating && !cp.isStreaming;
-    final totalItems =
-        cp.messages.length + (showOrchestratingInline ? 1 : 0);
+    final showThinking = AiThinkingPage.isVisible(cp);
+    final totalItems = cp.messages.length + (showThinking ? 1 : 0);
 
     return RefreshIndicator(
       onRefresh: () async {
@@ -1202,12 +1246,23 @@ class _ChatScreenState extends State<ChatScreen>
           await cp.loadMessages(cp.currentChatId!);
         }
       },
-      child: NotificationListener<UserScrollNotification>(
+      child: NotificationListener<ScrollNotification>(
         onNotification: (notification) {
-          // Immediately pause auto-scroll the moment the user scrolls upward.
-          if (notification.direction == ScrollDirection.forward) {
+          // Immediately pause auto-scroll on any user-initiated upward scroll
+          // (touch drag, mouse wheel, trackpad, or scrollbar).
+          if (notification is UserScrollNotification &&
+              notification.direction == ScrollDirection.forward) {
             _isAtBottom = false;
             _isForceScrolling = false;
+          } else if (notification is ScrollUpdateNotification &&
+              notification.dragDetails != null &&
+              (notification.scrollDelta ?? 0) < 0) {
+            _isAtBottom = false;
+            _isForceScrolling = false;
+          } else if (notification is ScrollUpdateNotification &&
+              !_isForceScrolling &&
+              notification.metrics.maxScrollExtent - notification.metrics.pixels > 80) {
+            _isAtBottom = false;
           }
           return false;
         },
@@ -1220,18 +1275,15 @@ class _ChatScreenState extends State<ChatScreen>
             itemCount: totalItems,
             separatorBuilder: (_, _) => const SizedBox(height: 32),
             itemBuilder: (context, index) {
-              if (showOrchestratingInline && index == cp.messages.length) {
-                return const Align(
-                  alignment: Alignment.centerLeft,
-                  child: ThinkingIndicator(),
-                );
+              if (showThinking && index == cp.messages.length) {
+                return const AiThinkingPage();
               }
 
               final msg = cp.messages[index];
               final isActivelyStreaming =
                   cp.isStreaming && cp.streamingMessageId == msg.messageId;
               return MessageBubble(
-                key: ValueKey(msg.messageId),
+                key: ValueKey(cp.widgetKeyFor(msg.messageId)),
                 message: msg,
                 isDark: isDark,
                 isStreaming: isActivelyStreaming,
@@ -1311,7 +1363,7 @@ class _ChatScreenState extends State<ChatScreen>
                         duration: const Duration(milliseconds: 1500),
                         begin: 0.3,
                         end: 0.6,
-                        curve: Curves.easeInOut,
+                        curve: AppMotion.ambient,
                       ),
             ),
           ),
@@ -1331,24 +1383,16 @@ class _ChatScreenState extends State<ChatScreen>
             const RepaintBoundary(child: FloatingMascot()),
             const SizedBox(height: 12),
             Text(
-              'Ask me anything...',
+              'How can I Help you ?',
               textAlign: TextAlign.center,
               style: GoogleFonts.sourceSerif4(
-                fontSize: 25,
+                fontSize: 20,
                 fontWeight: FontWeight.w600,
                 color: palette.text,
               ),
             ),
             const SizedBox(height: 8),
-            Text(
-              'Ask a question or choose a starting point.',
-              textAlign: TextAlign.center,
-              style: GoogleFonts.inter(
-                fontSize: 14,
-                height: 1.5,
-                color: palette.muted,
-              ),
-            ),
+            
           ],
         ),
       ),
@@ -1379,7 +1423,7 @@ class _ChatScreenState extends State<ChatScreen>
               ),
               const SizedBox(width: 6),
               Text(
-                'Scroll to latest',
+                'Scroll to bottom',
                 style: GoogleFonts.inter(
                   color: palette.text,
                   fontSize: 12.5,

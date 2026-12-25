@@ -11,7 +11,6 @@ from app.database import get_database
 from app.services.redis_service import redis_service
 
 logger = logging.getLogger(__name__)
-settings = get_settings()
 _background_tasks: set[asyncio.Task] = set()
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
@@ -35,6 +34,7 @@ async def get_current_user_id(token: str = Depends(oauth2_scheme)) -> str:
         headers={"WWW-Authenticate": "Bearer"},
     )
     try:
+        settings = get_settings()
         payload = jwt.decode(
             token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM]
         )
@@ -80,3 +80,19 @@ async def get_current_user_id(token: str = Depends(oauth2_scheme)) -> str:
     except JWTError as e:
         logger.error(f"JWT Verification Error: {e}")
         raise credentials_exception
+
+
+async def require_admin(current_user_id: str = Depends(get_current_user_id)) -> str:
+    """Restrict admin/staff endpoints to admin/support/staff roles or SUPPORT_ADMIN_EMAILS."""
+    db = get_database()
+    user = await db.users.find_one({"_id": current_user_id}, {"email": 1, "role": 1})
+    role = str((user or {}).get("role") or "").strip().lower()
+    email = str((user or {}).get("email") or "").strip().lower()
+    admin_emails = {
+        e.strip().lower()
+        for e in (get_settings().SUPPORT_ADMIN_EMAILS or "").split(",")
+        if e.strip()
+    }
+    if role not in {"admin", "support", "staff"} and (not email or email not in admin_emails):
+        raise HTTPException(status_code=403, detail="Admin access required.")
+    return current_user_id

@@ -7,6 +7,8 @@ import '../models/plan_model.dart';
 import '../providers/auth_provider.dart';
 import '../providers/planning_provider.dart';
 import '../theme/app_palette.dart';
+import '../theme/motion.dart';
+import 'design/bouncy_popup_menu.dart';
 import 'plan_file_panel.dart';
 
 /// Ordered assistant activity blocks with no outer card (ChatGPT/Claude style):
@@ -118,7 +120,7 @@ class _PlanActivityViewState extends State<PlanActivityView> {
         barrierDismissible: true,
         barrierLabel: 'Close files',
         barrierColor: Colors.black54,
-        transitionDuration: const Duration(milliseconds: 180),
+        transitionDuration: AppMotion.duration(context, AppMotion.quick),
         pageBuilder: (ctx, _, _) => Align(
           alignment: Alignment.centerRight,
           child: Material(
@@ -319,37 +321,43 @@ class _PlanActivityViewState extends State<PlanActivityView> {
         Row(
           children: [
             Expanded(
-              child: InkWell(
-                borderRadius: BorderRadius.circular(6),
-                onTap: () => setState(() => _statusExpanded = !_statusExpanded),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Flexible(
-                        child: Text(
-                          statusLabel,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.inter(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w400,
-                            color: hasFailure && isFinished
-                                ? palette.danger
-                                : palette.muted,
+              child: Semantics(
+                button: true,
+                expanded: _statusExpanded,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: () => setState(() => _statusExpanded = !_statusExpanded),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            statusLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.inter(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w400,
+                              color: hasFailure && isFinished
+                                  ? palette.danger
+                                  : palette.muted,
+                            ).copyWith(
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 4),
-                      Icon(
-                        _statusExpanded
-                            ? Icons.keyboard_arrow_down_rounded
-                            : Icons.chevron_right_rounded,
-                        size: 16,
-                        color: palette.muted,
-                      ),
-                    ],
+                        const SizedBox(width: 4),
+                        Icon(
+                          _statusExpanded
+                              ? Icons.keyboard_arrow_down_rounded
+                              : Icons.chevron_right_rounded,
+                          size: 16,
+                          color: palette.muted,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -378,9 +386,9 @@ class _PlanActivityViewState extends State<PlanActivityView> {
                   ),
                 ),
                 style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  minimumSize: const Size(44, 44),
+                  tapTargetSize: MaterialTapTargetSize.padded,
                 ),
               ),
           ],
@@ -423,35 +431,39 @@ class _PlanActivityViewState extends State<PlanActivityView> {
         // 3. Activity group (only real actions)
         if (!isDraft && activityRows.isNotEmpty) ...[
           const SizedBox(height: 12),
-          InkWell(
-            borderRadius: BorderRadius.circular(6),
-            onTap: () =>
-                setState(() => _activityExpandedOverride = !activityOpen),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 2),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Flexible(
-                    child: Text(
-                      _activityGroupHeader(files.length, plan),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.inter(
-                        fontSize: 13.5,
-                        color: hasFailure ? palette.danger : palette.muted,
+          Semantics(
+            button: true,
+            expanded: activityOpen,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: () =>
+                  setState(() => _activityExpandedOverride = !activityOpen),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        _activityGroupHeader(files.length, plan),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 13.5,
+                          color: hasFailure ? palette.danger : palette.muted,
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 4),
-                  Icon(
-                    activityOpen
-                        ? Icons.keyboard_arrow_down_rounded
-                        : Icons.chevron_right_rounded,
-                    size: 16,
-                    color: palette.muted,
-                  ),
-                ],
+                    const SizedBox(width: 4),
+                    Icon(
+                      activityOpen
+                          ? Icons.keyboard_arrow_down_rounded
+                          : Icons.chevron_right_rounded,
+                      size: 16,
+                      color: palette.muted,
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -716,9 +728,9 @@ class _PlanActivityViewState extends State<PlanActivityView> {
                         overflow: TextOverflow.ellipsis,
                         style: GoogleFonts.jetBrainsMono(
                           fontSize: 12.5,
-                          color: const Color(0xFF60A5FA),
+                          color: palette.accent,
                           decoration: TextDecoration.underline,
-                          decorationColor: const Color(0xFF60A5FA),
+                          decorationColor: palette.accent,
                         ),
                       ),
                     ),
@@ -779,7 +791,7 @@ class _PlanActivityViewState extends State<PlanActivityView> {
         plan.checks.any((c) => c.type == 'sandbox' && c.status == 'skipped');
 
     final checksLine = executedChecks.isEmpty
-        ? '**Checks:** Not verified — no automated checks ran.'
+        ? '**Checks:** Not verified: no automated checks ran.'
         : sandboxSkipped
             ? '**Checks:** ${executedChecks.where((c) => c.status == 'passed').length}/${executedChecks.length} syntax checks passed (runtime: Not verified).'
             : '**Checks:** ${executedChecks.where((c) => c.status == 'passed').length}/${executedChecks.length} passed.';
@@ -865,9 +877,9 @@ class _PlanActivityViewState extends State<PlanActivityView> {
                 ),
                 if (pp != null)
                   IconButton(
-                    icon: Icon(Icons.edit_outlined, size: 15, color: palette.muted),
+                    icon: Icon(Icons.edit_outlined, size: 16, color: palette.muted),
                     padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 26, minHeight: 24),
+                    constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
                     tooltip: 'Edit step',
                     onPressed: () {
                       _ensureActive(pp, plan, auth.token);
@@ -939,9 +951,9 @@ class _PlanActivityViewState extends State<PlanActivityView> {
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: Colors.amber.withValues(alpha: 0.1),
+        color: palette.warning.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: Colors.amber.withValues(alpha: 0.35)),
+        border: Border.all(color: palette.warning.withValues(alpha: 0.35)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -951,7 +963,7 @@ class _PlanActivityViewState extends State<PlanActivityView> {
             style: GoogleFonts.inter(
               fontSize: 12.5,
               fontWeight: FontWeight.w600,
-              color: Colors.amber,
+              color: palette.warning,
             ),
           ),
           for (final t in tried)
@@ -1054,18 +1066,10 @@ class _FileCardState extends State<_FileCard> {
             ),
             child: Row(
               children: [
-                Container(
-                  width: 40,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF3B82F6).withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Icon(
-                    widget.icon,
-                    size: 20,
-                    color: const Color(0xFF60A5FA),
-                  ),
+                Icon(
+                  widget.icon,
+                  size: 20,
+                  color: palette.muted,
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -1102,26 +1106,30 @@ class _FileCardState extends State<_FileCard> {
                     icon: Icon(Icons.download_rounded,
                         size: 18, color: palette.muted),
                     onPressed: widget.onDownload,
-                    constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+                    constraints: const BoxConstraints.tightFor(width: 44, height: 44),
                     padding: EdgeInsets.zero,
                   ),
-                  PopupMenuButton<String>(
+                  BouncyPopupMenu<String>(
                     tooltip: 'More options',
-                    icon: Icon(Icons.more_horiz_rounded,
-                        size: 18, color: palette.muted),
-                    color: palette.surface,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+                    alignEnd: true,
+                    minWidth: 168,
                     onSelected: (v) {
                       if (v == 'open') widget.onOpen();
                       if (v == 'copy') widget.onCopy();
                       if (v == 'download') widget.onDownload();
                     },
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(value: 'open', child: Text('View file')),
-                      PopupMenuItem(value: 'copy', child: Text('Copy contents')),
-                      PopupMenuItem(value: 'download', child: Text('Download')),
+                    items: const [
+                      BouncyMenuItem(value: 'open', label: 'View file', icon: Icons.open_in_new_rounded),
+                      BouncyMenuItem(value: 'copy', label: 'Copy contents', icon: Icons.copy_rounded),
+                      BouncyMenuItem(value: 'download', label: 'Download', icon: Icons.download_rounded),
                     ],
+                    builder: (_, _) => SizedBox(
+                      width: 44,
+                      height: 44,
+                      child: Center(
+                        child: Icon(Icons.more_horiz_rounded, size: 18, color: palette.muted),
+                      ),
+                    ),
                   ),
                 ],
               ],

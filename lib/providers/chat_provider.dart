@@ -52,6 +52,16 @@ class ChatProvider extends ChangeNotifier {
        _wsService = wsService ?? WebSocketService(),
        _aiTimeout = aiTimeout;
 
+  /// Maps server-assigned messageIds back to the original local widget key so
+  /// swapping local→server IDs never remounts MessageBubble or replays animations.
+  final Map<String, String> _widgetKeys = {};
+  String widgetKeyFor(String messageId) => _widgetKeys[messageId] ?? messageId;
+
+  void _preserveWidgetKey(String oldId, String newId) {
+    if (oldId == newId || newId.isEmpty) return;
+    _widgetKeys[newId] = _widgetKeys.remove(oldId) ?? oldId;
+  }
+
   /// Emits accumulated text for only the actively streaming assistant message,
   /// avoiding full list rebuilds on every incoming token.
   final ValueNotifier<String> streamingText = ValueNotifier<String>('');
@@ -96,7 +106,17 @@ class ChatProvider extends ChangeNotifier {
   bool _isSessionExpired = false;
   Timer? _localExpiryTimer;
   VoidCallback? _onSessionExpiredCallback;
+  void Function(Map<String, dynamic>)? _onAgentStatusCallback;
+  VoidCallback? _onStreamCompletedCallback;
   String? _errorMessage;
+
+  void onAgentStatusUpdate(void Function(Map<String, dynamic>)? callback) {
+    _onAgentStatusCallback = callback;
+  }
+
+  void onStreamCompleted(VoidCallback? callback) {
+    _onStreamCompletedCallback = callback;
+  }
   StreamSubscription? _streamSubscription;
   int _activeRequestId = 0;
   VoidCallback? _cancelActiveReveal;
@@ -141,9 +161,56 @@ class ChatProvider extends ChangeNotifier {
         _errorMessage = null;
         _activityLabel = 'Ready';
         timer.cancel();
+        _onStreamCompletedCallback?.call();
         notifyListeners();
       }
     });
+  }
+
+  /// Syncs backend shared daily limit state into chat send button disablement.
+  void syncLimitState({
+    required bool limitReached,
+    DateTime? resetAt,
+    Duration clockOffset = Duration.zero,
+  }) {
+    if (!limitReached) {
+      if (_isRateLimited && _activityLabel == 'Limit reached') {
+        _rateLimitTimer?.cancel();
+        _isRateLimited = false;
+        _rateLimitRemainingSeconds = 0;
+        _errorMessage = null;
+        _activityLabel = 'Ready';
+        notifyListeners();
+      }
+      return;
+    }
+    final nowUtc = DateTime.now().toUtc().add(clockOffset);
+    final secs = resetAt != null
+        ? resetAt.difference(nowUtc).inSeconds.clamp(1, 86400 * 7)
+        : 60;
+    if (_isRateLimited && (_rateLimitRemainingSeconds - secs).abs() <= 2) {
+      return;
+    }
+    _isRateLimited = true;
+    _rateLimitRemainingSeconds = secs;
+    _errorMessage = 'Limit reached';
+    _activityLabel = 'Limit reached';
+    _rateLimitTimer?.cancel();
+    _rateLimitTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (_rateLimitRemainingSeconds > 1) {
+        _rateLimitRemainingSeconds--;
+        notifyListeners();
+      } else {
+        _isRateLimited = false;
+        _rateLimitRemainingSeconds = 0;
+        _errorMessage = null;
+        _activityLabel = 'Ready';
+        timer.cancel();
+        _onStreamCompletedCallback?.call();
+        notifyListeners();
+      }
+    });
+    notifyListeners();
   }
 
   // Context awareness & heartbeat watchdog states
@@ -194,6 +261,7 @@ class ChatProvider extends ChangeNotifier {
     _useParallelOrchestration = false;
     _isMissionMode = false;
     _chatModeCache.clear();
+    _codeCache.clear();
     _errorMessage = null;
     _latestCode = '';
     _latestLanguage = 'python';
@@ -400,7 +468,35 @@ class ChatProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool _deepDisabled = false;
+  bool get deepDisabled => _deepDisabled;
+
+  void syncDeepAvailability(bool available) {
+    final nextDisabled = !available;
+    if (_deepDisabled == nextDisabled && (!nextDisabled || !_useParallelOrchestration)) {
+      return;
+    }
+    _deepDisabled = nextDisabled;
+    if (nextDisabled && _useParallelOrchestration) {
+      _useParallelOrchestration = false;
+    }
+    notifyListeners();
+  }
+
   void setModel(String? model) {
+    _selectedModel = model;
+    notifyListeners();
+  }
+
+  /// Syncs explicit model selection from Jinnling Agent picker without
+  /// altering Deep orchestration mode (controlled in chat input bar).
+  void syncSelectedModel({
+    required String provider,
+    required String? model,
+  }) {
+    final changed = _selectedProvider != provider || _selectedModel != model;
+    if (!changed) return;
+    _selectedProvider = provider;
     _selectedModel = model;
     notifyListeners();
   }
@@ -611,6 +707,7 @@ class ChatProvider extends ChangeNotifier {
     _useParallelOrchestration = false;
     _isMissionMode = false;
     _chatModeCache.clear();
+    _codeCache.clear();
     _errorMessage = null;
     _latestCode = '';
     _latestLanguage = 'python';
@@ -690,9 +787,7 @@ class ChatProvider extends ChangeNotifier {
       notifyListeners();
 
       // 3. Keep Cache database updated in the background
-      final box = await Hive.openBox('cached_chats_box_$_userId');
-      final encodable = freshChats.map((c) => c.toJson()).toList();
-      await box.put('chats_list', jsonEncode(encodable));
+      await _saveChatsCache(freshChats);
     } catch (e) {
       if (e is SessionExpiredException || e.toString().contains('Session expired') || e.toString().contains('401') || e.toString().contains('403')) {
         handleSessionExpired();
@@ -700,6 +795,15 @@ class ChatProvider extends ChangeNotifier {
       }
       _errorMessage = 'Failed to load chats: $e';
       notifyListeners();
+    }
+  }
+
+  Future<void> _saveChatsCache(List<Chat> chats) async {
+    try {
+      final box = await Hive.openBox('cached_chats_box_$_userId');
+      await box.put('chats_list', jsonEncode(chats.map((c) => c.toJson()).toList()));
+    } catch (e) {
+      debugPrint('⚠️ Error updating cache: $e');
     }
   }
 
@@ -716,13 +820,7 @@ class ChatProvider extends ChangeNotifier {
     }
     notifyListeners();
 
-    try {
-      final box = await Hive.openBox('cached_chats_box_$_userId');
-      final encodable = _chats.map((c) => c.toJson()).toList();
-      await box.put('chats_list', jsonEncode(encodable));
-    } catch (e) {
-      debugPrint('⚠️ Error updating cache: $e');
-    }
+    await _saveChatsCache(_chats);
   }
 
   Future<void> loadMessages(String chatId) async {
@@ -767,9 +865,7 @@ class ChatProvider extends ChangeNotifier {
         notifyListeners();
       } else {
         // Silently update cache box
-        final box = await Hive.openBox('cached_chats_box_$_userId');
-        final encodable = _chats.map((c) => c.toJson()).toList();
-        await box.put('chats_list', jsonEncode(encodable));
+        await _saveChatsCache(_chats);
       }
     } catch (e) {
       if (e is SessionExpiredException || e.toString().contains('Session expired') || e.toString().contains('401') || e.toString().contains('403')) {
@@ -807,6 +903,7 @@ class ChatProvider extends ChangeNotifier {
 
   Future<void> openChat(String chatId) async {
     _abortActiveStreamForSwitch();
+    _widgetKeys.clear();
     _currentChatId = chatId;
     _messages = []; // Clear instantly to enable immediate UI switch
     // Reset mode flags immediately so another chat's mode never bleeds over.
@@ -824,6 +921,7 @@ class ChatProvider extends ChangeNotifier {
 
   void newChat() {
     _abortActiveStreamForSwitch();
+    _widgetKeys.clear();
     _currentChatId = null;
     _messages = [];
     _errorMessage = null;
@@ -1059,6 +1157,7 @@ class ChatProvider extends ChangeNotifier {
         maxTokens: maxTokens,
         customApiKeys: customApiKeys,
         modeOverride: effectiveMode,
+        localUserMessageId: userMessage.messageId,
       );
 
       // Clear files after successful send
@@ -1106,6 +1205,7 @@ class ChatProvider extends ChangeNotifier {
     if (prompt.trim().isEmpty) return;
 
     _messages.removeAt(idx);
+    _messagesVersion++;
     _errorMessage = null;
     _isOffline = false;
     notifyListeners();
@@ -1117,6 +1217,7 @@ class ChatProvider extends ChangeNotifier {
         _lastCode,
         _lastError,
         fileIds: fileIds,
+        skipSaveUserMessage: true,
         bypassCache: true,
       );
     } on RateLimitException catch (e) {
@@ -1244,6 +1345,7 @@ class ChatProvider extends ChangeNotifier {
     bool skipSaveUserMessage = false,
     bool bypassCache = false,
     String? modeOverride,
+    String? localUserMessageId,
   }) async {
     final effectiveMode = modeOverride ??
         ((_selectedMode == 'debug' || _selectedMode == 'explain') &&
@@ -1283,9 +1385,9 @@ class ChatProvider extends ChangeNotifier {
     var handledTerminalEvent = false;
     HapticService.instance.resetThrottle();
     final revealBuffer = WordRevealBuffer(
-      // Crisp 35ms cadence with adaptive batching keeps fast models snappy
-      // without waiting behind a sluggish typewriter queue.
-      stepInterval: const Duration(milliseconds: 35),
+      // Batched 50ms cadence (~20Hz) with adaptive catch-up keeps streaming crisp
+      // and avoids piling up Markdown rebuilds or lagging behind fast models.
+      stepInterval: const Duration(milliseconds: 50),
       onEmit: (revealed, wordsAdded) {
         if (requestId != _activeRequestId) return;
         if (streamingText.value != revealed) {
@@ -1365,6 +1467,23 @@ class ChatProvider extends ChangeNotifier {
                 _promoteDraftModePrefs(chunk.chatId!);
               }
 
+              // Sync server-assigned user_message_id so edit/unsend hit the real DB row
+              // without remounting the user bubble.
+              final curLocalUserId = localUserMessageId;
+              final serverUserId = chunk.userMessageId;
+              if (serverUserId != null &&
+                  serverUserId.isNotEmpty &&
+                  curLocalUserId != null) {
+                final uIdx = _messages.indexWhere((m) => m.messageId == curLocalUserId);
+                if (uIdx != -1 && _messages[uIdx].messageId != serverUserId) {
+                  _preserveWidgetKey(curLocalUserId, serverUserId);
+                  _messages[uIdx] = _messages[uIdx].copyWith(messageId: serverUserId);
+                  localUserMessageId = serverUserId;
+                  _messagesVersion++;
+                  notifyListeners();
+                }
+              }
+
               // Server keep-alive heartbeat: reset silence watchdog without touching UI.
               if (chunk.eventType == 'ping') {
                 _isStalled = false;
@@ -1411,12 +1530,11 @@ class ChatProvider extends ChangeNotifier {
                 return;
               }
 
-              // Parse live context awareness status badges
+              // Parse live context awareness status badges (no full-list rebuild needed)
               if (chunk.status != null && chunk.status!.isNotEmpty) {
                 _currentContextStatus = chunk.status;
                 _isStalled = false;
                 _resetHeartbeat();
-                notifyListeners();
                 return;
               }
 
@@ -1427,12 +1545,62 @@ class ChatProvider extends ChangeNotifier {
                 _resetHeartbeat();
               }
 
+              if (chunk.agentStatus != null) {
+                _onAgentStatusCallback?.call(chunk.agentStatus!);
+              }
+
               if (chunk.error != null) {
                 handledTerminalEvent = true;
                 _cancelHeartbeat();
                 _currentContextStatus = null;
                 stopDocumentAnalysisStages();
                 final errStr = chunk.error!;
+                if (chunk.modelUnavailable || chunk.deepUnavailable) {
+                  _streamingMessageId = null;
+                  streamingText.value = '';
+                  _isStreaming = false;
+                  _isOrchestrating = false;
+                  _updateStreamingMessage(
+                    (m) => m.copyWith(
+                      content: errStr,
+                      isError: true,
+                      retryPrompt: prompt,
+                    ),
+                  );
+                  if (chunk.agentStatus == null) {
+                    _onStreamCompletedCallback?.call();
+                  }
+                  final sub = _streamSubscription;
+                  _streamSubscription = null;
+                  notifyListeners();
+                  unawaited(sub?.cancel());
+                  return;
+                }
+                if (chunk.limitReached || errStr == 'Limit reached') {
+                  _streamingMessageId = null;
+                  streamingText.value = '';
+                  _isStreaming = false;
+                  _isOrchestrating = false;
+                  final refreshDt = chunk.nextRefreshAt != null
+                      ? DateTime.tryParse(chunk.nextRefreshAt!)?.toUtc()
+                      : null;
+                  syncLimitState(limitReached: true, resetAt: refreshDt);
+                  _updateStreamingMessage(
+                    (m) => m.copyWith(
+                      content: 'Limit reached',
+                      isError: true,
+                      retryPrompt: prompt,
+                    ),
+                  );
+                  if (chunk.agentStatus == null) {
+                    _onStreamCompletedCallback?.call();
+                  }
+                  final sub = _streamSubscription;
+                  _streamSubscription = null;
+                  notifyListeners();
+                  unawaited(sub?.cancel());
+                  return;
+                }
                 if (errStr.startsWith('RATE_LIMIT_EXCEEDED:')) {
                   _streamingMessageId = null;
                   streamingText.value = '';
@@ -1518,6 +1686,9 @@ class ChatProvider extends ChangeNotifier {
                         ?.whereType<Map<String, String>>()
                         .toList() ??
                     const <Map<String, String>>[];
+                if (chunk.messageId != null && chunk.messageId!.isNotEmpty) {
+                  _preserveWidgetKey(aiMessage.messageId, chunk.messageId!);
+                }
                 _updateStreamingMessage(
                   (m) => m.copyWith(
                     content: isEmptyAnswer ? noAiFallbackMessage : finalText,
@@ -1541,6 +1712,9 @@ class ChatProvider extends ChangeNotifier {
                 notifyListeners();
                 if (!isEmptyAnswer) {
                   HapticService.instance.onReplyCompleted();
+                }
+                if (chunk.agentStatus == null) {
+                  _onStreamCompletedCallback?.call();
                 }
                 unawaited(doneSub?.cancel());
                 await _updateLatestCode();
@@ -1676,6 +1850,13 @@ class ChatProvider extends ChangeNotifier {
                       content: noAiFallbackMessage,
                       isError: true,
                       retryPrompt: prompt,
+                      agentStatuses: activeAgentStatuses.value,
+                    ),
+                  );
+                } else {
+                  _updateStreamingMessage(
+                    (m) => m.copyWith(
+                      content: doneText,
                       agentStatuses: activeAgentStatuses.value,
                     ),
                   );
@@ -1841,16 +2022,12 @@ class ChatProvider extends ChangeNotifier {
 
   String _providerDisplayName(String provider) {
     switch (provider) {
-      case 'openrouter':
-        return 'OpenRouter';
+      case 'local':
+        return 'Local';
       case 'groq':
         return 'Groq';
-      case 'github':
-        return 'GitHub Models';
-      case 'mistral':
-        return 'Mistral';
-      case 'huggingface':
-        return 'Hugging Face';
+      case 'openrouter':
+        return 'OpenRouter';
       default:
         return 'Gemini';
     }
@@ -1882,10 +2059,6 @@ class ChatProvider extends ChangeNotifier {
     setLanguage(_selectedFiles.first.language);
     setMode('explain');
     sendMessage(prompt: prompt);
-  }
-
-  void startDocumentAnalysisStages() {
-    // Deprecated: Now driven by task_state_update via WebSockets.
   }
 
   void stopDocumentAnalysisStages() {
@@ -2090,13 +2263,17 @@ class ChatProvider extends ChangeNotifier {
     if (idx + 1 < _messages.length) {
       _messages.removeRange(idx + 1, _messages.length);
     }
+    _messagesVersion++;
+    _errorMessage = null;
     notifyListeners();
 
     if (_currentChatId != null && !messageId.startsWith('temp_')) {
       try {
         await _apiService.editMessage(_currentChatId!, messageId, trimmed);
-      } catch (_) {
+      } catch (e) {
         _messages = backup;
+        _messagesVersion++;
+        _errorMessage = e.toString().replaceFirst('Exception: ', '');
         notifyListeners();
         return false;
       }
@@ -2104,13 +2281,17 @@ class ChatProvider extends ChangeNotifier {
 
     if (regenerate) {
       try {
+        final fileIds = old.fileId != null ? [old.fileId!] : null;
         await _streamMessage(
           trimmed,
           '',
           '',
+          fileIds: fileIds,
           skipSaveUserMessage: true,
           bypassCache: true,
         );
+      } on RateLimitException catch (e) {
+        setRateLimitCooldown(e.retryAfter);
       } catch (_) {
         // Keep the edited message and expose Retry via error bubble.
         _isStreaming = false;
@@ -2127,6 +2308,7 @@ class ChatProvider extends ChangeNotifier {
             retryPrompt: trimmed,
           ),
         );
+        _messagesVersion++;
         notifyListeners();
       }
     }
@@ -2145,13 +2327,17 @@ class ChatProvider extends ChangeNotifier {
 
     final backup = List<Message>.from(_messages);
     _messages.removeRange(idx, _messages.length);
+    _messagesVersion++;
+    _errorMessage = null;
     notifyListeners();
 
     if (_currentChatId != null && !messageId.startsWith('temp_')) {
       try {
         await _apiService.deleteMessage(_currentChatId!, messageId);
-      } catch (_) {
+      } catch (e) {
         _messages = backup;
+        _messagesVersion++;
+        _errorMessage = e.toString().replaceFirst('Exception: ', '');
         notifyListeners();
         return false;
       }

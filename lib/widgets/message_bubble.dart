@@ -6,12 +6,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/message.dart';
 import '../models/stream_chunk.dart';
 import '../providers/chat_provider.dart';
 import '../services/tts_service.dart';
 import '../theme/app_palette.dart';
+import '../theme/motion.dart';
 import '../utils/code_parser.dart';
 import 'code_block.dart';
 import 'deep_process_view.dart';
@@ -51,11 +53,11 @@ class _MessageBubbleState extends State<MessageBubble>
     if (_isUser) {
       _entranceController = AnimationController(
         vsync: this,
-        duration: const Duration(milliseconds: 200),
+        duration: AppMotion.quick,
       );
       _fadeAnimation = CurvedAnimation(
         parent: _entranceController!,
-        curve: Curves.easeOutCubic,
+        curve: AppMotion.standard,
       );
       _entranceController!.forward();
     }
@@ -255,8 +257,8 @@ class _UserMessageBubbleState extends State<_UserMessageBubble> {
         updated.isNotEmpty &&
         updated != message.content.trim() &&
         context.mounted) {
-      final ok = await context.read<ChatProvider>().editUserMessage(message.messageId, updated);
-      if (!ok && context.mounted) {
+      final ok = await cp.editUserMessage(message.messageId, updated);
+      if (!ok && context.mounted && cp.errorMessage == null) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Could not update message')),
         );
@@ -298,8 +300,9 @@ class _UserMessageBubbleState extends State<_UserMessageBubble> {
       ),
     );
     if (confirmed == true && context.mounted) {
-      final ok = await context.read<ChatProvider>().unsendMessage(message.messageId);
-      if (!ok && context.mounted) {
+      final cp = context.read<ChatProvider>();
+      final ok = await cp.unsendMessage(message.messageId);
+      if (!ok && context.mounted && cp.errorMessage == null) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Could not unsend message')),
         );
@@ -775,7 +778,6 @@ class _AssistantTurnState extends State<_AssistantTurn> {
             _PostStreamActionBar(
               message: widget.message,
               palette: palette,
-              disableAnimations: disableAnimations,
             ),
         ],
       ],
@@ -833,21 +835,17 @@ class _AssistantTurnState extends State<_AssistantTurn> {
     // already-finished paragraphs are never re-parsed per revealed word.
     final lastBreak = content.lastIndexOf('\n\n');
     if (lastBreak <= 0) {
-      return _FadeOnAppear(
-        key: ValueKey('md_${widget.message.messageId}_$segmentIndex'),
-        animate: !disableAnimations,
-        child: MarkdownBody(
-          data: _sanitizeInlineMarkdown(content),
-          selectable: false,
-          styleSheet: styleSheet,
-          onTapLink: (_, href, _) async {
-            if (href == null) return;
-            final uri = Uri.tryParse(href);
-            if (uri != null) {
-              await launchUrl(uri, mode: LaunchMode.externalApplication);
-            }
-          },
-        ),
+      return MarkdownBody(
+        data: _sanitizeInlineMarkdown(content),
+        selectable: false,
+        styleSheet: styleSheet,
+        onTapLink: (_, href, _) async {
+          if (href == null || !StreamChunk.isSafeHttpUrl(href)) return;
+          final uri = Uri.tryParse(href);
+          if (uri != null) {
+            await launchUrl(uri, mode: LaunchMode.externalApplication);
+          }
+        },
       );
     }
 
@@ -990,48 +988,6 @@ class _AssistantTurnState extends State<_AssistantTurn> {
   }
 }
 
-class _FadeOnAppear extends StatefulWidget {
-  final Widget child;
-  final bool animate;
-
-  const _FadeOnAppear({
-    super.key,
-    required this.child,
-    required this.animate,
-  });
-
-  @override
-  State<_FadeOnAppear> createState() => _FadeOnAppearState();
-}
-
-class _FadeOnAppearState extends State<_FadeOnAppear>
-    with SingleTickerProviderStateMixin {
-  AnimationController? _controller;
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.animate) {
-      _controller = AnimationController(
-        vsync: this,
-        duration: const Duration(milliseconds: 150),
-      )..forward();
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller?.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (_controller == null) return widget.child;
-    return FadeTransition(opacity: _controller!, child: widget.child);
-  }
-}
-
 class _BrandMark extends StatelessWidget {
   final AppPalette palette;
   const _BrandMark({required this.palette});
@@ -1151,12 +1107,10 @@ class _SourcesList extends StatelessWidget {
 class _PostStreamActionBar extends StatefulWidget {
   final Message message;
   final AppPalette palette;
-  final bool disableAnimations;
 
   const _PostStreamActionBar({
     required this.message,
     required this.palette,
-    required this.disableAnimations,
   });
 
   @override
@@ -1165,6 +1119,7 @@ class _PostStreamActionBar extends StatefulWidget {
 
 class _PostStreamActionBarState extends State<_PostStreamActionBar> {
   bool _copied = false;
+  bool _isBranching = false;
   Timer? _copiedTimer;
 
   @override
@@ -1182,20 +1137,46 @@ class _PostStreamActionBarState extends State<_PostStreamActionBar> {
     });
   }
 
+  Future<void> _shareMessage(BuildContext buttonContext) async {
+    final text = '${widget.message.content}\n\n— Shared from Jinnling';
+    final box = buttonContext.findRenderObject() as RenderBox?;
+    final origin =
+        box != null ? box.localToGlobal(Offset.zero) & box.size : null;
+    try {
+      final result = await SharePlus.instance.share(
+        ShareParams(text: text, sharePositionOrigin: origin),
+      );
+      if (result.status == ShareResultStatus.unavailable) {
+        await Clipboard.setData(ClipboardData(text: text));
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Share unavailable — copied to clipboard'),
+            ),
+          );
+        }
+      }
+    } catch (_) {
+      await Clipboard.setData(ClipboardData(text: text));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Share unavailable — copied to clipboard'),
+          ),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = widget.palette;
     final feedback = widget.message.feedback;
     final cp = context.read<ChatProvider>();
 
-    return AnimatedOpacity(
-      opacity: 1,
-      duration: widget.disableAnimations
-          ? Duration.zero
-          : const Duration(milliseconds: 150),
-      child: Padding(
-        padding: const EdgeInsets.only(top: 10),
-        child: Wrap(
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Wrap(
           spacing: 2,
           runSpacing: 2,
           crossAxisAlignment: WrapCrossAlignment.center,
@@ -1206,18 +1187,13 @@ class _PostStreamActionBarState extends State<_PostStreamActionBar> {
               color: _copied ? palette.accent : palette.muted,
               onPressed: _copyMessage,
             ),
-            _ActionButton(
-              icon: Icons.share_outlined,
-              tooltip: 'Share response',
-              color: palette.muted,
-              onPressed: () {
-                Clipboard.setData(
-                  ClipboardData(text: '${widget.message.content}\n\n— Shared from Jinnling'),
-                );
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Copied response for sharing')),
-                );
-              },
+            Builder(
+              builder: (buttonContext) => _ActionButton(
+                icon: Icons.share_outlined,
+                tooltip: 'Share response',
+                color: palette.muted,
+                onPressed: () => _shareMessage(buttonContext),
+              ),
             ),
             ValueListenableBuilder<String?>(
               valueListenable: TtsService.instance.speakingMessageId,
@@ -1263,14 +1239,25 @@ class _PostStreamActionBarState extends State<_PostStreamActionBar> {
             if (cp.currentChatId != null && widget.message.messageId.isNotEmpty)
               _ActionButton(
                 icon: Icons.call_split_rounded,
-                tooltip: 'Branch conversation',
-                color: palette.muted,
+                tooltip: _isBranching ? 'Branching...' : 'Branch conversation',
+                color: _isBranching ? palette.accent : palette.muted,
                 onPressed: () async {
-                  final newId = await cp.branchFromMessage(widget.message.messageId);
-                  if (newId != null && context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Branched into a new conversation')),
-                    );
+                  if (_isBranching) return;
+                  setState(() => _isBranching = true);
+                  try {
+                    final newId =
+                        await cp.branchFromMessage(widget.message.messageId);
+                    if (newId != null && context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Branched into a new conversation'),
+                        ),
+                      );
+                    }
+                  } finally {
+                    if (mounted) {
+                      setState(() => _isBranching = false);
+                    }
                   }
                 },
               ),
@@ -1284,8 +1271,7 @@ class _PostStreamActionBarState extends State<_PostStreamActionBar> {
             ),
           ],
         ),
-      ),
-    );
+      );
   }
 
   String _relativeTimestamp(DateTime ts) {

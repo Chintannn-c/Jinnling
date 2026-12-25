@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import time
@@ -5,7 +6,7 @@ from typing import AsyncGenerator, Optional
 import httpx
 
 from app.config import get_settings
-from app.prompts.templates import SYSTEM_INSTRUCTION
+from app.prompts.templates import LOCAL_CODE_SYSTEM_INSTRUCTION
 from app.services.llm_logger import log_llm_call
 
 logger = logging.getLogger(__name__)
@@ -14,8 +15,28 @@ logger = logging.getLogger(__name__)
 class LocalInferenceProvider:
     """OpenAI-compatible local LLM client (llama-server, LM Studio, Jan, KoboldCpp)."""
 
-    def __init__(self, base_url: Optional[str] = None):
+    def __init__(self, base_url: Optional[str] = None, health_cache_ttl_s: float = 10.0):
         self._base_url_override = base_url
+        self._health_cache_ttl_s = health_cache_ttl_s
+        self._health_cache: tuple[float, bool, Optional[str]] = (0.0, False, None)
+        # ponytail: single-process Semaphore(1) prevents CPU/RAM thrashing; use Redis/worker queue if multi-instance.
+        self._sem: Optional[asyncio.Semaphore] = None
+        self._sem_loop: Optional[asyncio.AbstractEventLoop] = None
+
+    def _get_semaphore(self) -> asyncio.Semaphore:
+        loop = asyncio.get_running_loop()
+        if self._sem is None or self._sem_loop is not loop:
+            self._sem = asyncio.Semaphore(1)
+            self._sem_loop = loop
+        return self._sem
+
+    def is_cached_available(self) -> bool:
+        """Non-blocking cached availability check for sync model-picker builders."""
+        ts, ok, _ = self._health_cache
+        return ok and (time.monotonic() - ts) <= self._health_cache_ttl_s
+
+    def reset_health_cache(self) -> None:
+        self._health_cache = (0.0, False, None)
 
     def _base_url(self) -> str:
         settings = get_settings()
@@ -50,7 +71,7 @@ class LocalInferenceProvider:
             normalized.append({"role": role, "content": str(msg.get("content", ""))})
 
         kept_reversed: list[dict] = []
-        used = len(SYSTEM_INSTRUCTION)
+        used = len(LOCAL_CODE_SYSTEM_INSTRUCTION)
         for msg in reversed(normalized):
             cost = len(msg["content"]) + 16
             if kept_reversed and used + cost > char_budget:
@@ -59,13 +80,20 @@ class LocalInferenceProvider:
             used += cost
 
         kept = list(reversed(kept_reversed))
-        return [{"role": "system", "content": SYSTEM_INSTRUCTION}] + kept
+        return [{"role": "system", "content": LOCAL_CODE_SYSTEM_INSTRUCTION}] + kept
 
     async def health_check(
         self,
         client: Optional[httpx.AsyncClient] = None,
+        *,
+        use_cache: bool = False,
     ) -> tuple[bool, Optional[str]]:
         """Fast <=500ms health check via /v1/models (or /health fallback)."""
+        if use_cache:
+            ts, ok, cached_model = self._health_cache
+            if ts > 0.0 and (time.monotonic() - ts) <= self._health_cache_ttl_s:
+                return ok, cached_model
+
         settings = get_settings()
         timeout_s = max(0.05, settings.LOCAL_LLM_HEALTH_TIMEOUT_MS / 1000.0)
         models_url = f"{self._base_url()}/models"
@@ -87,7 +115,9 @@ class LocalInferenceProvider:
                         if isinstance(items, list) and items and isinstance(items[0], dict)
                         else None
                     )
-                    return True, configured_model or first_id
+                    resolved = first_id or configured_model
+                    self._health_cache = (time.monotonic(), True, resolved)
+                    return True, resolved
             except Exception:
                 pass
 
@@ -95,9 +125,12 @@ class LocalInferenceProvider:
                 health_url, headers=self._headers(), timeout=timeout_s
             )
             if resp.status_code == 200:
+                self._health_cache = (time.monotonic(), True, configured_model)
                 return True, configured_model
+            self._health_cache = (time.monotonic(), False, None)
             return False, None
         except Exception:
+            self._health_cache = (time.monotonic(), False, None)
             return False, None
         finally:
             if owns_client:
@@ -124,7 +157,7 @@ class LocalInferenceProvider:
         payload = {
             "model": target_model,
             "messages": trimmed,
-            "temperature": temperature if temperature is not None else 0.7,
+            "temperature": temperature if temperature is not None else 0.15,
             "max_tokens": capped_tokens,
             "stream": True,
             "stream_options": {"include_usage": True},
@@ -135,64 +168,65 @@ class LocalInferenceProvider:
             meta_out["model"] = target_model
 
         owns_client = client is None
-        active_client = client or httpx.AsyncClient(timeout=30.0)
+        active_client = client or httpx.AsyncClient(timeout=120.0)
         emitted = False
         t0 = time.perf_counter()
         reported_model = None
         in_tok = out_tok = tot_tok = None
         try:
-            async with active_client.stream(
-                "POST",
-                f"{self._base_url()}/chat/completions",
-                headers=self._headers(),
-                json=payload,
-            ) as response:
-                if response.status_code != 200:
-                    detail = (await response.aread()).decode("utf-8", errors="ignore")
-                    log_llm_call(
-                        provider="local",
-                        model_requested=target_model,
-                        elapsed_s=time.perf_counter() - t0,
-                        status="error",
-                        status_code=response.status_code,
-                        error=detail[:80],
-                    )
-                    raise RuntimeError(
-                        f"Local engine returned {response.status_code}: {detail[:200]}"
-                    )
+            async with self._get_semaphore():
+                async with active_client.stream(
+                    "POST",
+                    f"{self._base_url()}/chat/completions",
+                    headers=self._headers(),
+                    json=payload,
+                ) as response:
+                    if response.status_code != 200:
+                        detail = (await response.aread()).decode("utf-8", errors="ignore")
+                        log_llm_call(
+                            provider="local",
+                            model_requested=target_model,
+                            elapsed_s=time.perf_counter() - t0,
+                            status="error",
+                            status_code=response.status_code,
+                            error=detail[:80],
+                        )
+                        raise RuntimeError(
+                            f"Local engine returned {response.status_code}: {detail[:200]}"
+                        )
 
-                async for line in response.aiter_lines():
-                    stripped = line.strip()
-                    if not stripped.startswith("data: "):
-                        continue
-                    data_str = stripped[6:]
-                    if data_str == "[DONE]":
-                        break
-                    try:
-                        data = json.loads(data_str)
-                    except json.JSONDecodeError:
-                        continue
+                    async for line in response.aiter_lines():
+                        stripped = line.strip()
+                        if not stripped.startswith("data: "):
+                            continue
+                        data_str = stripped[6:]
+                        if data_str == "[DONE]":
+                            break
+                        try:
+                            data = json.loads(data_str)
+                        except json.JSONDecodeError:
+                            continue
 
-                    if data.get("model"):
-                        reported_model = data["model"]
-                    usage = data.get("usage")
-                    if isinstance(usage, dict):
-                        in_tok = usage.get("prompt_tokens")
-                        out_tok = usage.get("completion_tokens")
-                        tot_tok = usage.get("total_tokens")
-                        if meta_out is not None:
-                            meta_out["model"] = reported_model or target_model
-                            meta_out["input_tokens"] = in_tok
-                            meta_out["output_tokens"] = out_tok
-                            meta_out["total_tokens"] = tot_tok
+                        if data.get("model"):
+                            reported_model = data["model"]
+                        usage = data.get("usage")
+                        if isinstance(usage, dict):
+                            in_tok = usage.get("prompt_tokens")
+                            out_tok = usage.get("completion_tokens")
+                            tot_tok = usage.get("total_tokens")
+                            if meta_out is not None:
+                                meta_out["model"] = reported_model or target_model
+                                meta_out["input_tokens"] = in_tok
+                                meta_out["output_tokens"] = out_tok
+                                meta_out["total_tokens"] = tot_tok
 
-                    choices = data.get("choices") or []
-                    if choices:
-                        delta = choices[0].get("delta") or {}
-                        content = delta.get("content", "")
-                        if content:
-                            emitted = True
-                            yield content
+                        choices = data.get("choices") or []
+                        if choices:
+                            delta = choices[0].get("delta") or {}
+                            content = delta.get("content", "")
+                            if content:
+                                emitted = True
+                                yield content
 
             if not emitted:
                 log_llm_call(

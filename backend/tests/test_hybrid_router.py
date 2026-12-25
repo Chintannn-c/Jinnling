@@ -102,7 +102,7 @@ async def test_local_provider_health_and_sse_streaming():
 
 
 @pytest.mark.asyncio
-async def test_gateway_escalates_to_cloud_when_local_offline_or_slow(monkeypatch):
+async def test_gateway_escalates_to_cloud_when_local_offline_or_slow(monkeypatch, tmp_path):
     async def stub_settings(_uid, _cid):
         return {}
 
@@ -113,21 +113,39 @@ async def test_gateway_escalates_to_cloud_when_local_offline_or_slow(monkeypatch
         "app.services.pg_settings.resolve_active_configuration", stub_settings
     )
     monkeypatch.setattr(llm_gateway.chat_service, "save_message", stub_save_message)
+    from app.config import get_settings
+    from app.services.provider_limits import AgentQuotaStore
+
+    monkeypatch.setattr(
+        llm_gateway,
+        "agent_quota_store",
+        AgentQuotaStore(db_path=str(tmp_path / "router_q.db")),
+    )
     monkeypatch.setattr(
         llm_gateway,
         "get_settings",
-        lambda: SimpleNamespace(
-            GEMINI_MODEL="gemini-2.5-flash",
-            LOCAL_LLM_ENABLED=True,
-            LOCAL_LLM_BASE_URL="http://127.0.0.1:8080/v1",
-            LOCAL_LLM_MODEL="",
-            LOCAL_LLM_API_KEY="local-no-key",
-            LOCAL_LLM_HEALTH_TIMEOUT_MS=500,
-            LOCAL_LLM_TTFT_TIMEOUT_S=0.05,
-            LOCAL_LLM_MAX_TOKENS=512,
-            LOCAL_LLM_CONTEXT_LIMIT=2048,
-            LOCAL_ROUTER_TOKEN_THRESHOLD=1500,
+        lambda: get_settings().model_copy(
+            update={
+                "GEMINI_API_KEY_1": "AIzaTestKeyForRouter0001",
+                "GROQ_API_KEY": "gsk_TestKeyForRouter0001",
+                "GEMINI_MODEL": "gemini-2.5-flash",
+                "LOCAL_LLM_ENABLED": True,
+                "LOCAL_LLM_BASE_URL": "http://127.0.0.1:8080/v1",
+                "LOCAL_LLM_MODEL": "",
+                "LOCAL_LLM_API_KEY": "local-no-key",
+                "LOCAL_LLM_HEALTH_TIMEOUT_MS": 500,
+                "LOCAL_LLM_TTFT_TIMEOUT_S": 0.05,
+                "LOCAL_LLM_MAX_TOKENS": 512,
+                "LOCAL_LLM_CONTEXT_LIMIT": 2048,
+                "LOCAL_ROUTER_TOKEN_THRESHOLD": 1500,
+                "CACHE_ENABLED": False,
+            }
         ),
+    )
+    monkeypatch.setattr(
+        llm_gateway,
+        "get_user_subscription",
+        lambda _uid, settings=None: asyncio.sleep(0, result={"plan": "free"}),
     )
 
     # Case A: Local offline -> escalate to Cloud (Gemini)

@@ -319,8 +319,56 @@ class StreamService implements AiStreamService {
 
       final response = await client.send(request);
 
-      if (response.statusCode == 401 || response.statusCode == 403) {
-        yield StreamChunk.error('Server error: ${response.statusCode}');
+      if (response.statusCode == 401) {
+        yield StreamChunk.error('Server error: 401');
+        return;
+      }
+
+      if (response.statusCode == 403) {
+        try {
+          final bodyStr = await response.stream.bytesToString();
+          final json = jsonDecode(bodyStr) as Map<String, dynamic>;
+          if (json['locked'] == true) {
+            yield StreamChunk(
+              text: '',
+              done: true,
+              error: json['error']?.toString() ?? 'Upgrade required for this model.',
+              modelUnavailable: true,
+              agentStatus: json['agent_status'] is Map
+                  ? Map<String, dynamic>.from(json['agent_status'] as Map)
+                  : null,
+            );
+            return;
+          }
+        } catch (_) {}
+        yield StreamChunk.error('Server error: 403');
+        return;
+      }
+
+      if (response.statusCode == 429) {
+        try {
+          final bodyStr = await response.stream.bytesToString();
+          final decoded = jsonDecode(bodyStr);
+          if (decoded is Map<String, dynamic> &&
+              (decoded['limit_reached'] == true ||
+                  decoded['deep_unavailable'] == true ||
+                  decoded['error'] != null)) {
+            yield StreamChunk(
+              text: '',
+              done: true,
+              error: decoded['error']?.toString() ?? 'Limit reached',
+              limitReached: decoded['limit_reached'] == true ||
+                  decoded['deep_unavailable'] != true,
+              deepUnavailable: decoded['deep_unavailable'] == true,
+              nextRefreshAt: decoded['next_refresh_at']?.toString(),
+              agentStatus: decoded['agent_status'] is Map
+                  ? Map<String, dynamic>.from(decoded['agent_status'] as Map)
+                  : null,
+            );
+            return;
+          }
+        } catch (_) {}
+        yield StreamChunk.error(AiStreamService.fallbackMessage);
         return;
       }
 
@@ -353,8 +401,13 @@ class StreamService implements AiStreamService {
           final chunk = StreamChunk.fromSSEData(data);
           if (chunk.error != null) {
             final err = chunk.error!;
-            if (err.contains('401') || err.contains('403')) {
-              yield StreamChunk.error(err);
+            if (chunk.limitReached ||
+                chunk.modelUnavailable ||
+                chunk.deepUnavailable ||
+                err == 'Limit reached' ||
+                err.contains('401') ||
+                err.contains('403')) {
+              yield chunk;
             } else {
               yield StreamChunk.error(AiStreamService.fallbackMessage);
             }

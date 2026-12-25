@@ -151,7 +151,7 @@ async def test_deep_mode_emits_role_statuses_and_names_failed_role():
     async def _on_event(evt):
         emitted.append(evt)
 
-    async def _fake_exec(role, prompt, history, context, workflow_id):
+    async def _fake_exec(role, prompt, history, context, workflow_id, user_id=""):
         if role.value == "coder":
             return {"agent_name": "Coder", "role": "coder", "content": "def ok(): return 1", "model": "m", "latency": 0.1}
         return {"agent_name": "Auditor", "error": "timeout"}

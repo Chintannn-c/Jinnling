@@ -121,45 +121,42 @@ def _lint_python_sync(code: str) -> list[LintMarker]:
         )
         return markers
 
-    # 2. Run flake8 or pyflakes (static analysis only, no execution)
-    for mod in ("flake8", "pyflakes.api"):
-        if mod == "flake8":
-            try:
-                proc = subprocess.run(
-                    [sys.executable, "-m", "flake8", "--stdin-display-name=stdin", "-"],
-                    input=code,
-                    capture_output=True,
-                    text=True,
-                    timeout=SUBPROCESS_TIMEOUT_S,
+    # 2. Run flake8 (static analysis only, no execution)
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "flake8", "--stdin-display-name=stdin", "-"],
+            input=code,
+            capture_output=True,
+            text=True,
+            timeout=SUBPROCESS_TIMEOUT_S,
+        )
+        for row in (proc.stdout or "").splitlines():
+            m = _FLAKE8_RE.match(row.strip())
+            if m:
+                ln, col, err_code, msg = int(m.group(1)), int(m.group(2)), m.group(3), m.group(4)
+                sev: Literal["error", "warning", "info"] = (
+                    "error" if err_code.startswith(("E9", "F")) else "warning"
                 )
-                for row in (proc.stdout or "").splitlines():
-                    m = _FLAKE8_RE.match(row.strip())
-                    if m:
-                        ln, col, err_code, msg = int(m.group(1)), int(m.group(2)), m.group(3), m.group(4)
-                        sev: Literal["error", "warning", "info"] = (
-                            "error" if err_code.startswith(("E9", "F")) else "warning"
-                        )
-                        markers.append(
-                            LintMarker(
-                                start_line=ln,
-                                start_col=max(1, col),
-                                end_line=ln,
-                                end_col=max(2, col + 1),
-                                message=f"[{err_code}] {msg}",
-                                severity=sev,
-                                source="flake8",
-                            )
-                        )
-                return markers
-            except FileNotFoundError:
-                continue
-            except subprocess.TimeoutExpired:
-                raise HTTPException(
-                    status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-                    detail="Python linter timed out.",
+                markers.append(
+                    LintMarker(
+                        start_line=ln,
+                        start_col=max(1, col),
+                        end_line=ln,
+                        end_col=max(2, col + 1),
+                        message=f"[{err_code}] {msg}",
+                        severity=sev,
+                        source="flake8",
+                    )
                 )
-            except Exception:
-                continue
+    except FileNotFoundError:
+        pass
+    except subprocess.TimeoutExpired:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="Python linter timed out.",
+        )
+    except Exception as exc:
+        logger.debug("flake8 lint skipped: %s", exc)
     return markers
 
 
@@ -402,8 +399,18 @@ async def inline_complete(
     )
 
     from app.services import gemini_service
+    from app.services.provider_limits import reserve_quota_or_429, settle_quota
+    from app.services.subscriptions import get_user_subscription
+
+    sub = await get_user_subscription(current_user_id)
+    reservation, err_resp = await reserve_quota_or_429(
+        current_user_id, prompt, 256, plan=sub["plan"]
+    )
+    if err_resp is not None:
+        return err_resp
 
     contents = [{"role": "user", "parts": [{"text": prompt}]}]
+    raw = ""
     try:
         raw = await asyncio.wait_for(
             gemini_service.generate(contents),
@@ -418,3 +425,5 @@ async def inline_complete(
     except Exception as exc:
         logger.warning("Inline completion failed: %s", exc)
         return CompleteResponse(completion="", request_id=body.request_id)
+    finally:
+        await settle_quota(reservation, prompt_text=prompt, output_text=raw or "", plan=sub["plan"])

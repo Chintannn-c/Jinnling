@@ -4,6 +4,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 import '../models/chat.dart';
 import '../theme/app_palette.dart';
+import '../theme/motion.dart';
 
 /// Tile widget for displaying a chat in the sidebar and history list.
 class ChatListTile extends StatelessWidget {
@@ -25,7 +26,6 @@ class ChatListTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final disableAnimations = MediaQuery.disableAnimationsOf(context);
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
@@ -39,9 +39,7 @@ class ChatListTile extends StatelessWidget {
             onDelete();
           },
           child: AnimatedContainer(
-            duration: disableAnimations
-                ? Duration.zero
-                : const Duration(milliseconds: 160),
+            duration: AppMotion.duration(context, AppMotion.fast),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
               color: isSelected ? palette.chipSurface : Colors.transparent,

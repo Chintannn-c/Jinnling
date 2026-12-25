@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../theme/app_palette.dart';
+import '../theme/motion.dart';
 import 'design/app_primitives.dart';
 
 class CriticCard extends StatefulWidget {
@@ -30,11 +31,11 @@ class _CriticCardState extends State<CriticCard>
     super.initState();
     _animationController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 220),
+      duration: AppMotion.normal,
     );
     _expandAnimation = CurvedAnimation(
       parent: _animationController,
-      curve: Curves.easeOutCubic,
+      curve: AppMotion.standard,
     );
     _animationController.value = 1.0;
   }

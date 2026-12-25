@@ -17,12 +17,14 @@ async def test_sec01_require_admin_blocks_regular_user_and_allows_admin(monkeypa
         async def find_one(self, query, projection=None):
             return self.doc
 
-    monkeypatch.setattr(app_main, "get_database", lambda: type("DB", (), {"users": _UsersCol({"_id": "u1", "email": "user@example.com", "role": "user"})})())
+    from app.routes import deps as deps_route
+
+    monkeypatch.setattr(deps_route, "get_database", lambda: type("DB", (), {"users": _UsersCol({"_id": "u1", "email": "user@example.com", "role": "user"})})())
     with pytest.raises(HTTPException) as exc_info:
         await app_main._require_admin(current_user_id="u1")
     assert exc_info.value.status_code == 403
 
-    monkeypatch.setattr(app_main, "get_database", lambda: type("DB", (), {"users": _UsersCol({"_id": "a1", "email": "admin@example.com", "role": "admin"})})())
+    monkeypatch.setattr(deps_route, "get_database", lambda: type("DB", (), {"users": _UsersCol({"_id": "a1", "email": "admin@example.com", "role": "admin"})})())
     assert await app_main._require_admin(current_user_id="a1") == "a1"
 
 
@@ -77,3 +79,26 @@ async def test_tool_registry_default_handlers_are_awaited_not_coroutines(tmp_pat
     r = await reg.call("read_file", {"relative_path": "hi.txt"}, agent_role=AgentRole.CODER)
     assert r["ok"] is True
     assert r["result"]["content"] == "hello"
+
+
+def test_orchestration_stats_requires_admin_and_prod_rejects_empty_origins():
+    from app.config import Settings
+    import inspect
+
+    sig = inspect.signature(app_main.orchestration_stats)
+    assert sig.parameters["current_user_id"].default.dependency is app_main._require_admin
+
+    s = Settings(
+        _env_file=None,
+        ENVIRONMENT="production",
+        JWT_SECRET="S7x9!mQ2pL4vR8wZ1kN6bC3fH5jD0tY2aE4gU8iO",
+        GENIE_AES_KEY="dGhpcy1pcy1hLXN5bnRoZXRpYy10ZXN0LWtleS0zMmI=",
+        MONGO_URI="mongodb+srv://test.example.mongodb.net/testdb",
+        ALLOWED_ORIGINS="",
+        ENABLE_HOTPATCH=False,
+        ALLOW_NATIVE_CODE_EXECUTION=False,
+        ALLOW_EXECUTION_AUTO_INSTALL=False,
+    )
+    with pytest.raises(RuntimeError, match="ALLOWED_ORIGINS"):
+        s.validate_production_safety()
+

@@ -1,11 +1,14 @@
 from fastapi import Depends
+import asyncio
 import logging
 import json
 import os
 import re
 from uuid import uuid4
 from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Query
+from fastapi.responses import JSONResponse
 from sse_starlette.sse import EventSourceResponse, ServerSentEvent
+from app.config import get_settings
 from app.models.files import (
     UploadResponse,
     FileAnalysisRequest,
@@ -15,7 +18,18 @@ from app.models.files import (
     StreamFileDebugRequest,
 )
 from app.models.responses import ChatResponse
-from app.services import chat_service, file_service, ai_service as gemini_service, groq_service, openrouter_service
+from app.services import chat_service, file_service, ai_service as gemini_service, groq_service
+from app.services.provider_limits import (
+    agent_quota_store,
+    build_agent_status,
+    reserve_quota_or_429,
+    settle_quota,
+)
+from app.services.subscriptions import (
+    get_user_subscription,
+    is_model_allowed_for_plan,
+    required_plan_for_model,
+)
 from app.prompts.templates import build_prompt
 from app.routes.deps import get_current_user_id
 from datetime import datetime, timezone
@@ -37,6 +51,53 @@ def _require_safe_file(file_meta: dict) -> None:
             status_code=409,
             detail=f"File is not available because its security status is '{status}'."
         )
+
+
+def _check_model_plan_or_403(user_id: str, model_name: str | None, sub: dict):
+    if not model_name:
+        return None
+    s = get_settings()
+    if is_model_allowed_for_plan(model_name, sub["plan"], s):
+        return None
+    req_plan = required_plan_for_model(model_name, s)
+    status_snap = build_agent_status(
+        user_id, s, quota_store=agent_quota_store, plan=sub["plan"], subscription=sub
+    )
+    detail = f"{model_name} requires the {req_plan.title()} plan."
+    return JSONResponse(
+        status_code=403,
+        content={
+            "error": detail,
+            "detail": detail,
+            "locked": True,
+            "required_plan": req_plan,
+            "agent_status": status_snap,
+        },
+    )
+
+
+def _validate_zip_sync(path: str) -> None:
+    import zipfile
+    MAX_UNCOMPRESSED_ZIP_BYTES = 100 * 1024 * 1024  # 100MB
+    with zipfile.ZipFile(path, 'r') as zip_ref:
+        infos = zip_ref.infolist()
+        if len(infos) > 100:
+            raise HTTPException(
+                status_code=400,
+                detail="Security: ZIP contains too many files (Limit: 100 files)."
+            )
+        total_uncompressed = 0
+        for info in infos:
+            if info.is_dir():
+                continue
+            with zip_ref.open(info, 'r') as zf_entry:
+                while chunk := zf_entry.read(65536):
+                    total_uncompressed += len(chunk)
+                    if total_uncompressed > MAX_UNCOMPRESSED_ZIP_BYTES:
+                        raise HTTPException(
+                            status_code=400,
+                            detail="Security: ZIP uncompressed size exceeds 100MB limit."
+                        )
 
 
 @router.post("/upload", response_model=list[UploadResponse])
@@ -104,30 +165,11 @@ async def upload_files(
                         )
                     await out_file.write(content)
             
-            # Security: ZIP Validation (entry count + real streamed uncompressed byte limit)
+            # Security: ZIP Validation off the event loop (entry count + real streamed byte limit)
             if ext == '.zip':
                 import zipfile
-                MAX_UNCOMPRESSED_ZIP_BYTES = 100 * 1024 * 1024  # 100MB
                 try:
-                    with zipfile.ZipFile(path, 'r') as zip_ref:
-                        infos = zip_ref.infolist()
-                        if len(infos) > 100:
-                            raise HTTPException(
-                                status_code=400,
-                                detail="Security: ZIP contains too many files (Limit: 100 files)."
-                            )
-                        total_uncompressed = 0
-                        for info in infos:
-                            if info.is_dir():
-                                continue
-                            with zip_ref.open(info, 'r') as zf_entry:
-                                while chunk := zf_entry.read(65536):
-                                    total_uncompressed += len(chunk)
-                                    if total_uncompressed > MAX_UNCOMPRESSED_ZIP_BYTES:
-                                        raise HTTPException(
-                                            status_code=400,
-                                            detail="Security: ZIP uncompressed size exceeds 100MB limit."
-                                        )
+                    await asyncio.to_thread(_validate_zip_sync, path)
                 except zipfile.BadZipFile:
                     if os.path.exists(path):
                         os.remove(path)
@@ -141,14 +183,25 @@ async def upload_files(
             lang = file_service.get_language_from_ext(filename)
             size = os.path.getsize(path)
             
-            # Save metadata to DB
+            # Save metadata to DB (stream upload to S3/R2 without buffering full file in RAM)
+            storage_key = None
+            from app.services.object_storage import object_storage
+            if object_storage.is_remote_enabled:
+                storage_key = f"uploads/{safe_user_id}/{safe_name}"
+                await object_storage.put_file(
+                    storage_key,
+                    path,
+                    content_type=file.content_type or "application/octet-stream",
+                )
+
             await chat_service.save_file_metadata(
                 user_id=current_user_id,
                 file_id=file_id,
                 file_name=filename,
                 file_path=path,
                 language=lang,
-                size=size
+                size=size,
+                storage_key=storage_key,
             )
             
             # Dispatch Async Background Security Pipeline Validation
@@ -185,9 +238,12 @@ async def list_files(
     limit: int = Query(50, ge=1, le=200),
     current_user_id: str = Depends(get_current_user_id),
 ):
-    """List files for the authenticated user (paginated)."""
+    """List files for the authenticated user (paginated, stripping server paths)."""
     files = await chat_service.get_user_files(current_user_id)
-    return files[skip : skip + limit]
+    return [
+        {k: v for k, v in f.items() if k not in ("file_path", "storage_key")}
+        for f in files[skip : skip + limit]
+    ]
 
 
 @router.post("/analyze-file", response_model=ChatResponse)
@@ -227,15 +283,25 @@ async def analyze_file(
         )
         
         prompt_text = build_prompt(prompt=f"Analyze this file: {file_meta['file_name']}", language=file_meta["language"], difficulty=request.difficulty if hasattr(request, 'difficulty') else "beginner", type="file_analysis", code=content)
+        sub = await get_user_subscription(current_user_id)
+        model_choice = request.model_name or ("qwen/qwen3.8-27b" if request.provider == "groq" else None)
+        locked_resp = _check_model_plan_or_403(current_user_id, model_choice, sub)
+        if locked_resp is not None:
+            return locked_resp
+        reservation, err_resp = await reserve_quota_or_429(
+            current_user_id, prompt_text, None, plan=sub["plan"], model_name=model_choice
+        )
+        if err_resp is not None:
+            return err_resp
         contents = [{"role": "user", "parts": [{"text": prompt_text}]}]
-        
-        # Use selected provider
-        if request.provider == "groq":
-            ai_response = await groq_service.generate([{"role": "user", "content": prompt_text}], model=request.model_name or "qwen/qwen3.8-27b")
-        elif request.provider == "openrouter":
-            ai_response = await openrouter_service.generate([{"role": "user", "content": prompt_text}], model=request.model_name or "meta-llama/llama-3.3-70b-instruct:free")
-        else:
-            ai_response = await gemini_service.generate(contents)
+        ai_response = ""
+        try:
+            if request.provider == "groq":
+                ai_response = await groq_service.generate([{"role": "user", "content": prompt_text}], model=model_choice)
+            else:
+                ai_response = await gemini_service.generate(contents)
+        finally:
+            await settle_quota(reservation, prompt_text=prompt_text, output_text=ai_response, plan=sub["plan"], model_name=model_choice)
         
         # Save AI message
         message_id = await chat_service.save_message(
@@ -299,14 +365,25 @@ async def debug_file(
         )
         
         prompt_text = build_prompt(prompt=f"Debug {file_meta['file_name']}: {request.error}", language=file_meta["language"], difficulty=request.difficulty if hasattr(request, 'difficulty') else "beginner", type="file_debug", code=content, error=request.error)
+        sub = await get_user_subscription(current_user_id)
+        model_choice = request.model_name or ("qwen/qwen3.8-27b" if request.provider == "groq" else None)
+        locked_resp = _check_model_plan_or_403(current_user_id, model_choice, sub)
+        if locked_resp is not None:
+            return locked_resp
+        reservation, err_resp = await reserve_quota_or_429(
+            current_user_id, prompt_text, None, plan=sub["plan"], model_name=model_choice
+        )
+        if err_resp is not None:
+            return err_resp
         contents = [{"role": "user", "parts": [{"text": prompt_text}]}]
-        
-        if request.provider == "groq":
-            ai_response = await groq_service.generate([{"role": "user", "content": prompt_text}], model=request.model_name or "qwen/qwen3.8-27b")
-        elif request.provider == "openrouter":
-            ai_response = await openrouter_service.generate([{"role": "user", "content": prompt_text}], model=request.model_name or "meta-llama/llama-3.3-70b-instruct:free")
-        else:
-            ai_response = await gemini_service.generate(contents)
+        ai_response = ""
+        try:
+            if request.provider == "groq":
+                ai_response = await groq_service.generate([{"role": "user", "content": prompt_text}], model=model_choice)
+            else:
+                ai_response = await gemini_service.generate(contents)
+        finally:
+            await settle_quota(reservation, prompt_text=prompt_text, output_text=ai_response, plan=sub["plan"], model_name=model_choice)
         
         message_id = await chat_service.save_message(
             chat_id=chat_id,
@@ -366,6 +443,16 @@ async def stream_analyze_file(payload: StreamFileAnalysisRequest, current_user_i
             code=content
         )
 
+        sub = await get_user_subscription(current_user_id)
+        locked_resp = _check_model_plan_or_403(current_user_id, payload.model_name, sub)
+        if locked_resp is not None:
+            return locked_resp
+        reservation, err_resp = await reserve_quota_or_429(
+            current_user_id, prompt_text, None, plan=sub["plan"], model_name=payload.model_name
+        )
+        if err_resp is not None:
+            return err_resp
+
         from app.services.llm_gateway import stream_with_failover
         return EventSourceResponse(
             stream_with_failover(
@@ -376,7 +463,10 @@ async def stream_analyze_file(payload: StreamFileAnalysisRequest, current_user_i
                 current_user_id=current_user_id,
                 chat_id=chat_id,
                 msg_type="file_analysis",
-                language=file_meta["language"]
+                language=file_meta["language"],
+                max_tokens=reservation.capped_max_tokens,
+                quota_reservation=reservation,
+                user_sub=sub,
             ),
             headers={"X-Accel-Buffering": "no"}
         )
@@ -422,6 +512,16 @@ async def stream_debug_file(payload: StreamFileDebugRequest, current_user_id: st
             error=error
         )
 
+        sub = await get_user_subscription(current_user_id)
+        locked_resp = _check_model_plan_or_403(current_user_id, payload.model_name, sub)
+        if locked_resp is not None:
+            return locked_resp
+        reservation, err_resp = await reserve_quota_or_429(
+            current_user_id, prompt_text, None, plan=sub["plan"], model_name=payload.model_name
+        )
+        if err_resp is not None:
+            return err_resp
+
         from app.services.llm_gateway import stream_with_failover
         return EventSourceResponse(
             stream_with_failover(
@@ -432,7 +532,10 @@ async def stream_debug_file(payload: StreamFileDebugRequest, current_user_id: st
                 current_user_id=current_user_id,
                 chat_id=chat_id,
                 msg_type="file_debug",
-                language=file_meta["language"]
+                language=file_meta["language"],
+                max_tokens=reservation.capped_max_tokens,
+                quota_reservation=reservation,
+                user_sub=sub,
             ),
             headers={"X-Accel-Buffering": "no"}
         )
@@ -466,7 +569,19 @@ async def generate_patch(request: PatchRequest, current_user_id: str = Depends(g
             error=request.issue,
         )
         from app.services.llm_gateway import generate_with_failover
-        patch = await generate_with_failover(prompt, preferred_provider="gemini")
+        sub = await get_user_subscription(current_user_id)
+        reservation, err_resp = await reserve_quota_or_429(
+            current_user_id, prompt, None, plan=sub["plan"]
+        )
+        if err_resp is not None:
+            return err_resp
+        patch = ""
+        try:
+            patch = await generate_with_failover(
+                prompt, preferred_provider="gemini", user_id=current_user_id, plan=sub["plan"]
+            )
+        finally:
+            await settle_quota(reservation, prompt_text=prompt, output_text=patch, plan=sub["plan"])
         
         return {"patch": patch, "file_name": file_meta["file_name"]}
     except HTTPException:
@@ -488,17 +603,27 @@ async def download_file(file_id: str, current_user_id: str = Depends(get_current
             raise HTTPException(status_code=403, detail="Not authorized to access this file")
             
         _require_safe_file(file_meta)
-        from fastapi.responses import FileResponse
+        from fastapi.responses import FileResponse, Response
+        from app.services.object_storage import object_storage
 
         raw_name = os.path.basename(file_meta.get("file_name") or file_meta["file_path"])
         safe_dl_name = re.sub(r'[^A-Za-z0-9._\-]', '_', raw_name) or "download"
+        dl_headers = {
+            "Content-Disposition": f'attachment; filename="{safe_dl_name}"',
+            "X-Content-Type-Options": "nosniff",
+        }
+        storage_key = file_meta.get("storage_key")
+        if storage_key and object_storage.is_remote_enabled and not os.path.isfile(file_meta["file_path"]):
+            blob = await object_storage.get_bytes(storage_key)
+            return Response(
+                content=blob,
+                media_type="application/octet-stream",
+                headers=dl_headers,
+            )
         return FileResponse(
             file_meta["file_path"],
             media_type="application/octet-stream",
-            headers={
-                "Content-Disposition": f'attachment; filename="{safe_dl_name}"',
-                "X-Content-Type-Options": "nosniff",
-            },
+            headers=dl_headers,
         )
     except HTTPException:
         raise

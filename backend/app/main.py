@@ -9,9 +9,9 @@ import os
 import asyncio
 from app.config import get_settings
 from app.database import connect_to_mongo, close_mongo_connection, get_db, get_database
-from app.routes.deps import get_current_user_id, hash_token
+from app.routes.deps import get_current_user_id, hash_token, require_admin as _require_admin
 from app.services.task_engine import task_engine
-from app.routes import chat, history, upload, auth, notifications, storage, execution, planning, sync, security, critic, editor, analytics, tools, support, collections, approvals
+from app.routes import agent, chat, history, upload, auth, notifications, storage, execution, planning, sync, security, critic, editor, analytics, tools, support, collections, approvals
 from app.services.socket_manager import manager as socket_manager
 from app.logging_config import setup_logging
 from app.middleware import ProductionSecurityMiddleware, RateLimitMiddleware
@@ -122,6 +122,9 @@ async def lifespan(app: FastAPI):
                         cid = data.get("chat_id")
                         ev = active_streams.get(cid) if cid else None
                         if ev is not None:
+                            if data.get("discard_partial"):
+                                from app.services.llm_gateway import _discard_on_cancel
+                                _discard_on_cancel.add(ev)
                             ev.set()
                     elif channel.startswith("notifications:user:"):
                         uid = channel.split("notifications:user:", 1)[1]
@@ -133,11 +136,11 @@ async def lifespan(app: FastAPI):
                 logger.warning("Redis pubsub listener stopped: %s", exc)
             finally:
                 try:
-                    await pubsub.close()
+                    await pubsub.aclose()
                 except Exception:
                     pass
                 try:
-                    await sub_client.close()
+                    await sub_client.aclose()
                 except Exception:
                     pass
 
@@ -145,15 +148,39 @@ async def lifespan(app: FastAPI):
         logger.info("✅ [STARTUP] Redis Pub/Sub cross-worker sync: ACTIVE")
 
     logger.info("🚀 [STARTUP] COMPLETE: Jinnling 2.0 — Collaborative Multi-Agent Engine ready.")
+
+    ngrok_tunnel = None
+    if settings.ENABLE_NGROK and not settings.is_production:
+        try:
+            from pyngrok import ngrok
+            if settings.NGROK_AUTH_TOKEN.strip():
+                ngrok.set_auth_token(settings.NGROK_AUTH_TOKEN.strip())
+            port = int(os.environ.get("PORT", 8000))
+            domain = settings.NGROK_DOMAIN.strip() or None
+            ngrok_tunnel = await asyncio.to_thread(ngrok.connect, port, proto="http", domain=domain)
+            pub_url = ngrok_tunnel.public_url
+            logger.info("🌐 [NGROK] Public URL: %s", pub_url)
+            logger.info("🌐 [NGROK] Flutter   : flutter run --dart-define=BASE_URL=%s", pub_url)
+        except Exception as exc:
+            logger.warning("⚠️ [NGROK] Tunnel failed to start (continuing locally): %s", exc)
+
     yield
     # Shutdown
     logger.info("🛑 [SHUTDOWN] Cleanup initiated.")
+    if ngrok_tunnel is not None:
+        try:
+            from pyngrok import ngrok
+            await asyncio.to_thread(ngrok.disconnect, ngrok_tunnel.public_url)
+        except Exception:
+            pass
     heartbeat_task.cancel()
     if redis_sub_task is not None:
         redis_sub_task.cancel()
     await task_engine.stop()
     from app.services.http_client import close_http_clients
     await close_http_clients()
+    from app.services.redis_service import redis_service
+    await redis_service.close()
     await close_mongo_connection()
     shutdown_tracing()
     logger.info("🛑 [SHUTDOWN] Finished.")
@@ -225,8 +252,8 @@ async def detailed_health_check():
 
 # ── Orchestration Dashboard APIs (Protected) ──
 @app.get("/api/orchestration/stats")
-async def orchestration_stats(current_user_id: str = Depends(get_current_user_id)):
-    """Live orchestration metrics for the cockpit."""
+async def orchestration_stats(current_user_id: str = Depends(_require_admin)):
+    """Live orchestration metrics for the cockpit (admin only)."""
     from app.services.orchestrator_service import orchestrator
     from app.services.agent_permissions import permission_manager
     from app.services.approval_gates import approval_gate_manager
@@ -234,21 +261,6 @@ async def orchestration_stats(current_user_id: str = Depends(get_current_user_id
     stats["permissions"] = permission_manager.get_stats()
     stats["approval_gates"] = approval_gate_manager.get_stats()
     return stats
-
-async def _require_admin(current_user_id: str = Depends(get_current_user_id)) -> str:
-    """Restrict global SOC/audit dashboards to staff/admin accounts."""
-    db = get_database()
-    user = await db.users.find_one({"_id": current_user_id}, {"email": 1, "role": 1})
-    role = str((user or {}).get("role") or "").strip().lower()
-    email = str((user or {}).get("email") or "").strip().lower()
-    admin_emails = {
-        e.strip().lower()
-        for e in (settings.SUPPORT_ADMIN_EMAILS or "").split(",")
-        if e.strip()
-    }
-    if role not in {"admin", "support", "staff"} and (not email or email not in admin_emails):
-        raise HTTPException(status_code=403, detail="Admin access required.")
-    return current_user_id
 
 
 @app.get("/api/orchestration/security")
@@ -311,6 +323,8 @@ app.add_middleware(
 )
 
 # Register routes
+app.include_router(agent.router)
+app.include_router(agent.plans_router)
 app.include_router(chat.router)
 app.include_router(history.router)
 app.include_router(upload.router)

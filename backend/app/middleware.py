@@ -20,26 +20,24 @@ class MemorySlidingWindow:
         clear_before = now - window
         
         with self.lock:
-            if key not in self.history:
-                self.history[key] = []
-                
-            # Filter out old requests
-            self.history[key] = [t for t in self.history[key] if t > clear_before]
-            
-            count = len(self.history[key])
-            
+            # ponytail: simple key cap prevents unbounded RAM growth under IP churn; Redis handles prod.
+            if len(self.history) > 5000:
+                stale = [k for k, ts in self.history.items() if not ts or ts[-1] <= clear_before]
+                for k in stale:
+                    del self.history[k]
+            bucket = [t for t in self.history.get(key, []) if t > clear_before]
+            self.history[key] = bucket
+            count = len(bucket)
+
             if count >= limit:
-                # Oldest score in history
-                oldest_score = self.history[key][0] if self.history[key] else now
+                oldest_score = bucket[0] if bucket else now
                 reset_seconds = int(max(0, window - (now - oldest_score)))
                 return True, 0, reset_seconds
-                
-            self.history[key].append(now)
-            remaining = limit - len(self.history[key])
-            
-            oldest_score = self.history[key][0]
+
+            bucket.append(now)
+            remaining = limit - len(bucket)
+            oldest_score = bucket[0]
             reset_seconds = int(max(0, window - (now - oldest_score)))
-            
             return False, remaining, reset_seconds
 
 memory_limiter = MemorySlidingWindow()
@@ -68,9 +66,15 @@ class RateLimitMiddleware:
             "/api/debug",
             "/api/explain",
             "/api/orchestrate",
+            "/api/transform",
+            "/api/critic",
+            "/api/execute",
+            "/api/ai/complete",
+            "/api/tools/web-search",
+            "/api/tools/transcribe",
             "/api/stream-analyze-file",
             "/api/stream-debug-file",
-            "/api/generate-patch"
+            "/api/generate-patch",
         }
 
         is_protected = False
@@ -113,12 +117,16 @@ class RateLimitMiddleware:
             else:
                 try:
                     from app.database import get_db
+                    from app.services.subscriptions import get_user_subscription
                     db = await get_db()
-                    user = await db.users.find_one({"_id": user_id})
-                    if user:
-                        tier = user.get("tier", "free")
-                        # Cache tier for 5 minutes (300 seconds)
-                        await redis_service.set(cache_key, tier, expire_seconds=300)
+                    sub = await get_user_subscription(user_id, db=db, settings=settings)
+                    if sub.get("plan") in ("pro", "max", "ultra"):
+                        tier = "premium"
+                    else:
+                        user = await db.users.find_one({"_id": user_id}, {"tier": 1})
+                        tier = (user or {}).get("tier", "free")
+                    # Cache tier for 5 minutes (300 seconds)
+                    await redis_service.set(cache_key, tier, expire_seconds=300)
                 except Exception as ex:
                     logger.error(f"Error resolving user tier in middleware: {ex}")
                     tier = "free"
@@ -219,7 +227,7 @@ class ProductionSecurityMiddleware:
                 )
                 headers["X-XSS-Protection"] = "1; mode=block"
                 headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-                headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=(), magnetometer=(), gyroscope=()"
+                headers["Permissions-Policy"] = "geolocation=(), microphone=(self), camera=(), magnetometer=(), gyroscope=()"
                 
                 process_time = time.time() - start_time
                 headers["X-Process-Time"] = str(process_time)

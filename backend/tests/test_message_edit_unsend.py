@@ -18,6 +18,8 @@ def _matches_msg(doc, query):
         if isinstance(v, dict):
             if "$ne" in v and doc.get(k) == v["$ne"]:
                 return False
+            if "$in" in v and doc.get(k) not in v["$in"]:
+                return False
             if "$gt" in v and not (doc.get(k) is not None and doc.get(k) > v["$gt"]):
                 return False
             if "$gte" in v and not (doc.get(k) is not None and doc.get(k) >= v["$gte"]):
@@ -233,3 +235,176 @@ def test_unauthorized_edit_and_unsend_rejected(chat_client):
     client, _, _, h2 = chat_client
     assert client.patch("/api/chats/c1/messages/u1", json={"content": "Hacked"}, headers=h2).status_code == 403
     assert client.delete("/api/chats/c1/messages/u1", headers=h2).status_code == 403
+
+
+def test_edit_and_unsend_handle_identical_timestamps(chat_client):
+    client, fake_db, h1, _ = chat_client
+    same_ts = datetime(2026, 1, 2, 10, 0, tzinfo=timezone.utc)
+    fake_db.messages.docs = [
+        {"message_id": "m1", "chat_id": "c1", "role": "user", "content": "Q1", "timestamp": same_ts},
+        {"message_id": "m2", "chat_id": "c1", "role": "ai", "content": "A1", "timestamp": same_ts},
+        {"message_id": "m3", "chat_id": "c1", "role": "user", "content": "Q2", "timestamp": same_ts},
+    ]
+    res = client.patch("/api/chats/c1/messages/m1", json={"content": "Q1 edited"}, headers=h1)
+    assert res.status_code == 200
+    assert res.json()["deleted_count"] == 2
+    msgs = client.get("/api/chats/c1/messages", headers=h1).json()["messages"]
+    assert [m["message_id"] for m in msgs] == ["m1"]
+
+
+def test_cancelled_edit_or_unsend_discards_partial_and_counts_tokens(chat_client, monkeypatch):
+    import json as _json
+    from unittest.mock import AsyncMock, MagicMock
+    from app.services import llm_gateway, provider_limits
+
+    _, fake_db, _, _ = chat_client
+    fake_db.messages.docs = []
+    res_obj = provider_limits.QuotaReservation(user_id="u1", reserved_tokens=100, capped_max_tokens=512)
+    fake_snap = {
+        "limit_reached": False,
+        "tokens_used": 10,
+        "tokens_limit": 100000,
+        "tokens_remaining": 99990,
+        "tokens_ratio": 0.0001,
+        "tokens_percent": 0,
+        "monthly_tokens_used": 10,
+        "monthly_tokens_limit": 1000000,
+        "monthly_limit_reached": False,
+        "window_hours": 5.0,
+        "window_started_at": None,
+        "reset_at": None,
+        "retry_after_seconds": None,
+        "deep_available": True,
+        "deep_min_tokens": 8000,
+    }
+    fake_store = MagicMock()
+    fake_store.settle.return_value = fake_snap
+    fake_store.get_snapshot.return_value = fake_snap
+    monkeypatch.setattr(llm_gateway, "agent_quota_store", fake_store)
+    monkeypatch.setattr(llm_gateway, "get_user_subscription", AsyncMock(return_value={"plan": "free"}))
+    monkeypatch.setattr("app.services.pg_settings.resolve_active_configuration", AsyncMock(return_value={}))
+    monkeypatch.setattr("app.services.semantic_cache.is_cache_eligible", lambda **kw: False)
+
+    async def _slow_stream(*a, **kw):
+        yield "partial answer chunk "
+        # Simulate unsend/edit cancel mid-stream
+        await llm_gateway.cancel_stream("c1", discard_partial=True)
+        yield "should not be saved"
+
+    monkeypatch.setattr(llm_gateway.gemini_service, "stream_generate", _slow_stream)
+    monkeypatch.setattr("app.services.redis_service.redis_service._redis", None)
+
+    async def _run():
+        events = []
+        async for ev in llm_gateway.stream_with_failover(
+            provider="gemini",
+            model_name=None,
+            prompt_text="hello world",
+            history=[],
+            current_user_id=fake_db.chats.docs[0]["user_id"],
+            chat_id="c1",
+            msg_type="generate",
+            language="python",
+            force_cloud=True,
+            quota_reservation=res_obj,
+            user_message_id="srv-u1",
+        ):
+            events.append(_json.loads(ev.data))
+        return events
+
+    events = asyncio.run(_run())
+    # First SSE event returns server user_message_id so frontend syncs immediately
+    assert events[0]["user_message_id"] == "srv-u1"
+    # Discarded stream must NOT save "[Generation stopped by user]" into DB
+    assert fake_db.messages.docs == []
+    # Tokens already generated MUST still be counted
+    assert fake_store.settle.called
+    call_kw = fake_store.settle.call_args.kwargs
+    assert call_kw["used_model"] is True
+    assert call_kw["actual_tokens"] > 0
+
+
+def test_stream_rejects_locked_model_without_saving_user_message(chat_client, monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.routes import chat as chat_route
+
+    client, fake_db, h1, _ = chat_client
+    fake_db.messages.docs = []
+    monkeypatch.setattr(chat_route, "get_user_subscription", AsyncMock(return_value={"plan": "free"}))
+    monkeypatch.setattr(chat_route, "is_model_allowed_for_plan", lambda model, plan, s: False)
+    monkeypatch.setattr(chat_route, "required_plan_for_model", lambda model, s: "pro")
+
+    resp = client.post(
+        "/api/stream",
+        json={
+            "user_id": fake_db.chats.docs[0]["user_id"],
+            "chat_id": "c1",
+            "prompt": "Locked test",
+            "provider": "openrouter",
+            "model_name": "locked-frontier-model",
+            "skip_save_user_message": True,
+        },
+        headers=h1,
+    )
+    assert resp.status_code == 403
+    assert resp.json()["locked"] is True
+    assert fake_db.messages.docs == []
+
+
+def test_old_stream_finally_does_not_evict_new_stream_cancel_event(chat_client, monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+    from app.services import llm_gateway, provider_limits
+
+    _, fake_db, _, _ = chat_client
+    uid = fake_db.chats.docs[0]["user_id"]
+    fake_snap = {
+        "limit_reached": False,
+        "tokens_used": 0,
+        "tokens_limit": 100000,
+        "tokens_remaining": 100000,
+        "tokens_ratio": 0.0,
+        "tokens_percent": 0,
+        "monthly_tokens_used": 0,
+        "monthly_tokens_limit": 1000000,
+        "monthly_limit_reached": False,
+        "window_hours": 5.0,
+        "window_started_at": None,
+        "reset_at": None,
+        "retry_after_seconds": None,
+        "deep_available": True,
+        "deep_min_tokens": 8000,
+    }
+    fake_store = MagicMock()
+    fake_store.settle.return_value = fake_snap
+    fake_store.get_snapshot.return_value = fake_snap
+    monkeypatch.setattr(llm_gateway, "agent_quota_store", fake_store)
+    monkeypatch.setattr(llm_gateway, "get_user_subscription", AsyncMock(return_value={"plan": "free"}))
+    monkeypatch.setattr("app.services.pg_settings.resolve_active_configuration", AsyncMock(return_value={}))
+    monkeypatch.setattr("app.services.semantic_cache.is_cache_eligible", lambda **kw: False)
+
+    new_ev = asyncio.Event()
+
+    async def _replace_and_cancel(*a, **kw):
+        # Simulate new stream registering before old stream finishes finally
+        llm_gateway.active_streams["c1"] = new_ev
+        yield "done"
+
+    monkeypatch.setattr(llm_gateway.gemini_service, "stream_generate", _replace_and_cancel)
+
+    async def _run():
+        async for _ in llm_gateway.stream_with_failover(
+            provider="gemini",
+            model_name=None,
+            prompt_text="hi",
+            history=[],
+            current_user_id=uid,
+            chat_id="c1",
+            msg_type="generate",
+            language="python",
+            force_cloud=True,
+            quota_reservation=provider_limits.QuotaReservation(user_id=uid, reserved_tokens=10, capped_max_tokens=64),
+        ):
+            pass
+
+    asyncio.run(_run())
+    assert llm_gateway.active_streams.get("c1") is new_ev

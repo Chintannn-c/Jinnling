@@ -10,9 +10,6 @@ from app.config import get_settings
 
 logger = logging.getLogger(__name__)
 
-# Removed passlib CryptContext due to bcrypt 4.0+ compatibility issues
-settings = get_settings()
-
 # Create a persistent session for Google public key retrieval to speed up verification
 _google_request_session = google_requests.Request()
 
@@ -38,6 +35,7 @@ def get_password_hash(password: str) -> str:
 
 def create_access_token(subject: Union[str, Any], expires_delta: timedelta = None) -> str:
     """Create a JWT access token."""
+    settings = get_settings()
     if expires_delta:
         expire = datetime.now(timezone.utc) + expires_delta
     else:
@@ -53,6 +51,7 @@ def create_access_token(subject: Union[str, Any], expires_delta: timedelta = Non
 
 async def verify_google_token(token: str) -> dict:
     """Verify a Google ID token asynchronously."""
+    settings = get_settings()
     try:
         # If no client ID is set, we can't verify
         if not settings.GOOGLE_CLIENT_ID and not settings.GOOGLE_CLIENT_ID_WEB:

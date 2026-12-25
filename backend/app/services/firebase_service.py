@@ -67,6 +67,8 @@ async def send_fcm_notification(
     title: str,
     body: str,
     data: Optional[dict[str, str]] = None,
+    *,
+    channel_id: str = "main_channel",
 ) -> Optional[str]:
     """Send a single FCM push notification. Returns message ID or None on failure."""
     if not token or not init_firebase():
@@ -76,6 +78,10 @@ async def send_fcm_notification(
     message = messaging.Message(
         notification=messaging.Notification(title=title, body=body),
         data={k: str(v) for k, v in (data or {}).items()},
+        android=messaging.AndroidConfig(
+            priority="high",
+            notification=messaging.AndroidNotification(channel_id=channel_id),
+        ),
         token=token,
     )
     try:

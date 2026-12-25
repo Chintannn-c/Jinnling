@@ -160,89 +160,83 @@ class SQLSettingsStore:
             conn.close()
 
     async def save_user_preferences(self, user_id: str, prefs: Dict[str, Any], device_id: str = "web_session") -> int:
-        """Persist config state and create a new audit trail history entry."""
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        try:
-            # Fetch existing state
-            cursor.execute("SELECT * FROM user_preferences WHERE user_id = ?", (user_id,))
-            row = cursor.fetchone()
-            
-            # Map dynamic schema updates
-            now_str = datetime.now(timezone.utc).isoformat()
-            if row:
-                # Merge new changes with existing parameters
-                temp = prefs.get("temperature", row["temperature"])
-                tokens = prefs.get("max_tokens", row["max_tokens"])
-                creat = prefs.get("creativity", row["creativity"])
-                stream = int(prefs.get("streaming", row["streaming"]))
-                auton = int(prefs.get("autonomous_mode", row["autonomous_mode"]))
-                debate = int(prefs.get("debate_mode", row["debate_mode"]))
-                rag = int(prefs.get("rag_context", row["rag_context"]))
-                memo_p = int(prefs.get("memory_persist", row["memory_persist"]))
-                memos = prefs.get("memories", row["memories"])
-                if not isinstance(memos, str):
-                    memos = json.dumps(memos)
+        """Persist config state and create a new audit trail history entry off the event loop."""
+        def _write() -> int:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                cursor.execute("SELECT * FROM user_preferences WHERE user_id = ?", (user_id,))
+                row = cursor.fetchone()
+                now_str = datetime.now(timezone.utc).isoformat()
+                if row:
+                    temp = prefs.get("temperature", row["temperature"])
+                    tokens = prefs.get("max_tokens", row["max_tokens"])
+                    creat = prefs.get("creativity", row["creativity"])
+                    stream = int(prefs.get("streaming", row["streaming"]))
+                    auton = int(prefs.get("autonomous_mode", row["autonomous_mode"]))
+                    debate = int(prefs.get("debate_mode", row["debate_mode"]))
+                    rag = int(prefs.get("rag_context", row["rag_context"]))
+                    memo_p = int(prefs.get("memory_persist", row["memory_persist"]))
+                    memos = prefs.get("memories", row["memories"])
+                    if not isinstance(memos, str):
+                        memos = json.dumps(memos)
+                    cursor.execute("""
+                        UPDATE user_preferences SET
+                            temperature = ?, max_tokens = ?, creativity = ?,
+                            streaming = ?, autonomous_mode = ?, debate_mode = ?,
+                            rag_context = ?, memory_persist = ?, memories = ?,
+                            updated_at = ?
+                        WHERE user_id = ?
+                    """, (temp, tokens, creat, stream, auton, debate, rag, memo_p, memos, now_str, user_id))
+                else:
+                    temp = prefs.get("temperature", 0.7)
+                    tokens = prefs.get("max_tokens", 4096)
+                    creat = prefs.get("creativity", 0.7)
+                    stream = int(prefs.get("streaming", 1))
+                    auton = int(prefs.get("autonomous_mode", 0))
+                    debate = int(prefs.get("debate_mode", 0))
+                    rag = int(prefs.get("rag_context", 1))
+                    memo_p = int(prefs.get("memory_persist", 0))
+                    memos = prefs.get("memories", "[]")
+                    if not isinstance(memos, str):
+                        memos = json.dumps(memos)
+                    cursor.execute("""
+                        INSERT INTO user_preferences (
+                            user_id, temperature, max_tokens, creativity,
+                            streaming, autonomous_mode, debate_mode,
+                            rag_context, memory_persist, memories, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (user_id, temp, tokens, creat, stream, auton, debate, rag, memo_p, memos, now_str))
 
+                cursor.execute("SELECT COALESCE(MAX(version), 0) + 1 AS next_ver FROM settings_audit_logs WHERE user_id = ?", (user_id,))
+                version = cursor.fetchone()["next_ver"]
+                snapshot = {
+                    "temperature": temp,
+                    "max_tokens": tokens,
+                    "creativity": creat,
+                    "streaming": bool(stream),
+                    "autonomous_mode": bool(auton),
+                    "debate_mode": bool(debate),
+                    "rag_context": bool(rag),
+                    "memory_persist": bool(memo_p),
+                    "memories": json.loads(memos) if isinstance(memos, str) else memos,
+                }
                 cursor.execute("""
-                    UPDATE user_preferences SET
-                        temperature = ?, max_tokens = ?, creativity = ?,
-                        streaming = ?, autonomous_mode = ?, debate_mode = ?,
-                        rag_context = ?, memory_persist = ?, memories = ?,
-                        updated_at = ?
-                    WHERE user_id = ?
-                """, (temp, tokens, creat, stream, auton, debate, rag, memo_p, memos, now_str, user_id))
-            else:
-                # Create a fresh settings profile
-                temp = prefs.get("temperature", 0.7)
-                tokens = prefs.get("max_tokens", 4096)
-                creat = prefs.get("creativity", 0.7)
-                stream = int(prefs.get("streaming", 1))
-                auton = int(prefs.get("autonomous_mode", 0))
-                debate = int(prefs.get("debate_mode", 0))
-                rag = int(prefs.get("rag_context", 1))
-                memo_p = int(prefs.get("memory_persist", 0))
-                memos = prefs.get("memories", "[]")
-                if not isinstance(memos, str):
-                    memos = json.dumps(memos)
+                    INSERT INTO settings_audit_logs (user_id, version, modifier_device, configuration_snapshot, timestamp)
+                    VALUES (?, ?, ?, ?, ?)
+                """, (user_id, version, device_id, json.dumps(snapshot), now_str))
+                conn.commit()
+                logger.info(f"💾 [AUDIT-TRAIL] Settings Version {version} committed successfully for user {user_id}.")
+                return version
+            except Exception as e:
+                conn.rollback()
+                logger.error(f"❌ [SQL-SETTINGS-STORE] Save Error: {e}")
+                raise e
+            finally:
+                conn.close()
 
-                cursor.execute("""
-                    INSERT INTO user_preferences (
-                        user_id, temperature, max_tokens, creativity,
-                        streaming, autonomous_mode, debate_mode,
-                        rag_context, memory_persist, memories, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (user_id, temp, tokens, creat, stream, auton, debate, rag, memo_p, memos, now_str))
-
-            # --- VERSION AUDIT SNAPSHOT LOG ---
-            cursor.execute("SELECT COUNT(*) as count FROM settings_audit_logs WHERE user_id = ?", (user_id,))
-            version = cursor.fetchone()["count"] + 1
-
-            snapshot = {
-                "temperature": temp,
-                "max_tokens": tokens,
-                "creativity": creat,
-                "streaming": bool(stream),
-                "autonomous_mode": bool(auton),
-                "debate_mode": bool(debate),
-                "rag_context": bool(rag),
-                "memory_persist": bool(memo_p),
-                "memories": json.loads(memos) if isinstance(memos, str) else memos
-            }
-
-            cursor.execute("""
-                INSERT INTO settings_audit_logs (user_id, version, modifier_device, configuration_snapshot, timestamp)
-                VALUES (?, ?, ?, ?, ?)
-            """, (user_id, version, device_id, json.dumps(snapshot), now_str))
-
-            conn.commit()
-            logger.info(f"💾 [AUDIT-TRAIL] Settings Version {version} committed successfully for user {user_id}.")
-            return version
-        except Exception as e:
-            logger.error(f"❌ [SQL-SETTINGS-STORE] Save Error: {e}")
-            raise e
-        finally:
-            conn.close()
+        return await asyncio.to_thread(_write)
 
     async def get_user_preferences(self, user_id: str) -> Dict[str, Any]:
         """Fetch user preferences off the event loop, setting defaults if missing."""
@@ -287,76 +281,97 @@ class SQLSettingsStore:
 
         return await asyncio.to_thread(_query)
 
-    async def save_session_override(self, session_key: str, user_id: str, overrides: Dict[str, Any]):
-        """Persist a dynamic overrides dictionary for a specific chat scope."""
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        try:
-            cursor.execute("""
-                INSERT INTO temporary_session_overrides (session_key, user_id, override_config, expires_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(session_key) DO UPDATE SET
-                    override_config = excluded.override_config,
-                    expires_at = excluded.expires_at
-            """, (session_key, user_id, json.dumps(overrides), datetime.now(timezone.utc).isoformat()))
-            conn.commit()
-            logger.info(f"🔄 [SESSION-OVERRIDE] Override applied to scope: {session_key}")
-        finally:
-            conn.close()
+    async def save_session_override(self, session_key: str, user_id: str, overrides: Dict[str, Any], ttl_seconds: int = 86400):
+        """Persist a dynamic overrides dictionary for a specific chat scope with expiry."""
+        from datetime import timedelta
+
+        def _write():
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            try:
+                expires = (datetime.now(timezone.utc) + timedelta(seconds=max(60, ttl_seconds))).isoformat()
+                cursor.execute("""
+                    INSERT INTO temporary_session_overrides (session_key, user_id, override_config, expires_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(session_key) DO UPDATE SET
+                        override_config = excluded.override_config,
+                        expires_at = excluded.expires_at
+                """, (session_key, user_id, json.dumps(overrides), expires))
+                conn.commit()
+                logger.info(f"🔄 [SESSION-OVERRIDE] Override applied to scope: {session_key}")
+            finally:
+                conn.close()
+
+        await asyncio.to_thread(_write)
 
     async def get_session_override(self, session_key: str) -> Dict[str, Any]:
-        """Fetch override parameters for a specific chat session off the event loop."""
+        """Fetch non-expired override parameters for a specific chat session off the event loop."""
         def _query() -> Dict[str, Any]:
             conn = self._get_connection()
             cursor = conn.cursor()
             try:
-                cursor.execute("SELECT override_config FROM temporary_session_overrides WHERE session_key = ?", (session_key,))
+                cursor.execute("SELECT override_config, expires_at FROM temporary_session_overrides WHERE session_key = ?", (session_key,))
                 row = cursor.fetchone()
-                if row:
-                    return json.loads(row["override_config"])
-                return {}
+                if not row:
+                    return {}
+                exp = row["expires_at"]
+                if exp:
+                    try:
+                        exp_dt = datetime.fromisoformat(exp)
+                        if exp_dt.tzinfo is None:
+                            exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+                        if exp_dt <= datetime.now(timezone.utc):
+                            return {}
+                    except ValueError:
+                        pass
+                return json.loads(row["override_config"])
             finally:
                 conn.close()
 
         return await asyncio.to_thread(_query)
 
     async def get_audit_trail(self, user_id: str) -> List[Dict[str, Any]]:
-        """Fetch complete historical log changes list."""
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        try:
-            cursor.execute("""
-                SELECT version, modifier_device, timestamp, configuration_snapshot
-                FROM settings_audit_logs
-                WHERE user_id = ?
-                ORDER BY version DESC
-            """, (user_id,))
-            rows = cursor.fetchall()
-            logs = []
-            for r in rows:
-                logs.append({
-                    "version": r["version"],
-                    "device": r["modifier_device"],
-                    "timestamp": r["timestamp"],
-                    "config": json.loads(r["configuration_snapshot"])
-                })
-            return logs
-        finally:
-            conn.close()
+        """Fetch complete historical log changes list off the event loop."""
+        def _query() -> List[Dict[str, Any]]:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            try:
+                cursor.execute("""
+                    SELECT version, modifier_device, timestamp, configuration_snapshot
+                    FROM settings_audit_logs
+                    WHERE user_id = ?
+                    ORDER BY version DESC
+                """, (user_id,))
+                return [
+                    {
+                        "version": r["version"],
+                        "device": r["modifier_device"],
+                        "timestamp": r["timestamp"],
+                        "config": json.loads(r["configuration_snapshot"]),
+                    }
+                    for r in cursor.fetchall()
+                ]
+            finally:
+                conn.close()
+
+        return await asyncio.to_thread(_query)
 
     async def delete_user_data(self, user_id: str) -> None:
         """Delete all SQL-backed preferences and audit rows for a deleted account."""
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        try:
-            cursor.execute("DELETE FROM user_preferences WHERE user_id = ?", (user_id,))
-            cursor.execute("DELETE FROM ai_orchestration_configs WHERE user_id = ?", (user_id,))
-            cursor.execute("DELETE FROM device_preferences WHERE user_id = ?", (user_id,))
-            cursor.execute("DELETE FROM temporary_session_overrides WHERE user_id = ?", (user_id,))
-            cursor.execute("DELETE FROM settings_audit_logs WHERE user_id = ?", (user_id,))
-            conn.commit()
-        finally:
-            conn.close()
+        def _delete():
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            try:
+                cursor.execute("DELETE FROM user_preferences WHERE user_id = ?", (user_id,))
+                cursor.execute("DELETE FROM ai_orchestration_configs WHERE user_id = ?", (user_id,))
+                cursor.execute("DELETE FROM device_preferences WHERE user_id = ?", (user_id,))
+                cursor.execute("DELETE FROM temporary_session_overrides WHERE user_id = ?", (user_id,))
+                cursor.execute("DELETE FROM settings_audit_logs WHERE user_id = ?", (user_id,))
+                conn.commit()
+            finally:
+                conn.close()
+
+        await asyncio.to_thread(_delete)
 
 # Export singleton global instance
 settings_store = SQLSettingsStore()
@@ -403,3 +418,43 @@ async def resolve_active_configuration(
             logger.info(f"🎛️ [INHERITANCE] Resolved merging context with active overrides: {chat_overrides}")
 
     return config
+
+
+async def apply_user_settings(
+    prompt_text: str,
+    user_id: str,
+    chat_id: Optional[str] = None,
+    *,
+    temperature: Optional[float] = None,
+    max_tokens: Optional[int] = None,
+) -> tuple[str, Optional[float], Optional[int], str]:
+    """Single shared settings hydrator for chat routes and llm_gateway."""
+    import re
+
+    try:
+        ai_settings = await resolve_active_configuration(user_id, chat_id)
+    except Exception as dbe:
+        logger.warning(f"SQL layered settings resolution failed: {dbe}")
+        ai_settings = {}
+
+    pinned_memories_text = ""
+    if ai_settings:
+        if ai_settings.get("temperature") is not None:
+            temperature = float(ai_settings["temperature"])
+        if ai_settings.get("max_tokens") is not None:
+            max_tokens = int(ai_settings["max_tokens"])
+        if ai_settings.get("memory_persist", False):
+            pinned = [
+                m for m in ai_settings.get("memories", [])
+                if m.get("pinned") is True and not m.get("encrypted")
+            ]
+            if pinned:
+                pinned_memories_text = "\n\n[STRICT USER COGNITIVE MEMORIES & STYLE GUIDELINES]:\n" + "".join(
+                    f"- {pm.get('text')}\n" for pm in pinned
+                )
+                prompt_text += pinned_memories_text
+        if not ai_settings.get("rag_context", True):
+            prompt_text = re.sub(r"--- FILE ATTACHED:.*?\n.*?(?=\n--- FILE ATTACHED:|\Z)", "", prompt_text, flags=re.DOTALL)
+            prompt_text = re.sub(r"--- FILE:.*?\n.*?(?=\n--- FILE:|\Z)", "", prompt_text, flags=re.DOTALL)
+
+    return prompt_text, temperature, max_tokens, pinned_memories_text

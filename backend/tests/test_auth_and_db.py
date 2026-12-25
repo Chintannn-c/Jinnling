@@ -144,6 +144,8 @@ def isolated_auth_client(monkeypatch):
 
     monkeypatch.setattr(app_main, "connect_to_mongo", _noop)
     monkeypatch.setattr(app_main, "close_mongo_connection", _noop)
+    monkeypatch.setattr(auth_route.redis_service, "connect", _noop)
+    monkeypatch.setattr(auth_route.redis_service, "_redis", None)
     monkeypatch.setattr(app_main.task_engine, "start", lambda num_workers=3: _noop())
     monkeypatch.setattr(app_main.task_engine, "stop", _noop)
     monkeypatch.setattr(app_main.socket_manager, "send_heartbeat", _noop)

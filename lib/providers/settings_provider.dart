@@ -31,9 +31,6 @@ class SettingsProvider extends ChangeNotifier {
   // ── API Key Vault (Encrypted/Hidden) ──
   String _geminiApiKey = '';
   String _groqApiKey = '';
-  String _openrouterApiKey = '';
-  String _githubApiKey = '';
-  String _mistralApiKey = '';
 
   // ── Editor Settings ──
   int _selectedFont = 0;
@@ -75,9 +72,6 @@ class SettingsProvider extends ChangeNotifier {
   // Getters ─ API Keys
   String get geminiApiKey => _geminiApiKey;
   String get groqApiKey => _groqApiKey;
-  String get openrouterApiKey => _openrouterApiKey;
-  String get githubApiKey => _githubApiKey;
-  String get mistralApiKey => _mistralApiKey;
 
   // Getters ─ Editor Settings
   static const List<String> editorFonts = [
@@ -163,9 +157,6 @@ class SettingsProvider extends ChangeNotifier {
     // Load API keys from secure storage, with a SharedPreferences fallback for migration.
     _geminiApiKey = await _readApiKey('gemini', prefs);
     _groqApiKey = await _readApiKey('groq', prefs);
-    _openrouterApiKey = await _readApiKey('openrouter', prefs);
-    _githubApiKey = await _readApiKey('github', prefs);
-    _mistralApiKey = await _readApiKey('mistral', prefs);
 
     // Load Editor settings
     _selectedFont = prefs.getInt('${_prefixEditor}selected_font') ?? 0;
@@ -257,18 +248,6 @@ class SettingsProvider extends ChangeNotifier {
       case 'groq':
         _groqApiKey = value;
         await _writeApiKey('groq', value);
-        break;
-      case 'openrouter':
-        _openrouterApiKey = value;
-        await _writeApiKey('openrouter', value);
-        break;
-      case 'github':
-        _githubApiKey = value;
-        await _writeApiKey('github', value);
-        break;
-      case 'mistral':
-        _mistralApiKey = value;
-        await _writeApiKey('mistral', value);
         break;
     }
     notifyListeners();

@@ -8,6 +8,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'code_editor.dart';
 import 'code_execution_panel.dart';
+import '../config/languages.dart';
 import '../providers/chat_provider.dart';
 import '../theme/app_palette.dart';
 
@@ -30,6 +31,9 @@ class CodePanel extends StatefulWidget {
 class _CodePanelState extends State<CodePanel> {
   WebViewController? _webController;
   bool _isPreviewReady = false;
+  String? _languageOverride;
+
+  String get _activeLanguage => _languageOverride ?? widget.language;
 
   @override
   void initState() {
@@ -42,6 +46,9 @@ class _CodePanelState extends State<CodePanel> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.code != widget.code || oldWidget.isDark != widget.isDark) {
       _initPreview();
+    }
+    if (oldWidget.language != widget.language) {
+      _languageOverride = null;
     }
   }
 
@@ -77,30 +84,11 @@ class _CodePanelState extends State<CodePanel> {
     }
   }
 
-  String _getFileExtension(String lang) {
-    switch (lang.toLowerCase()) {
-      case 'python':
-        return 'py';
-      case 'javascript':
-      case 'js':
-        return 'js';
-      case 'typescript':
-      case 'ts':
-        return 'ts';
-      case 'html':
-        return 'html';
-      case 'css':
-        return 'css';
-      case 'dart':
-        return 'dart';
-      default:
-        return 'txt';
-    }
-  }
+  String _getFileExtension(String lang) => AppLanguages.primaryExtension(lang);
 
   Future<void> _handleDownload(BuildContext context) async {
     try {
-      final ext = _getFileExtension(widget.language);
+      final ext = _getFileExtension(_activeLanguage);
       if (kIsWeb) {
         final uri = Uri.parse(
           'data:text/plain;charset=utf-8,${Uri.encodeComponent(widget.code)}',
@@ -190,9 +178,9 @@ class _CodePanelState extends State<CodePanel> {
   Widget _buildCodeArea(AppPalette palette) {
     return CodeEditor(
       code: widget.code,
-      language: widget.language,
+      language: _activeLanguage,
       isDark: widget.isDark,
-      draftKey: 'code_panel_${widget.language}',
+      draftKey: 'code_panel_$_activeLanguage',
     );
   }
 
@@ -303,12 +291,45 @@ class _CodePanelState extends State<CodePanel> {
         children: [
           Icon(Icons.terminal_rounded, size: 17, color: palette.muted),
           const SizedBox(width: 8),
-          Text(
-            widget.language.toLowerCase(),
-            style: GoogleFonts.jetBrainsMono(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-              color: palette.text,
+          PopupMenuButton<String>(
+            tooltip: 'Change language',
+            color: palette.surface,
+            onSelected: (id) {
+              setState(() => _languageOverride = id);
+              context.read<ChatProvider>().setLanguage(id);
+            },
+            itemBuilder: (_) => [
+              for (final lang in AppLanguages.all)
+                PopupMenuItem<String>(
+                  value: lang.id,
+                  height: 36,
+                  child: Text(
+                    lang.name,
+                    style: GoogleFonts.inter(
+                      fontSize: 12.5,
+                      fontWeight: AppLanguages.find(_activeLanguage)?.id == lang.id
+                          ? FontWeight.w600
+                          : FontWeight.w400,
+                      color: AppLanguages.find(_activeLanguage)?.id == lang.id
+                          ? palette.accent
+                          : palette.text,
+                    ),
+                  ),
+                ),
+            ],
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  AppLanguages.displayName(_activeLanguage),
+                  style: GoogleFonts.jetBrainsMono(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: palette.text,
+                  ),
+                ),
+                Icon(Icons.arrow_drop_down_rounded, size: 16, color: palette.muted),
+              ],
             ),
           ),
           const Spacer(),
@@ -343,20 +364,22 @@ class _CodePanelState extends State<CodePanel> {
       ),
       child: Row(
         children: [
-          _buildActionChip(
-            palette: palette,
-            label: 'Run',
-            icon: Icons.play_arrow_rounded,
-            color: palette.accent,
-            onTap: () => _showExecutionPanel(context),
-          ),
-          const SizedBox(width: 8),
+          if (AppLanguages.canExecute(_activeLanguage)) ...[
+            _buildActionChip(
+              palette: palette,
+              label: 'Run',
+              icon: Icons.play_arrow_rounded,
+              color: palette.accent,
+              onTap: () => _showExecutionPanel(context),
+            ),
+            const SizedBox(width: 8),
+          ],
           _buildActionChip(
             palette: palette,
             label: 'Fix',
             icon: Icons.bug_report_outlined,
             color: palette.danger,
-            onTap: () => cp.fixCode(widget.code, widget.language),
+            onTap: () => cp.fixCode(widget.code, _activeLanguage),
           ),
         ],
       ),
@@ -369,7 +392,7 @@ class _CodePanelState extends State<CodePanel> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (context) =>
-          CodeExecutionPanel(initialCode: widget.code, language: widget.language),
+          CodeExecutionPanel(initialCode: widget.code, language: _activeLanguage),
     );
   }
 

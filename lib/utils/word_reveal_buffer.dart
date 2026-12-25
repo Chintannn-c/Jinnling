@@ -5,7 +5,7 @@ import 'dart:async';
 class WordRevealBuffer {
   WordRevealBuffer({
     required this.onEmit,
-    this.stepInterval = const Duration(milliseconds: 35),
+    this.stepInterval = const Duration(milliseconds: 50),
     this.maxUnbrokenChars = 24,
   });
 
@@ -44,7 +44,7 @@ class WordRevealBuffer {
 
   /// Smoothly finish revealing every remaining buffered word, with a bounded
   /// total drain time so very long replies never stall completion.
-  Future<void> drain({Duration maxWait = const Duration(milliseconds: 450)}) {
+  Future<void> drain({Duration maxWait = const Duration(milliseconds: 120)}) {
     markStreamEnded();
     if (_cancelled || _pending.isEmpty) {
       return Future.value();
@@ -146,12 +146,12 @@ class WordRevealBuffer {
     _drainTimer = null;
   }
 
-  /// Keep reveal cadence smooth even on fast bursts so the entire reply animates.
+  /// Keep reveal cadence smooth while draining fast bursts without lagging behind.
   int _computeBatchSize(String buffer) {
     final backlog = _estimateWordCount(buffer);
-    if (backlog > 60) return 4;
-    if (backlog > 30) return 4;
-    if (backlog > 12) return 2;
+    if (backlog > 80) return 16;
+    if (backlog > 30) return 8;
+    if (backlog > 12) return 4;
     return 1;
   }
 

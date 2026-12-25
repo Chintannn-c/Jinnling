@@ -119,8 +119,6 @@ class _StubSettingsProvider extends ChangeNotifier implements SettingsProvider {
   @override
   String get groqApiKey => '';
   @override
-  String get openrouterApiKey => '';
-  @override
   double get temperature => 0.7;
   @override
   double get maxTokens => 2048;

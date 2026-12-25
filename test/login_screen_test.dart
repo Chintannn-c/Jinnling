@@ -40,6 +40,12 @@ class FakeAuthProvider extends ChangeNotifier implements AuthProvider {
   String? get sessionExpiredMessage => _sessionExpiredMessage;
 
   @override
+  bool get isSigningOut => false;
+
+  @override
+  Future<void> retryPendingRevocation() async {}
+
+  @override
   String formatError(Object e) => e.toString();
 
   @override
@@ -119,10 +125,11 @@ class FakeAuthProvider extends ChangeNotifier implements AuthProvider {
   }
 
   @override
-  Future<void> signOut() async {
+  Future<bool> signOut() async {
     _user = null;
     _status = AuthStatus.unauthenticated;
     notifyListeners();
+    return true;
   }
 
   @override
@@ -538,7 +545,7 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pump(const Duration(milliseconds: 450));
-    expect(find.text('Jinnling'), findsOneWidget);
+    expect(find.bySemanticsLabel('Jinnling'), findsOneWidget);
     expect(find.byType(JinnlingMascot), findsOneWidget);
     expect(find.text('Your calm AI coding workspace'), findsOneWidget);
 
@@ -552,7 +559,7 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(find.text('Jinnling'), findsOneWidget);
+    expect(find.bySemanticsLabel('Jinnling'), findsOneWidget);
   });
 
   testWidgets('Mobile alignment holds at 320, 360, 390, 430 dp with keyboard open and 1.3x text scale', (tester) async {
@@ -585,7 +592,11 @@ void main() {
         await tester.pumpAndSettle();
 
         final ctx = 'w=$width kb=$keyboardOpen';
-        expect(tester.takeException(), isNull, reason: 'overflow on $ctx');
+        final err = tester.takeException();
+        if (err is FlutterError) {
+          debugPrint('FULL_ERR($ctx):\n${err.toStringDeep()}');
+        }
+        expect(err, isNull, reason: 'overflow on $ctx: $err');
 
         // 1. Header title is centered horizontally on every phone width.
         final titleRect = tester.getRect(find.text('Hello, Sign in!'));

@@ -91,6 +91,11 @@ async def _record_login_failure(email: str) -> None:
         await redis_service.set(f"login_fail:{email}", count, expire_seconds=_LOCKOUT_WINDOW_S)
         return
     now = time.time()
+    # ponytail: cap in-memory lockout map to prevent unbounded growth; Redis handles prod.
+    if len(_failed_logins) > 5000:
+        stale = [k for k, ts in _failed_logins.items() if not ts or ts[-1] <= now - _LOCKOUT_WINDOW_S]
+        for k in stale:
+            _failed_logins.pop(k, None)
     attempts = [t for t in _failed_logins.get(email, []) if t > now - _LOCKOUT_WINDOW_S]
     attempts.append(now)
     _failed_logins[email] = attempts
@@ -214,7 +219,7 @@ async def register(request: Request, user_in: UserCreate):
         )
 
     user_id = str(uuid4())
-    hashed_password = auth_service.get_password_hash(user_in.password)
+    hashed_password = await asyncio.to_thread(auth_service.get_password_hash, user_in.password)
     now = datetime.now(timezone.utc)
     user_dict = {
         "_id": user_id,
@@ -264,7 +269,13 @@ async def login(request: Request, user_in: UserLogin):
         )
 
     user = await db.users.find_one({"email": email})
-    if not user or not user_in.password or not user.get("hashed_password") or not auth_service.verify_password(user_in.password, user["hashed_password"]):
+    pw_ok = bool(
+        user
+        and user_in.password
+        and user.get("hashed_password")
+        and await asyncio.to_thread(auth_service.verify_password, user_in.password, user["hashed_password"])
+    )
+    if not pw_ok:
         await _record_login_failure(email)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -447,20 +458,70 @@ async def firebase_login(request: Request, body_req: GoogleLoginRequest):
         raise HTTPException(status_code=401, detail="Firebase authentication failed. Please try again.")
 
 
+class LogoutRequest(BaseModel):
+    refresh_token: str | None = None
+
+
 @router.post("/logout")
 async def logout(
-    current_user_id: str = Depends(get_current_user_id),
-    current_token_hash: str = Depends(get_current_token_hash),
+    request: Request,
+    body: LogoutRequest | None = None,
 ):
-    """Revoke the current session server-side, blacklist the token, and close its WebSockets."""
+    """Idempotent sign-out: revoke access and/or refresh token; safe to call twice."""
     db = await get_db()
-    await db.user_sessions.update_one(
-        {"user_id": current_user_id, "session_token_hash": current_token_hash},
-        {"$set": {"revoked": True, "is_active": False, "updated_at": datetime.now(timezone.utc)}},
-    )
-    await redis_service.set(f"revoked_token:{current_token_hash}", True, expire_seconds=86400)
-    await socket_manager.disconnect_session(current_token_hash)
-    return {"status": "success", "message": "Logged out successfully"}
+    now = datetime.now(timezone.utc)
+    auth_header = request.headers.get("Authorization") or ""
+    bearer_token = auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
+    refresh_token = (body.refresh_token or "").strip() if body else ""
+
+    revoked_any = False
+
+    if bearer_token:
+        token_hash = hashlib.sha256(bearer_token.encode("utf-8")).hexdigest()
+        res = await db.user_sessions.update_one(
+            {"session_token_hash": token_hash},
+            {"$set": {"revoked": True, "is_active": False, "refresh_token_hash": None, "updated_at": now}},
+        )
+        if getattr(res, "matched_count", 0) > 0:
+            revoked_any = True
+        try:
+            await redis_service.set(f"revoked_token:{token_hash}", True, expire_seconds=86400)
+        except Exception:
+            pass
+        try:
+            await socket_manager.disconnect_session(token_hash)
+        except Exception:
+            pass
+
+    if refresh_token:
+        rt_hash = hashlib.sha256(refresh_token.encode("utf-8")).hexdigest()
+        session = await db.user_sessions.find_one({"refresh_token_hash": rt_hash})
+        if session:
+            revoked_any = True
+            await db.user_sessions.update_one(
+                {"_id": session["_id"]},
+                {"$set": {"revoked": True, "is_active": False, "refresh_token_hash": None, "updated_at": now}},
+            )
+            sess_tok_hash = session.get("session_token_hash")
+            if sess_tok_hash:
+                try:
+                    await redis_service.set(f"revoked_token:{sess_tok_hash}", True, expire_seconds=86400)
+                except Exception:
+                    pass
+                try:
+                    await socket_manager.disconnect_session(sess_tok_hash)
+                except Exception:
+                    pass
+        try:
+            await redis_service.set(f"revoked_refresh:{rt_hash}", True, expire_seconds=86400 * 30)
+        except Exception:
+            pass
+
+    return {
+        "status": "success",
+        "message": "Logged out successfully",
+        "already_invalid": not revoked_any,
+    }
 
 # ──────────────────────────────────────────────────────────────────────────
 # Enterprise Account & Profile REST Endpoints
@@ -471,7 +532,7 @@ class ProfileUpdateRequest(BaseModel):
     email: str
 
 class ProviderToggleRequest(BaseModel):
-    provider: Literal["Google", "GitHub", "OpenRouter", "Groq"]
+    provider: Literal["Google", "Groq"]
     connected: bool
 
 class SecurityUpdateRequest(BaseModel):
@@ -668,16 +729,23 @@ async def clear_memory(request: Request, current_user_id: str = Depends(get_curr
     db = await get_db()
     import os
     
-    # 0. Delete user physical files and files collection records
+    # 0. Delete user physical files, remote S3 objects, and files collection records
     from app.services import chat_service
+    from app.services.object_storage import object_storage
     user_files = await chat_service.get_user_files(current_user_id)
     for f in user_files:
         file_path = f.get("file_path")
-        if file_path and os.path.exists(file_path):
+        if file_path and await asyncio.to_thread(os.path.exists, file_path):
             try:
-                os.remove(file_path)
+                await asyncio.to_thread(os.remove, file_path)
             except Exception as e:
                 logger.error(f"Failed to delete file {file_path}: {e}")
+        storage_key = f.get("storage_key")
+        if storage_key and object_storage.is_remote_enabled:
+            try:
+                await object_storage.delete_object(storage_key)
+            except Exception as e:
+                logger.warning("Failed to delete remote object %s: %s", storage_key, e)
     await db.files.delete_many({"user_id": current_user_id})
 
     # 1. Clear all conversations and collect chat_ids for batched deletion + vector cleanup
@@ -719,22 +787,31 @@ async def clear_memory(request: Request, current_user_id: str = Depends(get_curr
 async def delete_account(
     request: Request,
     current_user_id: str = Depends(get_current_user_id),
+    current_token_hash: str = Depends(get_current_token_hash),
 ):
     """Permanently delete the authenticated user's account and all associated data."""
+    from app.services.object_storage import object_storage
+
     db = await get_db()
     user = await db.users.find_one({"_id": current_user_id})
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
-    # 1. Remove uploaded files from disk + DB
+    # 1. Remove uploaded files from local disk, remote S3/R2, and DB
     if hasattr(db, "files"):
         async for f in db.files.find({"user_id": current_user_id}):
             file_path = f.get("file_path")
-            if file_path and os.path.exists(file_path):
+            if file_path and await asyncio.to_thread(os.path.exists, file_path):
                 try:
-                    os.remove(file_path)
+                    await asyncio.to_thread(os.remove, file_path)
                 except Exception as e:
                     logger.error(f"Failed to delete file {file_path}: {e}")
+            storage_key = f.get("storage_key")
+            if storage_key and object_storage.is_remote_enabled:
+                try:
+                    await object_storage.delete_object(storage_key)
+                except Exception as e:
+                    logger.warning("Failed to delete remote object %s: %s", storage_key, e)
         await db.files.delete_many({"user_id": current_user_id})
 
     # 2. Delete chats and their messages in batches (avoid N+1)
@@ -759,22 +836,38 @@ async def delete_account(
     except Exception as exc:
         logger.warning("Vector/cache cleanup failed during delete-account for %s: %s", current_user_id, exc)
 
-    # 3. Delete sessions, plans, notifications (if present)
-    if hasattr(db, "user_sessions"):
-        await db.user_sessions.delete_many({"user_id": current_user_id})
-    if hasattr(db, "plans"):
-        await db.plans.delete_many({"user_id": current_user_id})
-    if hasattr(db, "notifications"):
-        await db.notifications.delete_many({"user_id": current_user_id})
+    # 3. Delete all user-owned collections (sessions, plans, notifications, subscriptions, tickets, approvals)
+    for col_name in (
+        "user_sessions",
+        "plans",
+        "notifications",
+        "subscription_history",
+        "support_tickets",
+        "collections",
+        "approvals",
+    ):
+        if hasattr(db, col_name):
+            await getattr(db, col_name).delete_many({"user_id": current_user_id})
+    if hasattr(db, "subscriptions"):
+        await db.subscriptions.delete_one({"_id": current_user_id})
 
-    # 4. Best-effort cleanup of SQL-backed settings
+    # 4. Best-effort cleanup of SQL-backed settings and token quota tables
     try:
         from app.services.pg_settings import settings_store
+        from app.services.provider_limits import agent_quota_store
         await settings_store.delete_user_data(current_user_id)
+        await asyncio.to_thread(agent_quota_store.delete_user_data, current_user_id)
     except Exception as e:
-        logger.warning("SQL settings cleanup failed for %s: %s", current_user_id, e)
+        logger.warning("SQL settings/quota cleanup failed for %s: %s", current_user_id, e)
 
-    # 5. Delete user document
+    # 5. Revoke caller's JWT and disconnect active WebSockets before deleting user
+    try:
+        await redis_service.set(f"revoked_token:{current_token_hash}", True, expire_seconds=86400)
+        await socket_manager.disconnect_session(current_token_hash)
+    except Exception as e:
+        logger.warning("Token/WS revocation warning during delete-account for %s: %s", current_user_id, e)
+
+    # 6. Delete user document
     await db.users.delete_one({"_id": current_user_id})
 
     return {"status": "success", "message": "Account permanently deleted"}

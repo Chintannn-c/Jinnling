@@ -6,7 +6,6 @@ import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import '../../config/api_config.dart';
 import '../../providers/auth_provider.dart';
-import '../../providers/settings_provider.dart';
 import '../../theme/app_palette.dart';
 import '../../widgets/design/app_primitives.dart';
 import '../../widgets/settings/settings_toggle.dart';
@@ -31,12 +30,9 @@ class _AccountPageState extends State<AccountPage> {
 
   Map<String, dynamic> _connections = {
     'Google': true,
-    'GitHub': false,
-    'OpenRouter': true,
     'Groq': true,
   };
   Map<String, dynamic> _usage = {'used': 0, 'limit': 0};
-  bool _showKeyPanel = false;
 
   @override
   void initState() {
@@ -838,7 +834,6 @@ class _AccountPageState extends State<AccountPage> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final sp = context.watch<SettingsProvider>();
     final initial = _fullName.isNotEmpty ? _fullName[0].toUpperCase() : 'U';
 
     return AppScaffold(
@@ -954,7 +949,6 @@ class _AccountPageState extends State<AccountPage> {
                 const AppSectionLabel('Security'),
                 SettingsToggle(
                   label: 'Two-factor authentication',
-                  subtitle: 'Require email OTP verification on sign in',
                   icon: Icons.mark_email_read_outlined,
                   value: _twoFactor,
                   onChanged: _setupTwoFactor,
@@ -962,76 +956,10 @@ class _AccountPageState extends State<AccountPage> {
                 ),
                 SettingsToggle(
                   label: 'Biometric lock',
-                  subtitle: 'Preference saved (device prompt requires local_auth)',
                   icon: Icons.fingerprint_rounded,
                   value: _biometric,
                   onChanged: (v) => _updateSecuritySettings(_twoFactor, v),
                   accentColor: palette.accent,
-                ),
-
-                const AppSectionLabel('Custom API keys'),
-                AppCard(
-                  padding: EdgeInsets.zero,
-                  child: Column(
-                    children: [
-                      InkWell(
-                        onTap: () =>
-                            setState(() => _showKeyPanel = !_showKeyPanel),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 14,
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(Icons.vpn_key_outlined,
-                                  size: 18, color: palette.accent),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Text(
-                                  'Provider API keys',
-                                  style: GoogleFonts.inter(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w500,
-                                    color: palette.text,
-                                  ),
-                                ),
-                              ),
-                              Icon(
-                                _showKeyPanel
-                                    ? Icons.expand_less_rounded
-                                    : Icons.expand_more_rounded,
-                                color: palette.muted,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      if (_showKeyPanel) ...[
-                        Divider(
-                            height: 1, thickness: 1, color: palette.border),
-                        _apiKeyStatusRow(
-                          palette,
-                          'Gemini',
-                          sp.geminiApiKey.isNotEmpty,
-                        ),
-                        Divider(
-                            height: 1, thickness: 1, color: palette.border),
-                        _apiKeyStatusRow(
-                          palette,
-                          'Groq',
-                          sp.groqApiKey.isNotEmpty,
-                        ),
-                        Divider(
-                            height: 1, thickness: 1, color: palette.border),
-                        _apiKeyStatusRow(
-                          palette,
-                          'OpenRouter',
-                          sp.openrouterApiKey.isNotEmpty,
-                        ),
-                      ],
-                    ],
-                  ),
                 ),
 
                 const AppSectionLabel('Privacy & data'),
@@ -1154,30 +1082,6 @@ class _AccountPageState extends State<AccountPage> {
             ),
           ],
         ),
-      ),
-    );
-  }
-
-  Widget _apiKeyStatusRow(
-    AppPalette palette,
-    String provider,
-    bool configured,
-  ) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              provider,
-              style: GoogleFonts.inter(fontSize: 13, color: palette.text),
-            ),
-          ),
-          AppPill(
-            label: configured ? 'Custom' : 'Server default',
-            color: configured ? palette.accent : palette.muted,
-          ),
-        ],
       ),
     );
   }

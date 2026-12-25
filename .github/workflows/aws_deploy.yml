@@ -1,0 +1,124 @@
+name: Jinnling AWS Deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      deploy_backend:
+        description: 'Build & push backend to ECR and update ECS service'
+        type: boolean
+        default: true
+      deploy_frontend:
+        description: 'Build Flutter web and deploy to S3 + CloudFront'
+        type: boolean
+        default: true
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+  ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY || 'jinnling-backend' }}
+  ECS_CLUSTER: ${{ vars.ECS_CLUSTER || 'jinnling-cluster' }}
+  ECS_SERVICE: ${{ vars.ECS_SERVICE || 'jinnling-backend-service' }}
+  WEB_S3_BUCKET: ${{ vars.WEB_S3_BUCKET }}
+  CLOUDFRONT_DISTRIBUTION_ID: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}
+  API_BASE_URL: ${{ vars.API_BASE_URL }}
+
+jobs:
+  deploy-backend-ecr-ecs:
+    name: Deploy Backend (ECR -> ECS)
+    runs-on: ubuntu-latest
+    if: ${{ inputs.deploy_backend }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build, verify no leaked secrets, and push image to ECR
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          IMAGE_URI="$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+          docker build -t "$IMAGE_URI" ./backend
+          # Fail fast if any private credential file slipped into the image layer
+          if docker run --rm --entrypoint sh "$IMAGE_URI" -c 'test -f /app/firebase-service-account.json -o -f /app/.env'; then
+            echo "::error::Secret file found inside Docker image! Check backend/.dockerignore."
+            exit 1
+          fi
+          docker push "$IMAGE_URI"
+          echo "image_uri=$IMAGE_URI" >> "$GITHUB_OUTPUT"
+
+      - name: Trigger ECS rolling deployment (latest task def with updated image)
+        env:
+          IMAGE_URI: ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
+        run: |
+          aws ecs describe-task-definition --task-definition "$ECS_SERVICE" \
+            --query 'taskDefinition' > task-def.json
+          python3 -c "
+          import json
+          td = json.load(open('task-def.json'))
+          for k in ('taskDefinitionArn','revision','status','requiresAttributes','compatibilities','registeredAt','registeredBy'):
+              td.pop(k, None)
+          td['containerDefinitions'][0]['image'] = '$IMAGE_URI'
+          json.dump(td, open('new-task-def.json', 'w'))
+          "
+          NEW_ARN=$(aws ecs register-task-definition --cli-input-json file://new-task-def.json \
+            --query 'taskDefinition.taskDefinitionArn' --output text)
+          aws ecs update-service --cluster "$ECS_CLUSTER" --service "$ECS_SERVICE" \
+            --task-definition "$NEW_ARN" --force-new-deployment
+
+  deploy-frontend-s3-cloudfront:
+    name: Deploy Frontend (S3 + CloudFront)
+    runs-on: ubuntu-latest
+    if: ${{ inputs.deploy_frontend }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate required vars
+        run: |
+          if [ -z "$API_BASE_URL" ] || [ -z "$WEB_S3_BUCKET" ]; then
+            echo "::error::Set repository variables API_BASE_URL (https://...) and WEB_S3_BUCKET."
+            exit 1
+          fi
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+
+      - name: Build Flutter Web (release)
+        run: |
+          flutter pub get
+          flutter build web --release --base-href "/" \
+            --dart-define=BASE_URL="$API_BASE_URL"
+
+      - name: Configure AWS Credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Sync assets to S3 (long cache for static, no-cache for entrypoints)
+        run: |
+          aws s3 sync build/web "s3://$WEB_S3_BUCKET" --delete \
+            --exclude "index.html" --exclude "flutter_bootstrap.js" --exclude "flutter_service_worker.js" --exclude "version.json" \
+            --cache-control "public,max-age=31536000,immutable"
+          aws s3 cp build/web/index.html "s3://$WEB_S3_BUCKET/index.html" --cache-control "no-cache,no-store,must-revalidate"
+          aws s3 cp build/web/flutter_bootstrap.js "s3://$WEB_S3_BUCKET/flutter_bootstrap.js" --cache-control "no-cache,no-store,must-revalidate"
+          aws s3 cp build/web/version.json "s3://$WEB_S3_BUCKET/version.json" --cache-control "no-cache,no-store,must-revalidate"
+
+      - name: Invalidate CloudFront cache
+        if: ${{ env.CLOUDFRONT_DISTRIBUTION_ID != '' }}
+        run: |
+          aws cloudfront create-invalidation \
+            --distribution-id "$CLOUDFRONT_DISTRIBUTION_ID" \
+            --paths "/index.html" "/flutter_bootstrap.js" "/version.json"

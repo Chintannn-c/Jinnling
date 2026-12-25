@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from app.services import llm_gateway, openrouter_service
+from app.services import llm_gateway
 from app.services.openai_compat import sanitize_openai_messages
 from app.services.task_engine import TaskEngine, TaskState
 
@@ -20,13 +20,6 @@ def test_sanitize_openai_messages_maps_ai_and_unknown_roles():
         {"role": "user", "content": "123"},
         {"role": "system", "content": "sys"},
     ]
-
-
-def test_openrouter_free_model_list_deduplicated_and_blocks_paid():
-    assert len(openrouter_service.FREE_MODELS) == len(set(openrouter_service.FREE_MODELS))
-    assert openrouter_service.validate_free_model("meta-llama/llama-3.3-70b-instruct:free") is True
-    with pytest.raises(ValueError, match="FREE"):
-        openrouter_service.validate_free_model("openai/gpt-4o")
 
 
 @pytest.mark.asyncio

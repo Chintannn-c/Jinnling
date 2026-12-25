@@ -187,10 +187,18 @@ async def test_branch_chat_copies_prefix_without_mutating_parent(monkeypatch):
     res = await chat_service.branch_chat("c1", "m2", "u1")
     assert res["copied_messages"] == 2
     assert res["parent_chat_id"] == "c1"
+    assert res["title"] == "↳ Root"
+    branch_doc = next(d for d in db.chats.docs if d["chat_id"] == res["chat_id"])
+    assert branch_doc["message_count"] == 2
     orig_msgs = [d for d in db.messages.docs if d["chat_id"] == "c1"]
     branch_msgs = [d for d in db.messages.docs if d["chat_id"] == res["chat_id"]]
     assert len(orig_msgs) == 3
     assert len(branch_msgs) == 2
+
+    # Nested branch does not stack prefixes or "(branch)" suffixes
+    nested_msg_id = branch_msgs[0]["message_id"]
+    res2 = await chat_service.branch_chat(res["chat_id"], nested_msg_id, "u1")
+    assert res2["title"] == "↳ Root"
 
     with pytest.raises(PermissionError):
         await chat_service.branch_chat("c1", "m2", "other_user")

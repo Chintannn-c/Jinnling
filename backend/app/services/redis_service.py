@@ -134,7 +134,10 @@ class RedisService:
 
     async def close(self):
         if self._redis:
-            await self._redis.close()
+            try:
+                await self._redis.aclose()
+            finally:
+                self._redis = None
 
 # Global instance
 redis_service = RedisService()

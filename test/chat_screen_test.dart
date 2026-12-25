@@ -178,10 +178,6 @@ class FakeSettingsProvider extends ChangeNotifier implements SettingsProvider {
   @override
   String get groqApiKey => '';
   @override
-  String get openrouterApiKey => '';
-  @override
-  String get githubApiKey => '';
-  @override
   String get mistralApiKey => '';
   @override
   double get temperature => 0.7;
@@ -307,7 +303,7 @@ void main() {
       await tester.pump();
 
       // Empty state shows calm greeting without starter prompt chips
-      expect(find.text('Ask me anything...'), findsOneWidget);
+      expect(find.text('How can I Help you ?'), findsOneWidget);
       expect(find.byType(ActionChip), findsNothing);
 
       // Enter text in composer TextField and submit

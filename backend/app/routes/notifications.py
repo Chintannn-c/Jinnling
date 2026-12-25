@@ -2,7 +2,7 @@ import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.database import get_db
 from app.limiter import limiter
@@ -178,3 +178,43 @@ async def send_test_notification(
         severity="info",
     )
     return {"status": "success", **result}
+
+
+class FcmTokenRequest(BaseModel):
+    token: str = Field(..., min_length=16, max_length=4096)
+
+
+@router.post("/fcm-token")
+async def register_fcm_token(
+    body: FcmTokenRequest,
+    current_user_id: str = Depends(get_current_user_id),
+):
+    """Register an FCM device token for the authenticated user (reassigned if previously on another account)."""
+    db = await get_db()
+    tok = body.token.strip()
+    if not tok:
+        raise HTTPException(status_code=400, detail="Empty FCM token.")
+    # Prevent cross-account notification leakage on shared devices.
+    await db.users.update_many(
+        {"_id": {"$ne": current_user_id}, "fcm_tokens": tok},
+        {"$pull": {"fcm_tokens": tok}},
+    )
+    await db.users.update_one(
+        {"_id": current_user_id},
+        {"$addToSet": {"fcm_tokens": tok}, "$set": {"updated_at": datetime.now(timezone.utc)}},
+    )
+    return {"status": "success"}
+
+
+@router.delete("/fcm-token")
+async def unregister_fcm_token(
+    body: FcmTokenRequest,
+    current_user_id: str = Depends(get_current_user_id),
+):
+    """Remove an FCM device token on logout."""
+    db = await get_db()
+    await db.users.update_one(
+        {"_id": current_user_id},
+        {"$pull": {"fcm_tokens": body.token.strip()}},
+    )
+    return {"status": "success"}

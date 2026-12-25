@@ -6,6 +6,7 @@ import 'package:flutter_highlight/themes/atom-one-dark.dart';
 import 'package:flutter_highlight/themes/atom-one-light.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
+import '../config/languages.dart';
 import '../providers/chat_provider.dart';
 import '../theme/app_palette.dart';
 import 'code_execution_panel.dart';
@@ -34,7 +35,18 @@ class _CodeBlockState extends State<CodeBlock> {
   bool _showCritique = false;
   bool _copied = false;
   bool? _wrapOverride;
+  String? _languageOverride;
   Timer? _copiedTimer;
+
+  String get _activeLanguage => _languageOverride ?? widget.language;
+
+  @override
+  void didUpdateWidget(covariant CodeBlock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.language != widget.language) {
+      _languageOverride = null;
+    }
+  }
 
   static final Map<int, Map<String, TextStyle>> _themeCache = {};
 
@@ -77,8 +89,8 @@ class _CodeBlockState extends State<CodeBlock> {
         ? const EdgeInsets.symmetric(horizontal: 10, vertical: 10)
         : const EdgeInsets.symmetric(horizontal: 14, vertical: 12);
     final bgColor = palette.codeSurface;
-    final langDisplay =
-        widget.language.isNotEmpty ? widget.language.toLowerCase() : 'code';
+    final activeLang = _activeLanguage;
+    final langDisplay = AppLanguages.displayName(activeLang);
     final displayCode = widget.code.trimRight();
     final highlightTheme = _resolveHighlightTheme(widget.isDark, palette.text);
 
@@ -103,12 +115,49 @@ class _CodeBlockState extends State<CodeBlock> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  langDisplay,
-                  style: GoogleFonts.jetBrainsMono(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                    color: palette.muted,
+                PopupMenuButton<String>(
+                  tooltip: 'Change language',
+                  color: palette.surface,
+                  onSelected: (id) {
+                    setState(() => _languageOverride = id);
+                    context.read<ChatProvider>().setLanguage(id);
+                  },
+                  itemBuilder: (_) => [
+                    for (final lang in AppLanguages.all)
+                      PopupMenuItem<String>(
+                        value: lang.id,
+                        height: 36,
+                        child: Text(
+                          lang.name,
+                          style: GoogleFonts.inter(
+                            fontSize: 12.5,
+                            fontWeight: AppLanguages.find(activeLang)?.id == lang.id
+                                ? FontWeight.w600
+                                : FontWeight.w400,
+                            color: AppLanguages.find(activeLang)?.id == lang.id
+                                ? palette.accent
+                                : palette.text,
+                          ),
+                        ),
+                      ),
+                  ],
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        langDisplay,
+                        style: GoogleFonts.jetBrainsMono(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: palette.muted,
+                        ),
+                      ),
+                      Icon(
+                        Icons.arrow_drop_down_rounded,
+                        size: 16,
+                        color: palette.muted,
+                      ),
+                    ],
                   ),
                 ),
                 Row(
@@ -137,7 +186,7 @@ class _CodeBlockState extends State<CodeBlock> {
                           if (chatProvider.getCritique(widget.code) == null) {
                             chatProvider.critiqueCode(
                               widget.code,
-                              widget.language,
+                              activeLang,
                             );
                           }
                         }
@@ -148,13 +197,8 @@ class _CodeBlockState extends State<CodeBlock> {
                       padding: const EdgeInsets.all(6),
                       color: _showCritique ? palette.accent : palette.muted,
                     ),
-                    // Run button (only for supported languages)
-                    if ([
-                      'python',
-                      'javascript',
-                      'js',
-                      'java',
-                    ].contains(widget.language.toLowerCase()))
+                    // Run button (strictly matches backend sandbox support)
+                    if (AppLanguages.canExecute(activeLang))
                       IconButton(
                         onPressed: () {
                           showModalBottomSheet(
@@ -163,7 +207,7 @@ class _CodeBlockState extends State<CodeBlock> {
                             backgroundColor: Colors.transparent,
                             builder: (context) => CodeExecutionPanel(
                               initialCode: widget.code,
-                              language: widget.language,
+                              language: activeLang,
                             ),
                           );
                         },
@@ -231,7 +275,7 @@ class _CodeBlockState extends State<CodeBlock> {
                           )
                         : HighlightView(
                             displayCode,
-                            language: _mapLanguage(widget.language),
+                            language: AppLanguages.highlightId(activeLang),
                             theme: highlightTheme,
                             padding: EdgeInsets.zero,
                             textStyle: GoogleFonts.jetBrainsMono(
@@ -254,7 +298,7 @@ class _CodeBlockState extends State<CodeBlock> {
                           )
                         : HighlightView(
                             displayCode,
-                            language: _mapLanguage(widget.language),
+                            language: AppLanguages.highlightId(activeLang),
                             theme: highlightTheme,
                             padding: EdgeInsets.zero,
                             textStyle: GoogleFonts.jetBrainsMono(
@@ -281,7 +325,7 @@ class _CodeBlockState extends State<CodeBlock> {
                     critique: critique ?? {},
                     isLoading: isLoading,
                     onReanalyze: () {
-                      chatProvider.critiqueCode(widget.code, widget.language);
+                      chatProvider.critiqueCode(widget.code, activeLang);
                     },
                   ),
                 );
@@ -290,20 +334,5 @@ class _CodeBlockState extends State<CodeBlock> {
         ],
       ),
     );
-  }
-
-  /// Map common language names to highlight.js identifiers.
-  String _mapLanguage(String lang) {
-    final map = {
-      'c++': 'cpp',
-      'c#': 'csharp',
-      'shell': 'bash',
-      'sh': 'bash',
-      'js': 'javascript',
-      'ts': 'typescript',
-      'py': 'python',
-      'rb': 'ruby',
-    };
-    return map[lang.toLowerCase()] ?? lang.toLowerCase();
   }
 }

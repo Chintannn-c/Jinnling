@@ -270,5 +270,21 @@ async def emit_notification(
     except Exception as e:
         logger.debug("WebSocket broadcast skipped: %s", e)
 
+    fcm_sent = 0
+    if settings.get("push", True):
+        fcm_tokens = [t for t in (user.get("fcm_tokens") or []) if isinstance(t, str) and t]
+        if fcm_tokens:
+            from app.services.firebase_service import send_fcm_notification
+            channel_id = "main_channel" if settings.get("sound", True) else "silent_channel"
+            fcm_data = {
+                "id": serialized["id"],
+                "channel": channel,
+                "severity": severity,
+                "timestamp": serialized["timestamp"],
+            }
+            for tok in fcm_tokens:
+                if await send_fcm_notification(tok, title, message, fcm_data, channel_id=channel_id):
+                    fcm_sent += 1
+
     webhook_results = await dispatch_webhooks(settings, serialized, client=http_client)
-    return {"delivered": True, "notification": serialized, "webhooks": webhook_results}
+    return {"delivered": True, "notification": serialized, "webhooks": webhook_results, "fcm_sent": fcm_sent}

@@ -10,6 +10,13 @@ from typing import AsyncGenerator, Callable, Optional
 from app.prompts.templates import SYSTEM_INSTRUCTION
 from app.services import http_client as _http_client
 from app.services.llm_logger import log_llm_call
+from app.services.provider_limits import (
+    ProviderRateLimitError,
+    ProviderRequestError,
+    mark_model_unavailable,
+    parse_duration_seconds,
+    sanitize_error_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -46,13 +53,18 @@ async def stream_openai_compat(
     error_prefix: Optional[str] = None,
     validator: Optional[Callable[[str], object]] = None,
     timeout: float = 60.0,
+    raise_on_error: bool = False,
+    on_response: Optional[Callable[..., None]] = None,
 ) -> AsyncGenerator[str, None]:
     """Stream tokens from any OpenAI-compatible `/chat/completions` endpoint."""
     if validator is not None:
         validator(model)
 
     if not api_key:
-        yield missing_key_message or f"[Error: {display_name} API Key is missing in .env]"
+        msg = missing_key_message or f"[Error: {display_name} API Key is missing in .env]"
+        if raise_on_error:
+            raise ProviderRequestError(provider, msg, status_code=None)
+        yield msg
         return
 
     prepared = sanitize_openai_messages(messages) if sanitize else list(messages)
@@ -83,20 +95,56 @@ async def stream_openai_compat(
     t0 = time.perf_counter()
     reported_model = None
     in_tok = out_tok = tot_tok = None
+    output_chars = 0
+    prompt_chars = sum(len(str(m.get("content", ""))) for m in full_messages)
+    resp_headers = None
+    emitted_any = False
     try:
         client = _http_client.get_http_client(timeout)
         async with client.stream("POST", url, headers=headers, json=payload) as response:
+            resp_headers = getattr(response, "headers", None)
             if response.status_code != 200:
                 body = await response.aread()
                 decoded = body.decode("utf-8", errors="ignore")
+                safe_err = sanitize_error_text(decoded, secrets_to_mask=(api_key,))
                 log_llm_call(
                     provider=provider,
                     model_requested=model,
                     elapsed_s=time.perf_counter() - t0,
                     status="error",
                     status_code=response.status_code,
-                    error=decoded[:80],
+                    error=safe_err[:80],
                 )
+                if on_response is not None:
+                    on_response(
+                        status_code=response.status_code,
+                        headers=resp_headers,
+                        model=model,
+                        total_tokens=None,
+                        tokens_estimated=False,
+                        error_message=safe_err,
+                    )
+                if raise_on_error:
+                    if response.status_code == 429:
+                        retry_s = None
+                        if resp_headers and hasattr(resp_headers, "get"):
+                            retry_s = parse_duration_seconds(
+                                resp_headers.get("retry-after")
+                                or resp_headers.get("Retry-After")
+                            )
+                        raise ProviderRateLimitError(
+                            provider,
+                            f"{display_name} rate limited (429): {safe_err}",
+                            retry_after_seconds=retry_s,
+                            status_code=429,
+                        )
+                    if response.status_code == 404:
+                        mark_model_unavailable(model, f"HTTP 404: {safe_err[:80]}")
+                    raise ProviderRequestError(
+                        provider,
+                        f"{display_name} API returned {response.status_code}: {safe_err}",
+                        status_code=response.status_code,
+                    )
                 yield f"[Error: {display_name} API returned {response.status_code} - {decoded}]"
                 return
 
@@ -130,8 +178,21 @@ async def stream_openai_compat(
                     continue
                 content = (choices[0].get("delta") or {}).get("content") or ""
                 if content and (not strip_empty_chunks or content.strip()):
+                    emitted_any = True
+                    output_chars += len(content)
                     yield content
 
+        est = tot_tok is None
+        final_tokens = tot_tok if tot_tok is not None else max(1, (prompt_chars + output_chars) // 4)
+        if on_response is not None:
+            on_response(
+                status_code=200,
+                headers=resp_headers,
+                model=reported_model or model,
+                total_tokens=final_tokens,
+                tokens_estimated=est,
+                error_message=None,
+            )
         log_llm_call(
             provider=provider,
             model_requested=model,
@@ -142,17 +203,31 @@ async def stream_openai_compat(
             elapsed_s=time.perf_counter() - t0,
             status="ok",
         )
+    except (ProviderRateLimitError, ProviderRequestError):
+        raise
     except Exception as exc:
+        safe_exc = sanitize_error_text(str(exc), secrets_to_mask=(api_key,))
         log_llm_call(
             provider=provider,
             model_requested=model,
             model_reported=reported_model,
             elapsed_s=time.perf_counter() - t0,
             status="error",
-            error=str(exc),
+            error=safe_exc,
         )
+        if on_response is not None:
+            on_response(
+                status_code=None,
+                headers=resp_headers,
+                model=reported_model or model,
+                total_tokens=None,
+                tokens_estimated=False,
+                error_message=safe_exc,
+            )
+        if raise_on_error and not emitted_any:
+            raise ProviderRequestError(provider, safe_exc) from exc
         prefix = error_prefix or ""
-        yield f"[Error: {prefix}{str(exc)}]"
+        yield f"[Error: {prefix}{safe_exc}]"
 
 
 async def generate_openai_compat(
@@ -169,6 +244,7 @@ async def generate_openai_compat(
     missing_key_message: Optional[str] = None,
     validator: Optional[Callable[[str], object]] = None,
     timeout: float = 60.0,
+    on_response: Optional[Callable[..., None]] = None,
 ) -> str:
     """Non-streaming completion from any OpenAI-compatible `/chat/completions` endpoint."""
     if validator is not None:
@@ -192,40 +268,75 @@ async def generate_openai_compat(
     if max_tokens is not None:
         payload["max_tokens"] = max_tokens
 
+    prompt_chars = sum(len(str(m.get("content", ""))) for m in full_messages)
     t0 = time.perf_counter()
     try:
         client = _http_client.get_http_client(timeout)
         response = await client.post(url, headers=headers, json=payload)
+        resp_headers = getattr(response, "headers", None)
         if response.status_code != 200:
+            safe_err = sanitize_error_text(response.text, secrets_to_mask=(api_key,))
             log_llm_call(
                 provider=provider,
                 model_requested=model,
                 elapsed_s=time.perf_counter() - t0,
                 status="error",
                 status_code=response.status_code,
-                error=response.text[:80],
+                error=safe_err[:80],
             )
+            if on_response is not None:
+                on_response(
+                    status_code=response.status_code,
+                    headers=resp_headers,
+                    model=model,
+                    total_tokens=None,
+                    tokens_estimated=False,
+                    error_message=safe_err,
+                )
             return f"[Error: {display_name} API returned {response.status_code} - {response.text}]"
 
         data = response.json()
         usage = data.get("usage") or {}
+        content = data["choices"][0]["message"].get("content", "")
+        tot_tok = usage.get("total_tokens")
+        est = tot_tok is None
+        final_tokens = tot_tok if tot_tok is not None else max(1, (prompt_chars + len(content)) // 4)
+        if on_response is not None:
+            on_response(
+                status_code=200,
+                headers=resp_headers,
+                model=data.get("model") or model,
+                total_tokens=final_tokens,
+                tokens_estimated=est,
+                error_message=None,
+            )
         log_llm_call(
             provider=provider,
             model_requested=model,
             model_reported=data.get("model"),
             input_tokens=usage.get("prompt_tokens"),
             output_tokens=usage.get("completion_tokens"),
-            total_tokens=usage.get("total_tokens"),
+            total_tokens=tot_tok,
             elapsed_s=time.perf_counter() - t0,
             status="ok",
         )
-        return data["choices"][0]["message"].get("content", "")
+        return content
     except Exception as exc:
+        safe_exc = sanitize_error_text(str(exc), secrets_to_mask=(api_key,))
         log_llm_call(
             provider=provider,
             model_requested=model,
             elapsed_s=time.perf_counter() - t0,
             status="error",
-            error=str(exc),
+            error=safe_exc,
         )
-        return f"[Error: {str(exc)}]"
+        if on_response is not None:
+            on_response(
+                status_code=None,
+                headers=None,
+                model=model,
+                total_tokens=None,
+                tokens_estimated=False,
+                error_message=safe_exc,
+            )
+        return f"[Error: {safe_exc}]"

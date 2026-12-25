@@ -110,7 +110,10 @@ async def get_storage_usage(current_user_id: str = Depends(get_current_user_id))
 
 @router.delete("/storage/uploads")
 async def delete_user_uploads(current_user_id: str = Depends(get_current_user_id)):
-    """Delete only the authenticated user's uploaded files (disk + db.files)."""
+    """Delete only the authenticated user's uploaded files (disk + S3/R2 + db.files)."""
+    import asyncio
+    from app.services.object_storage import object_storage
+
     db = await get_db()
     user = await db.users.find_one({"_id": current_user_id})
     if not user:
@@ -121,11 +124,17 @@ async def delete_user_uploads(current_user_id: str = Depends(get_current_user_id
         async for f in db.files.find({"user_id": current_user_id}):
             deleted_count += 1
             fp = f.get("file_path")
-            if fp and os.path.exists(fp):
+            if fp and await asyncio.to_thread(os.path.exists, fp):
                 try:
-                    os.remove(fp)
+                    await asyncio.to_thread(os.remove, fp)
                 except OSError as e:
                     logger.warning("Failed to remove upload %s: %s", fp, e)
+            storage_key = f.get("storage_key")
+            if storage_key and object_storage.is_remote_enabled:
+                try:
+                    await object_storage.delete_object(storage_key)
+                except Exception as e:
+                    logger.warning("Failed to remove remote object %s: %s", storage_key, e)
         await db.files.delete_many({"user_id": current_user_id})
         try:
             from app.services.indexer_service import indexer

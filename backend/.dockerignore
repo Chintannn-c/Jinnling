@@ -13,3 +13,6 @@ tests/
 *.sqlite
 *.sqlite3
 *.log
+*.key
+firebase-service-account.json
+start_tunnel.py
