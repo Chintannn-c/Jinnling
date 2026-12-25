@@ -122,6 +122,10 @@ async def connect_to_mongo() -> None:
         _database.support_tickets.create_index([("ticket_id", ASCENDING)], unique=True),
         _database.support_tickets.create_index([("user_id", ASCENDING), ("updated_at", DESCENDING)]),
         _database.support_tickets.create_index([("status", ASCENDING), ("updated_at", DESCENDING)]),
+        _database.subscription_history.create_index([("user_id", ASCENDING), ("ended_at", DESCENDING)]),
+        _database.temporary_session_overrides.create_index([("expires_at", ASCENDING)], expireAfterSeconds=0),
+        _database.settings_audit_logs.create_index([("user_id", ASCENDING), ("version", DESCENDING)]),
+        _database.agent_monthly_usage.create_index([("user_id", ASCENDING), ("month_key", ASCENDING)], unique=True),
     )
 
     logger.info(f"Connected to MongoDB database: {settings.DB_NAME}")
