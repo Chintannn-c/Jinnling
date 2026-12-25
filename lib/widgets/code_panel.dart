@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -5,13 +6,14 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:webview_flutter/webview_flutter.dart';
-import 'package:url_launcher/url_launcher.dart';
 import 'code_editor.dart';
 import 'code_execution_panel.dart';
 import '../config/languages.dart';
 import '../providers/chat_provider.dart';
 import '../theme/app_palette.dart';
+import '../utils/file_download_helper.dart';
 
 class CodePanel extends StatefulWidget {
   final String code;
@@ -90,26 +92,29 @@ class _CodePanelState extends State<CodePanel> {
   Future<void> _handleDownload(BuildContext context) async {
     try {
       final ext = _getFileExtension(_activeLanguage);
+      final fileName = 'genie_export_${DateTime.now().millisecondsSinceEpoch}.$ext';
       if (kIsWeb) {
-        final uri = Uri.parse(
-          'data:text/plain;charset=utf-8,${Uri.encodeComponent(widget.code)}',
+        final ok = await triggerBrowserDownload(
+          Uint8List.fromList(utf8.encode(widget.code)),
+          fileName,
+          'text/plain;charset=utf-8',
         );
-        final canLaunch = await canLaunchUrl(uri);
         if (!context.mounted) return;
-        if (canLaunch) {
-          await launchUrl(uri);
-          if (!context.mounted) return;
-          _showSnackBar(context, 'File download successfully triggered.');
+        if (ok) {
+          _showSnackBar(context, 'File download started ($fileName).');
         } else {
-          throw Exception('Browser blocked URL download.');
+          throw Exception('Browser download unavailable.');
         }
       } else {
-        // Native Platforms (Desktop/Mobile)
-        final fileName = 'genie_export_${DateTime.now().millisecondsSinceEpoch}.$ext';
-        final file = File('./$fileName');
+        // Use system temp + native share sheet so Android/iOS sandboxed FS works.
+        final file = File('${Directory.systemTemp.path}${Platform.pathSeparator}$fileName');
         await file.writeAsString(widget.code);
         if (!context.mounted) return;
-        _showSnackBar(context, 'File saved locally as $fileName inside your workspace.');
+        await SharePlus.instance.share(
+          ShareParams(
+            files: [XFile(file.path, name: fileName, mimeType: 'text/plain')],
+          ),
+        );
       }
     } catch (e) {
       if (!context.mounted) return;
