@@ -23,11 +23,12 @@ EXPECTED_EXTENSIONS = {
     "a.scala": "scala",
     "a.bash": "bash",
     "a.mat": "matlab",
+    "a.m": "matlab",
 }
 
 
 def test_all_20_language_extensions_detected():
-    assert len(EXPECTED_EXTENSIONS) == 20
+    assert len(set(EXPECTED_EXTENSIONS.values())) == 20
     for filename, expected in EXPECTED_EXTENSIONS.items():
         assert get_language_from_ext(filename) == expected, f"{filename} != {expected}"
 

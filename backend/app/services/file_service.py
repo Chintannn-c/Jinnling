@@ -262,7 +262,7 @@ def get_language_from_ext(filename: str) -> str:
         '.pm': 'perl',
         '.r': 'r',
         '.mat': 'matlab',
-        '.m': 'objective-c',
+        '.m': 'matlab',
 
         # ⚙️ DevOps / Infra
         '.dockerfile': 'docker',
