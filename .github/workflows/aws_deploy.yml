@@ -26,9 +26,53 @@ env:
   API_BASE_URL: ${{ vars.API_BASE_URL }}
 
 jobs:
+  verify:
+    name: Verify (Tests & Secret Scan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Secret scan (fail on tracked .env or private keys)
+        run: |
+          if git ls-files | grep -Eq '(^|/)\.env$|firebase-service-account\.json$|key\.properties$|\.jks$|\.keystore$'; then
+            echo "::error::Secret or signing file is tracked in git!"
+            exit 1
+          fi
+          if git grep -nE 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|AIza[0-9A-Za-z_-]{35}' -- ':!.github/workflows/*'; then
+            echo "::error::Possible leaked secret detected in repo!"
+            exit 1
+          fi
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Backend tests & syntax check
+        working-directory: backend
+        env:
+          ENVIRONMENT: test
+          REDIS_URL: ""
+          ENABLE_NGROK: "false"
+        run: |
+          pip install -r requirements.txt pytest pytest-asyncio flake8
+          flake8 app --count --select=E9,F63,F7,F82 --show-source --statistics
+          pytest tests/ -q
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+
+      - name: Flutter analyze & tests
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          flutter test
+
   deploy-backend-ecr-ecs:
     name: Deploy Backend (ECR -> ECS)
     runs-on: ubuntu-latest
+    needs: verify
     if: ${{ inputs.deploy_backend }}
     steps:
       - uses: actions/checkout@v4
@@ -80,6 +124,7 @@ jobs:
   deploy-frontend-s3-cloudfront:
     name: Deploy Frontend (S3 + CloudFront)
     runs-on: ubuntu-latest
+    needs: verify
     if: ${{ inputs.deploy_frontend }}
     steps:
       - uses: actions/checkout@v4
