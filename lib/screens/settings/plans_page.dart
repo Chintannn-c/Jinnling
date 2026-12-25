@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
@@ -38,12 +39,19 @@ class _PlansPageState extends State<PlansPage> {
   String _formatLocalDate(DateTime? dt) =>
       dt == null ? '—' : _dateFmt.format(dt.toLocal());
 
+  bool get _isMobileStore =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.iOS ||
+          defaultTargetPlatform == TargetPlatform.android);
+
   void _showPaymentsComingSoon(BuildContext context, AppPalette palette) {
     ScaffoldMessenger.of(context).clearSnackBars();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          'Payments coming soon',
+          _isMobileStore
+              ? 'Paid plans are coming soon — waitlist opening shortly.'
+              : 'Payments coming soon',
           style: GoogleFonts.inter(fontSize: 13, color: palette.text),
         ),
         backgroundColor: palette.surface,
@@ -91,6 +99,7 @@ class _PlansPageState extends State<PlansPage> {
             ? _formatLocalDate(sub?.expiresAt)
             : null,
         priceText: priceText,
+        ctaLabel: _isMobileStore ? 'Join waitlist' : 'Subscribe',
         onSubscribe: () => _showPaymentsComingSoon(context, palette),
       ),
     );
@@ -324,6 +333,7 @@ class _PlanContent extends StatelessWidget {
     required this.expiredNotice,
     required this.onToggleExpand,
     required this.priceText,
+    required this.ctaLabel,
     required this.onSubscribe,
     this.startedAt,
     this.expiresAt,
@@ -340,6 +350,7 @@ class _PlanContent extends StatelessWidget {
   final bool expiredNotice;
   final VoidCallback onToggleExpand;
   final String priceText;
+  final String ctaLabel;
   final VoidCallback onSubscribe;
   final String? startedAt;
   final String? expiresAt;
@@ -493,7 +504,7 @@ class _PlanContent extends StatelessWidget {
               ),
             ),
             child: Text(
-              isCurrent ? 'Current plan' : 'Subscribe',
+              isCurrent ? 'Current plan' : ctaLabel,
               style: GoogleFonts.inter(
                 fontSize: 14,
                 fontWeight: FontWeight.w600,
