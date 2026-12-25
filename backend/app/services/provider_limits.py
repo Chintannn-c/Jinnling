@@ -124,11 +124,18 @@ class AgentQuotaStore:
     """Atomic SQLite-backed shared token window per user (starts on first request)."""
 
     def __init__(self, *, db_path: Optional[str] = None) -> None:
-        # ponytail: single-process lock + SQLite BEGIN IMMEDIATE; move to Redis/Postgres if multi-instance.
+        # ponytail: SQLite fallback for unit tests/offline dev; MongoDB atomic updates handle prod.
         self._lock = threading.Lock()
+        self._is_default_db = db_path is None
         data_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "data"))
         self._db_path = db_path or os.path.join(data_dir, "genie_settings.db")
         self._init_db()
+
+    def _active_mongo_db(self):
+        if not self._is_default_db:
+            return None
+        from app import database
+        return database._database
 
     def _get_conn(self) -> sqlite3.Connection:
         os.makedirs(os.path.dirname(self._db_path), exist_ok=True)
@@ -475,6 +482,256 @@ class AgentQuotaStore:
             finally:
                 conn.close()
 
+    async def aget_snapshot(
+        self,
+        user_id: str,
+        *,
+        tok_limit: int,
+        window_hours: float = 5.0,
+        deep_min_tokens: int = 8_000,
+        monthly_limit: Optional[int] = None,
+        now_ts: Optional[float] = None,
+    ) -> dict[str, Any]:
+        mdb = self._active_mongo_db()
+        if mdb is None:
+            import asyncio
+            return await asyncio.to_thread(
+                self.get_snapshot,
+                user_id,
+                tok_limit=tok_limit,
+                window_hours=window_hours,
+                deep_min_tokens=deep_min_tokens,
+                monthly_limit=monthly_limit,
+                now_ts=now_ts,
+            )
+        ts = now_ts if now_ts is not None else time.time()
+        m_key = _month_key_utc(ts)
+        row = await mdb.agent_window_usage.find_one({"_id": user_id})
+        if row and row.get("window_reset_ts") is not None and float(row["window_reset_ts"]) > ts:
+            start_ts, reset_ts, tok_u = float(row["window_start_ts"]), float(row["window_reset_ts"]), int(row.get("tokens_used", 0))
+        else:
+            start_ts, reset_ts, tok_u = None, None, 0
+        m_row = await mdb.agent_monthly_usage.find_one({"user_id": user_id, "month_key": m_key})
+        m_used = int(m_row.get("tokens_used", 0)) if m_row else 0
+        return self._build_snapshot(
+            start_ts, reset_ts, tok_u, tok_limit, window_hours, deep_min_tokens, ts,
+            monthly_used=m_used, monthly_limit=monthly_limit,
+        )
+
+    async def areserve(
+        self,
+        user_id: str,
+        *,
+        estimated_input_tokens: int,
+        requested_max_tokens: Optional[int],
+        tok_limit: int,
+        window_hours: float = 5.0,
+        deep_min_tokens: int = 8_000,
+        is_deep: bool = False,
+        num_deep_calls: int = 3,
+        monthly_limit: Optional[int] = None,
+        weight: float = 1.0,
+        now_ts: Optional[float] = None,
+    ) -> tuple[Optional[QuotaReservation], dict[str, Any], Optional[str]]:
+        mdb = self._active_mongo_db()
+        if mdb is None:
+            import asyncio
+            return await asyncio.to_thread(
+                self.reserve,
+                user_id,
+                estimated_input_tokens=estimated_input_tokens,
+                requested_max_tokens=requested_max_tokens,
+                tok_limit=tok_limit,
+                window_hours=window_hours,
+                deep_min_tokens=deep_min_tokens,
+                is_deep=is_deep,
+                num_deep_calls=num_deep_calls,
+                monthly_limit=monthly_limit,
+                weight=weight,
+                now_ts=now_ts,
+            )
+        from pymongo import ReturnDocument
+
+        ts = now_ts if now_ts is not None else time.time()
+        m_key = _month_key_utc(ts)
+        tok_lim = max(0, int(tok_limit))
+        m_lim = max(0, int(monthly_limit)) if monthly_limit is not None else None
+        w = max(1.0, float(weight or 1.0))
+        est_in = max(1, int(estimated_input_tokens))
+        want_out = max(1, int(requested_max_tokens or 1024))
+        win_sec = max(60.0, float(window_hours) * 3600.0)
+        iso_ts = _iso_utc(ts)
+
+        def _snap(st_ts, rst_ts, t_u, m_u):
+            return self._build_snapshot(
+                st_ts, rst_ts, t_u, tok_lim, window_hours, deep_min_tokens, ts,
+                monthly_used=m_u, monthly_limit=m_lim,
+            )
+
+        # Reset an expired window atomically before computing the reservation.
+        await mdb.agent_window_usage.update_one(
+            {"_id": user_id, "window_reset_ts": {"$lte": ts}},
+            {"$set": {"window_start_ts": None, "window_reset_ts": None, "tokens_used": 0, "updated_at": iso_ts}},
+        )
+        row = await mdb.agent_window_usage.find_one({"_id": user_id})
+        if row and row.get("window_reset_ts") is not None and float(row["window_reset_ts"]) > ts:
+            start_ts, reset_ts, tok_u = float(row["window_start_ts"]), float(row["window_reset_ts"]), int(row.get("tokens_used", 0))
+            opened = False
+        else:
+            start_ts, reset_ts, tok_u = ts, ts + win_sec, 0
+            opened = True
+        m_row = await mdb.agent_monthly_usage.find_one({"user_id": user_id, "month_key": m_key})
+        m_used = int(m_row.get("tokens_used", 0)) if m_row else 0
+
+        if m_lim is not None and m_used >= m_lim:
+            return None, _snap(None if opened else start_ts, None if opened else reset_ts, tok_u, m_used), "monthly_limit_reached"
+        rem_5h = max(0, tok_lim - tok_u)
+        remaining = min(rem_5h, max(0, m_lim - m_used)) if m_lim is not None else rem_5h
+        raw_remaining = int(remaining // w)
+        if remaining <= 0 or raw_remaining <= 0:
+            reason = "monthly_limit_reached" if (m_lim is not None and rem_5h > 0 and (m_lim - m_used) < w) else "limit_reached"
+            return None, _snap(None if opened else start_ts, None if opened else reset_ts, tok_u, m_used), reason
+        if is_deep and remaining < max(1, int(deep_min_tokens)):
+            return None, _snap(None if opened else start_ts, None if opened else reset_ts, tok_u, m_used), "deep_insufficient_tokens"
+
+        if is_deep:
+            total_calls = max(2, int(num_deep_calls) + 1)
+            per_call = max(1, raw_remaining // total_calls)
+            in_budget = min(est_in, max(0, per_call - 1))
+            cap_out = min(want_out, max(1, per_call - in_budget))
+            reserve_tok = min(remaining, int(math.ceil((in_budget + cap_out) * total_calls * w)))
+        else:
+            in_budget = min(est_in, max(0, raw_remaining - 1))
+            cap_out = min(want_out, max(1, raw_remaining - in_budget))
+            reserve_tok = min(remaining, int(math.ceil((in_budget + cap_out) * w)))
+
+        # Atomic $inc reservation in MongoDB with limit re-check.
+        win_doc = await mdb.agent_window_usage.find_one_and_update(
+            {"_id": user_id},
+            {
+                "$inc": {"tokens_used": reserve_tok},
+                "$set": {"updated_at": iso_ts},
+                "$setOnInsert": {"window_start_ts": start_ts, "window_reset_ts": reset_ts},
+            },
+            upsert=True,
+            return_document=ReturnDocument.AFTER,
+        )
+        if win_doc.get("window_reset_ts") is None:
+            win_doc = await mdb.agent_window_usage.find_one_and_update(
+                {"_id": user_id},
+                {"$set": {"window_start_ts": start_ts, "window_reset_ts": reset_ts}},
+                return_document=ReturnDocument.AFTER,
+            )
+        new_tok = int(win_doc.get("tokens_used", reserve_tok))
+        if new_tok > tok_lim:
+            await mdb.agent_window_usage.update_one({"_id": user_id}, {"$inc": {"tokens_used": -reserve_tok}})
+            return None, _snap(start_ts, reset_ts, max(0, new_tok - reserve_tok), m_used), "limit_reached"
+
+        m_doc = await mdb.agent_monthly_usage.find_one_and_update(
+            {"user_id": user_id, "month_key": m_key},
+            {"$inc": {"tokens_used": reserve_tok}, "$set": {"updated_at": iso_ts}},
+            upsert=True,
+            return_document=ReturnDocument.AFTER,
+        )
+        new_m_used = int(m_doc.get("tokens_used", reserve_tok))
+        if m_lim is not None and new_m_used > m_lim:
+            await mdb.agent_monthly_usage.update_one(
+                {"user_id": user_id, "month_key": m_key},
+                {"$inc": {"tokens_used": -reserve_tok}},
+            )
+            await mdb.agent_window_usage.update_one({"_id": user_id}, {"$inc": {"tokens_used": -reserve_tok}})
+            return None, _snap(start_ts, reset_ts, max(0, new_tok - reserve_tok), max(0, new_m_used - reserve_tok)), "monthly_limit_reached"
+
+        res = QuotaReservation(
+            user_id=user_id,
+            reserved_tokens=reserve_tok,
+            capped_max_tokens=cap_out,
+            opened_window=opened,
+            is_deep=is_deep,
+            month_key=m_key,
+            weight=w,
+        )
+        return res, _snap(win_doc.get("window_start_ts") or start_ts, win_doc.get("window_reset_ts") or reset_ts, new_tok, new_m_used), None
+
+    async def asettle(
+        self,
+        reservation: Optional[QuotaReservation],
+        *,
+        actual_tokens: Optional[int],
+        used_model: bool,
+        tok_limit: int,
+        window_hours: float = 5.0,
+        deep_min_tokens: int = 8_000,
+        monthly_limit: Optional[int] = None,
+        now_ts: Optional[float] = None,
+    ) -> Optional[dict[str, Any]]:
+        if reservation is None or reservation.settled:
+            return None
+        mdb = self._active_mongo_db()
+        if mdb is None:
+            import asyncio
+            return await asyncio.to_thread(
+                self.settle,
+                reservation,
+                actual_tokens=actual_tokens,
+                used_model=used_model,
+                tok_limit=tok_limit,
+                window_hours=window_hours,
+                deep_min_tokens=deep_min_tokens,
+                monthly_limit=monthly_limit,
+                now_ts=now_ts,
+            )
+        from pymongo import ReturnDocument
+
+        reservation.settled = True
+        ts = now_ts if now_ts is not None else time.time()
+        m_key = reservation.month_key or _month_key_utc(ts)
+        release = (not used_model) or (actual_tokens is None) or (int(actual_tokens) <= 0)
+        delta = -reservation.reserved_tokens if release else (int(actual_tokens) - reservation.reserved_tokens)
+        iso_ts = _iso_utc(ts)
+
+        m_doc = await mdb.agent_monthly_usage.find_one_and_update(
+            {"user_id": reservation.user_id, "month_key": m_key},
+            {"$inc": {"tokens_used": delta}, "$set": {"updated_at": iso_ts}},
+            upsert=True,
+            return_document=ReturnDocument.AFTER,
+        )
+        m_used = max(0, int((m_doc or {}).get("tokens_used", 0)))
+        row = await mdb.agent_window_usage.find_one({"_id": reservation.user_id})
+        if not row or row.get("window_reset_ts") is None or float(row["window_reset_ts"]) <= ts:
+            return self._build_snapshot(
+                None, None, 0, tok_limit, window_hours, deep_min_tokens, ts,
+                monthly_used=m_used, monthly_limit=monthly_limit,
+            )
+        win_doc = await mdb.agent_window_usage.find_one_and_update(
+            {"_id": reservation.user_id},
+            {"$inc": {"tokens_used": delta}, "$set": {"updated_at": iso_ts}},
+            return_document=ReturnDocument.AFTER,
+        )
+        new_tok = max(0, int((win_doc or {}).get("tokens_used", 0)))
+        start_ts = win_doc.get("window_start_ts")
+        reset_ts = win_doc.get("window_reset_ts")
+        if release and new_tok == 0 and reservation.opened_window:
+            await mdb.agent_window_usage.update_one(
+                {"_id": reservation.user_id},
+                {"$set": {"window_start_ts": None, "window_reset_ts": None, "tokens_used": 0}},
+            )
+            start_ts, reset_ts = None, None
+        return self._build_snapshot(
+            float(start_ts) if start_ts is not None else None,
+            float(reset_ts) if reset_ts is not None else None,
+            new_tok, tok_limit, window_hours, deep_min_tokens, ts,
+            monthly_used=m_used, monthly_limit=monthly_limit,
+        )
+
+    async def adelete_user_data(self, user_id: str) -> None:
+        mdb = self._active_mongo_db()
+        if mdb is not None:
+            await mdb.agent_window_usage.delete_one({"_id": user_id})
+            await mdb.agent_monthly_usage.delete_many({"user_id": user_id})
+        import asyncio
+        await asyncio.to_thread(self.delete_user_data, user_id)
+
 
 _unavailable_models: dict[str, str] = {}
 
@@ -644,7 +901,7 @@ async def reserve_quota_or_429(
         1 for ok in (bool(getattr(s, "gemini_keys", None)), bool(getattr(s, "groq_keys", None)), bool(getattr(s, "openrouter_keys", None)))
         if ok
     ) or 1
-    reservation, window_snap, reason = store.reserve(
+    reservation, window_snap, reason = await store.areserve(
         user_id,
         estimated_input_tokens=est_in,
         requested_max_tokens=requested_max_tokens,
@@ -719,7 +976,7 @@ async def settle_quota(
         actual = int(round(base_tok * w * (s.AGENT_DEEP_TOKEN_MULTIPLIER if is_deep else 1.0)))
     else:
         actual = 0
-    store.settle(
+    await store.asettle(
         reservation,
         actual_tokens=actual,
         used_model=bool(output_text),

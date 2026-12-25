@@ -64,8 +64,16 @@ class SQLSettingsStore:
         self.is_postgres = False
         data_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "data"))
         os.makedirs(data_dir, exist_ok=True)
-        self.db_path = os.path.join(data_dir, "genie_settings.db")
+        self._default_db_path = os.path.join(data_dir, "genie_settings.db")
+        self.db_path = self._default_db_path
         self._init_db()
+
+    def _active_mongo_db(self):
+        """Return MongoDB handle in production; None when offline or a test overrides db_path."""
+        if self.db_path != self._default_db_path:
+            return None
+        from app import database
+        return database._database
 
     def _get_connection(self):
         """Return a transaction-safe SQLite connection with WAL journaling enabled."""
@@ -161,6 +169,51 @@ class SQLSettingsStore:
 
     async def save_user_preferences(self, user_id: str, prefs: Dict[str, Any], device_id: str = "web_session") -> int:
         """Persist config state and create a new audit trail history entry off the event loop."""
+        mdb = self._active_mongo_db()
+        if mdb is not None:
+            from pymongo import ReturnDocument
+
+            now_dt = datetime.now(timezone.utc)
+            now_str = now_dt.isoformat()
+            existing = await mdb.user_preferences.find_one({"_id": user_id}) or {}
+            memos = prefs.get("memories", existing.get("memories", []))
+            if isinstance(memos, str):
+                try:
+                    memos = json.loads(memos)
+                except Exception:
+                    memos = []
+            snapshot = {
+                "temperature": prefs.get("temperature", existing.get("temperature", 0.7)),
+                "max_tokens": prefs.get("max_tokens", existing.get("max_tokens", 4096)),
+                "creativity": prefs.get("creativity", existing.get("creativity", 0.7)),
+                "streaming": bool(prefs.get("streaming", existing.get("streaming", True))),
+                "autonomous_mode": bool(prefs.get("autonomous_mode", existing.get("autonomous_mode", False))),
+                "debate_mode": bool(prefs.get("debate_mode", existing.get("debate_mode", False))),
+                "rag_context": bool(prefs.get("rag_context", existing.get("rag_context", True))),
+                "memory_persist": bool(prefs.get("memory_persist", existing.get("memory_persist", False))),
+                "memories": memos,
+            }
+            await mdb.user_preferences.update_one(
+                {"_id": user_id},
+                {"$set": {**snapshot, "user_id": user_id, "updated_at": now_str}},
+                upsert=True,
+            )
+            counter = await mdb.settings_version_counters.find_one_and_update(
+                {"_id": user_id},
+                {"$inc": {"seq": 1}},
+                upsert=True,
+                return_document=ReturnDocument.AFTER,
+            )
+            version = int((counter or {}).get("seq", 1))
+            await mdb.settings_audit_logs.insert_one({
+                "user_id": user_id,
+                "version": version,
+                "modifier_device": device_id,
+                "configuration_snapshot": snapshot,
+                "timestamp": now_str,
+            })
+            return version
+
         def _write() -> int:
             conn = self._get_connection()
             cursor = conn.cursor()
@@ -240,6 +293,35 @@ class SQLSettingsStore:
 
     async def get_user_preferences(self, user_id: str) -> Dict[str, Any]:
         """Fetch user preferences off the event loop, setting defaults if missing."""
+        mdb = self._active_mongo_db()
+        if mdb is not None:
+            doc = await mdb.user_preferences.find_one({"_id": user_id})
+            if not doc:
+                return {
+                    "temperature": 0.7,
+                    "max_tokens": 4096,
+                    "creativity": 0.7,
+                    "streaming": True,
+                    "autonomous_mode": False,
+                    "debate_mode": False,
+                    "rag_context": True,
+                    "memory_persist": False,
+                    "memories": [],
+                    "updated_at": None,
+                }
+            return {
+                "temperature": doc.get("temperature", 0.7),
+                "max_tokens": doc.get("max_tokens", 4096),
+                "creativity": doc.get("creativity", 0.7),
+                "streaming": bool(doc.get("streaming", True)),
+                "autonomous_mode": bool(doc.get("autonomous_mode", False)),
+                "debate_mode": bool(doc.get("debate_mode", False)),
+                "rag_context": bool(doc.get("rag_context", True)),
+                "memory_persist": bool(doc.get("memory_persist", False)),
+                "memories": doc.get("memories", []),
+                "updated_at": doc.get("updated_at"),
+            }
+
         def _query() -> Dict[str, Any]:
             conn = self._get_connection()
             cursor = conn.cursor()
@@ -285,6 +367,21 @@ class SQLSettingsStore:
         """Persist a dynamic overrides dictionary for a specific chat scope with expiry."""
         from datetime import timedelta
 
+        mdb = self._active_mongo_db()
+        if mdb is not None:
+            expires_dt = datetime.now(timezone.utc) + timedelta(seconds=max(60, ttl_seconds))
+            await mdb.temporary_session_overrides.update_one(
+                {"_id": session_key},
+                {"$set": {
+                    "session_key": session_key,
+                    "user_id": user_id,
+                    "override_config": overrides,
+                    "expires_at": expires_dt,
+                }},
+                upsert=True,
+            )
+            return
+
         def _write():
             conn = self._get_connection()
             cursor = conn.cursor()
@@ -306,6 +403,19 @@ class SQLSettingsStore:
 
     async def get_session_override(self, session_key: str) -> Dict[str, Any]:
         """Fetch non-expired override parameters for a specific chat session off the event loop."""
+        mdb = self._active_mongo_db()
+        if mdb is not None:
+            doc = await mdb.temporary_session_overrides.find_one({"_id": session_key})
+            if not doc:
+                return {}
+            exp = doc.get("expires_at")
+            if isinstance(exp, datetime):
+                if exp.tzinfo is None:
+                    exp = exp.replace(tzinfo=timezone.utc)
+                if exp <= datetime.now(timezone.utc):
+                    return {}
+            return doc.get("override_config") or {}
+
         def _query() -> Dict[str, Any]:
             conn = self._get_connection()
             cursor = conn.cursor()
@@ -332,6 +442,20 @@ class SQLSettingsStore:
 
     async def get_audit_trail(self, user_id: str) -> List[Dict[str, Any]]:
         """Fetch complete historical log changes list off the event loop."""
+        mdb = self._active_mongo_db()
+        if mdb is not None:
+            cursor = mdb.settings_audit_logs.find({"user_id": user_id}).sort("version", -1)
+            docs = await cursor.to_list(length=500)
+            return [
+                {
+                    "version": d.get("version"),
+                    "device": d.get("modifier_device"),
+                    "timestamp": d.get("timestamp"),
+                    "config": d.get("configuration_snapshot") or {},
+                }
+                for d in docs
+            ]
+
         def _query() -> List[Dict[str, Any]]:
             conn = self._get_connection()
             cursor = conn.cursor()
@@ -357,7 +481,14 @@ class SQLSettingsStore:
         return await asyncio.to_thread(_query)
 
     async def delete_user_data(self, user_id: str) -> None:
-        """Delete all SQL-backed preferences and audit rows for a deleted account."""
+        """Delete all preferences and audit rows for a deleted account."""
+        mdb = self._active_mongo_db()
+        if mdb is not None:
+            await mdb.user_preferences.delete_one({"_id": user_id})
+            await mdb.temporary_session_overrides.delete_many({"user_id": user_id})
+            await mdb.settings_audit_logs.delete_many({"user_id": user_id})
+            await mdb.settings_version_counters.delete_one({"_id": user_id})
+
         def _delete():
             conn = self._get_connection()
             cursor = conn.cursor()

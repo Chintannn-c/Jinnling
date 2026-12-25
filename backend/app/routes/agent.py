@@ -32,9 +32,18 @@ async def get_agent_status(current_user_id: str = Depends(get_current_user_id)):
         from app.services.local_inference_provider import local_inference_provider
         await local_inference_provider.health_check(use_cache=True)
     sub = await get_user_subscription(current_user_id, settings=settings)
+    from app.services.subscriptions import get_plan_monthly_limit, get_plan_token_limit
+    window_snap = await agent_quota_store.aget_snapshot(
+        current_user_id,
+        tok_limit=get_plan_token_limit(sub["plan"], settings),
+        window_hours=settings.AGENT_WINDOW_HOURS,
+        deep_min_tokens=settings.AGENT_DEEP_MIN_TOKENS,
+        monthly_limit=get_plan_monthly_limit(sub["plan"], settings),
+    )
     return build_agent_status(
         current_user_id,
         settings,
+        window_snapshot=window_snap,
         quota_store=agent_quota_store,
         plan=sub["plan"],
         subscription=sub,

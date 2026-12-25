@@ -868,7 +868,7 @@ async def delete_account(
         from app.services.pg_settings import settings_store
         from app.services.provider_limits import agent_quota_store
         await settings_store.delete_user_data(current_user_id)
-        await asyncio.to_thread(agent_quota_store.delete_user_data, current_user_id)
+        await agent_quota_store.adelete_user_data(current_user_id)
     except Exception as e:
         logger.warning("SQL settings/quota cleanup failed for %s: %s", current_user_id, e)
 
