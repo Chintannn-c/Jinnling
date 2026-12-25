@@ -780,9 +780,10 @@ class _ModesMenuButton extends StatefulWidget {
 }
 
 class _ModesMenuButtonState extends State<_ModesMenuButton> {
-  final LayerLink _layerLink = LayerLink();
+  final GlobalKey _anchorKey = GlobalKey();
   final OverlayPortalController _portalCtrl = OverlayPortalController();
   final FocusNode _menuFocus = FocusNode();
+  Rect? _anchorRect;
   bool _isOpen = false;
 
   bool get _anyActive =>
@@ -799,6 +800,10 @@ class _ModesMenuButtonState extends State<_ModesMenuButton> {
     if (_isOpen) {
       _close();
     } else {
+      final box = _anchorKey.currentContext?.findRenderObject() as RenderBox?;
+      if (box != null && box.hasSize) {
+        _anchorRect = box.localToGlobal(Offset.zero) & box.size;
+      }
       _portalCtrl.show();
       setState(() => _isOpen = true);
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -815,6 +820,16 @@ class _ModesMenuButtonState extends State<_ModesMenuButton> {
 
   Widget _buildOverlay(BuildContext context) {
     final palette = widget.palette;
+    final screen = MediaQuery.sizeOf(context);
+    final anchor = _anchorRect;
+    const menuWidth = 148.0;
+    final left = anchor != null
+        ? (anchor.center.dx - menuWidth / 2)
+            .clamp(8.0, (screen.width - menuWidth - 8.0).clamp(8.0, screen.width))
+        : 12.0;
+    final bottom = anchor != null
+        ? (screen.height - anchor.top + 8.0).clamp(8.0, screen.height - 64.0)
+        : 80.0;
     return Stack(
       children: [
         Positioned.fill(
@@ -824,12 +839,9 @@ class _ModesMenuButtonState extends State<_ModesMenuButton> {
             child: const SizedBox.expand(),
           ),
         ),
-        CompositedTransformFollower(
-          link: _layerLink,
-          showWhenUnlinked: false,
-          targetAnchor: Alignment.topCenter,
-          followerAnchor: Alignment.bottomCenter,
-          offset: const Offset(0, -8),
+        Positioned(
+          left: left,
+          bottom: bottom,
           child: Focus(
             focusNode: _menuFocus,
             onKeyEvent: (_, event) {
@@ -918,8 +930,8 @@ class _ModesMenuButtonState extends State<_ModesMenuButton> {
     return OverlayPortal(
       controller: _portalCtrl,
       overlayChildBuilder: _buildOverlay,
-      child: CompositedTransformTarget(
-        link: _layerLink,
+      child: KeyedSubtree(
+        key: _anchorKey,
         child: Tooltip(
           message: 'Modes (Deep, Plan, Web)',
           child: SizedBox(

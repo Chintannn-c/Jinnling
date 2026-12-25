@@ -27,9 +27,10 @@ class AttachmentButton extends StatefulWidget {
 }
 
 class _AttachmentButtonState extends State<AttachmentButton> {
-  final LayerLink _layerLink = LayerLink();
+  final GlobalKey _anchorKey = GlobalKey();
   final OverlayPortalController _portalCtrl = OverlayPortalController();
   final FocusNode _menuFocus = FocusNode();
+  Rect? _anchorRect;
   bool _isOpen = false;
   int _hoveredIndex = -1;
 
@@ -66,6 +67,10 @@ class _AttachmentButtonState extends State<AttachmentButton> {
     if (_isOpen) {
       _closeMenu();
     } else {
+      final box = _anchorKey.currentContext?.findRenderObject() as RenderBox?;
+      if (box != null && box.hasSize) {
+        _anchorRect = box.localToGlobal(Offset.zero) & box.size;
+      }
       _portalCtrl.show();
       setState(() {
         _isOpen = true;
@@ -146,6 +151,14 @@ class _AttachmentButtonState extends State<AttachmentButton> {
   Widget _buildOverlay(BuildContext context) {
     final palette = AppPalette.of(context);
     final options = _options();
+    final screen = MediaQuery.sizeOf(context);
+    final anchor = _anchorRect;
+    final left = anchor != null
+        ? anchor.left.clamp(8.0, (screen.width - 248.0).clamp(8.0, screen.width))
+        : 12.0;
+    final bottom = anchor != null
+        ? (screen.height - anchor.top + 8.0).clamp(8.0, screen.height - 64.0)
+        : 80.0;
 
     return Stack(
       children: [
@@ -157,12 +170,9 @@ class _AttachmentButtonState extends State<AttachmentButton> {
             child: const SizedBox.expand(),
           ),
         ),
-        CompositedTransformFollower(
-          link: _layerLink,
-          showWhenUnlinked: false,
-          targetAnchor: Alignment.topLeft,
-          followerAnchor: Alignment.bottomLeft,
-          offset: const Offset(0, -8),
+        Positioned(
+          left: left,
+          bottom: bottom,
           child: Focus(
             focusNode: _menuFocus,
             onKeyEvent: _handleMenuKey,
@@ -218,8 +228,8 @@ class _AttachmentButtonState extends State<AttachmentButton> {
     return OverlayPortal(
       controller: _portalCtrl,
       overlayChildBuilder: _buildOverlay,
-      child: CompositedTransformTarget(
-        link: _layerLink,
+      child: KeyedSubtree(
+        key: _anchorKey,
         child: Tooltip(
           message: 'Attach or scan workspace',
           child: SizedBox(
