@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../config/api_config.dart';
 import '../../theme/app_palette.dart';
 import '../../widgets/design/app_primitives.dart';
 import '../../widgets/floating_mascot.dart';
@@ -46,8 +47,7 @@ class AboutPage extends StatelessWidget {
                   runSpacing: 8,
                   alignment: WrapAlignment.center,
                   children: [
-                    AppPill(label: 'v3.1.0', color: palette.accent),
-                    const AppPill(label: 'Build 2026.05.16'),
+                    AppPill(label: 'v${ApiConfig.appVersion}', color: palette.accent),
                   ],
                 ),
               ],
@@ -64,8 +64,6 @@ class AboutPage extends StatelessWidget {
                 _statusRow(palette, 'Backend API', 'FastAPI 0.115'),
                 Divider(height: 1, thickness: 1, color: palette.border),
                 _statusRow(palette, 'Database', 'MongoDB'),
-                Divider(height: 1, thickness: 1, color: palette.border),
-                _statusRow(palette, 'Uptime', '99.7% (30d)'),
               ],
             ),
           ),
@@ -86,14 +84,14 @@ class AboutPage extends StatelessWidget {
                   palette,
                   'Terms of Service',
                   Icons.description_outlined,
-                  'https://github.com/Chintannn-c/code-genie-ai-ide/blob/main/README.md',
+                  ApiConfig.termsUrl,
                 ),
                 Divider(height: 1, thickness: 1, color: palette.border),
                 _linkTile(
                   palette,
                   'Privacy Policy',
                   Icons.privacy_tip_outlined,
-                  'https://github.com/Chintannn-c/code-genie-ai-ide/blob/main/README.md',
+                  ApiConfig.privacyPolicyUrl,
                 ),
                 Divider(height: 1, thickness: 1, color: palette.border),
                 _linkTile(
@@ -166,15 +164,19 @@ class AboutPage extends StatelessWidget {
     IconData icon,
     String url,
   ) {
+    final configured = url.trim().isNotEmpty;
     return InkWell(
-      onTap: () async {
-        final uri = Uri.parse(url);
-        try {
-          if (await canLaunchUrl(uri)) {
-            await launchUrl(uri, mode: LaunchMode.externalApplication);
-          }
-        } catch (_) {}
-      },
+      onTap: !configured
+          ? null
+          : () async {
+              final uri = Uri.tryParse(url);
+              if (uri == null) return;
+              try {
+                if (await canLaunchUrl(uri)) {
+                  await launchUrl(uri, mode: LaunchMode.externalApplication);
+                }
+              } catch (_) {}
+            },
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
         child: Row(
@@ -187,11 +189,17 @@ class AboutPage extends StatelessWidget {
                 style: GoogleFonts.inter(
                   fontSize: 14,
                   fontWeight: FontWeight.w500,
-                  color: palette.text,
+                  color: configured ? palette.text : palette.muted,
                 ),
               ),
             ),
-            Icon(Icons.open_in_new_rounded, size: 16, color: palette.muted),
+            if (configured)
+              Icon(Icons.open_in_new_rounded, size: 16, color: palette.muted)
+            else
+              Text(
+                'Not configured',
+                style: GoogleFonts.inter(fontSize: 12, color: palette.muted),
+              ),
           ],
         ),
       ),
