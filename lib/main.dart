@@ -1,4 +1,4 @@
-import 'package:flutter/foundation.dart' show kReleaseMode;
+import 'package:flutter/foundation.dart' show PlatformDispatcher, kReleaseMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -25,8 +25,22 @@ import 'firebase_options.dart';
 const bool kShowPerfOverlay =
     !kReleaseMode && bool.fromEnvironment('PERF_OVERLAY', defaultValue: false);
 
+String _scrubPii(String input) => input
+    .replaceAll(RegExp(r'Bearer\s+[A-Za-z0-9\-._~+/]+=*'), 'Bearer [REDACTED]')
+    .replaceAll(RegExp(r'[\w.+-]+@[\w-]+\.[\w.-]+'), '[EMAIL]')
+    .replaceAll(RegExp(r'(token|password|secret)=[^&\s]+', caseSensitive: false), r'$1=[REDACTED]');
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // ponytail: local PII-scrubbed crash hook; forward inside these handlers when Sentry/Crashlytics is picked.
+  FlutterError.onError = (details) {
+    debugPrint('Unhandled Flutter error: ${_scrubPii(details.exceptionAsString())}');
+    if (!kReleaseMode) FlutterError.dumpErrorToConsole(details);
+  };
+  PlatformDispatcher.instance.onError = (error, _) {
+    debugPrint('Unhandled async error: ${_scrubPii(error.toString())}');
+    return true;
+  };
   await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
 
   try {
