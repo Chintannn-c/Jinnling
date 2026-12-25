@@ -318,10 +318,7 @@ class CodeEditorState extends State<CodeEditor> {
       final resp = await http
           .post(
             Uri.parse('${ApiConfig.baseUrl}${ApiConfig.aiComplete}'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token',
-            },
+            headers: ApiConfig.headers(token: token),
             body: jsonEncode({
               'prefix': (msg['prefix'] ?? '').toString(),
               'suffix': (msg['suffix'] ?? '').toString(),
@@ -370,10 +367,7 @@ class CodeEditorState extends State<CodeEditor> {
       final resp = await http
           .post(
             Uri.parse('${ApiConfig.baseUrl}${ApiConfig.editorLint}'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token',
-            },
+            headers: ApiConfig.headers(token: token),
             body: jsonEncode({'code': _currentCode, 'language': widget.language}),
           )
           .timeout(const Duration(seconds: 6));
@@ -409,10 +403,7 @@ class CodeEditorState extends State<CodeEditor> {
       final resp = await http
           .post(
             Uri.parse('${ApiConfig.baseUrl}${ApiConfig.editorFormat}'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token',
-            },
+            headers: ApiConfig.headers(token: token),
             body: jsonEncode({
               'code': original,
               'language': widget.language,
@@ -450,10 +441,7 @@ class CodeEditorState extends State<CodeEditor> {
         final resp = await http
             .post(
               Uri.parse('${ApiConfig.baseUrl}${ApiConfig.hotpatch}'),
-              headers: {
-                'Content-Type': 'application/json',
-                if (token != null) 'Authorization': 'Bearer $token',
-              },
+              headers: ApiConfig.headers(token: token),
               body: jsonEncode({'file_path': widget.sourceFilePath, 'code': finalCode}),
             )
             .timeout(const Duration(seconds: 8));

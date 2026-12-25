@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
@@ -60,7 +62,13 @@ class _MobileCodeEditorController implements CodeEditorPlatformController {
         ),
       );
     }
-    return WebViewWidget(controller: c);
+    return WebViewWidget(
+      controller: c,
+      // Let Monaco handle vertical/horizontal drags inside scrollable Flutter parents.
+      gestureRecognizers: const {
+        Factory<OneSequenceGestureRecognizer>(EagerGestureRecognizer.new),
+      },
+    );
   }
 
   @override

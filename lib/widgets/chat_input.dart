@@ -390,6 +390,19 @@ class _ChatInputState extends State<ChatInput>
             ),
           );
 
+          void syncPlanWithMode() {
+            try {
+              final pp = context.read<PlanningProvider>();
+              final active = pp.currentPlan;
+              if (!cp.isMissionMode ||
+                  (active != null &&
+                      (active.runState.isFinished ||
+                          active.chatId != cp.currentChatId))) {
+                pp.clearActivePlan();
+              }
+            } on ProviderNotFoundException catch (_) {}
+          }
+
           final rightControls = Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -403,27 +416,17 @@ class _ChatInputState extends State<ChatInput>
                 onTogglePlan: () {
                   HapticFeedback.selectionClick();
                   cp.toggleMissionMode();
-                  try {
-                    final pp = context.read<PlanningProvider>();
-                    if (!cp.isMissionMode) {
-                      pp.clearActivePlan();
-                    } else {
-                      final active = pp.currentPlan;
-                      if (active != null &&
-                          (active.runState.isFinished ||
-                              active.chatId != cp.currentChatId)) {
-                        pp.clearActivePlan();
-                      }
-                    }
-                  } on ProviderNotFoundException catch (_) {}
+                  syncPlanWithMode();
                 },
                 onToggleDeep: () {
                   HapticFeedback.selectionClick();
                   cp.toggleParallelOrchestration();
+                  syncPlanWithMode();
                 },
                 onToggleWeb: () {
                   HapticFeedback.selectionClick();
                   cp.toggleWebSearch();
+                  syncPlanWithMode();
                 },
               ),
               const SizedBox(width: 2),

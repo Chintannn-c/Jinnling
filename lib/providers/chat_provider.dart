@@ -1556,10 +1556,6 @@ class ChatProvider extends ChangeNotifier {
                 stopDocumentAnalysisStages();
                 final errStr = chunk.error!;
                 if (chunk.modelUnavailable || chunk.deepUnavailable) {
-                  _streamingMessageId = null;
-                  streamingText.value = '';
-                  _isStreaming = false;
-                  _isOrchestrating = false;
                   _updateStreamingMessage(
                     (m) => m.copyWith(
                       content: errStr,
@@ -1567,6 +1563,8 @@ class ChatProvider extends ChangeNotifier {
                       retryPrompt: prompt,
                     ),
                   );
+                  _resetStreamingState(clearStatuses: false);
+                  _isOrchestrating = false;
                   if (chunk.agentStatus == null) {
                     _onStreamCompletedCallback?.call();
                   }
@@ -1577,10 +1575,6 @@ class ChatProvider extends ChangeNotifier {
                   return;
                 }
                 if (chunk.limitReached || errStr == 'Limit reached') {
-                  _streamingMessageId = null;
-                  streamingText.value = '';
-                  _isStreaming = false;
-                  _isOrchestrating = false;
                   final refreshDt = chunk.nextRefreshAt != null
                       ? DateTime.tryParse(chunk.nextRefreshAt!)?.toUtc()
                       : null;
@@ -1592,6 +1586,8 @@ class ChatProvider extends ChangeNotifier {
                       retryPrompt: prompt,
                     ),
                   );
+                  _resetStreamingState(clearStatuses: false);
+                  _isOrchestrating = false;
                   if (chunk.agentStatus == null) {
                     _onStreamCompletedCallback?.call();
                   }
@@ -1646,12 +1642,7 @@ class ChatProvider extends ChangeNotifier {
                     agentStatuses: activeAgentStatuses.value,
                   ),
                 );
-                _streamingMessageId = null;
-                streamingText.value = '';
-                activeAgentStatuses.value = const [];
-                activeWebSearchStatus.value = null;
-                _isStreaming = false;
-                _activityLabel = 'Ready';
+                _resetStreamingState();
                 final errSub = _streamSubscription;
                 _streamSubscription = null;
                 notifyListeners();
@@ -1701,12 +1692,7 @@ class ChatProvider extends ChangeNotifier {
                     agentStatuses: activeAgentStatuses.value,
                   ),
                 );
-                _streamingMessageId = null;
-                streamingText.value = '';
-                activeAgentStatuses.value = const [];
-                activeWebSearchStatus.value = null;
-                _isStreaming = false;
-                _activityLabel = 'Ready';
+                _resetStreamingState();
                 final doneSub = _streamSubscription;
                 _streamSubscription = null;
                 notifyListeners();
@@ -1775,13 +1761,8 @@ class ChatProvider extends ChangeNotifier {
                             agentStatuses: activeAgentStatuses.value,
                           ),
                         );
-                        _streamingMessageId = null;
-                        streamingText.value = '';
-                        activeAgentStatuses.value = const [];
-                        activeWebSearchStatus.value = null;
-                        _isStreaming = false;
+                        _resetStreamingState();
                         _isOffline = false;
-                        _activityLabel = 'Ready';
                         _updateLatestCode();
                         notifyListeners();
                         if (recovered.trim().isNotEmpty) {
@@ -1808,12 +1789,7 @@ class ChatProvider extends ChangeNotifier {
                            ),
                          );
                        }
-                       _streamingMessageId = null;
-                       streamingText.value = '';
-                       activeAgentStatuses.value = const [];
-                       activeWebSearchStatus.value = null;
-                       _isStreaming = false;
-                       _activityLabel = 'Ready';
+                       _resetStreamingState();
                        notifyListeners();
                      }
                   });
@@ -1861,18 +1837,10 @@ class ChatProvider extends ChangeNotifier {
                     ),
                   );
                 }
-                _streamingMessageId = null;
-                streamingText.value = '';
-                activeAgentStatuses.value = const [];
-                activeWebSearchStatus.value = null;
-                _isStreaming = false;
-                _activityLabel = 'Ready';
+                _resetStreamingState();
                 notifyListeners();
               } else {
-                _streamingMessageId = null;
-                streamingText.value = '';
-                activeAgentStatuses.value = const [];
-                activeWebSearchStatus.value = null;
+                _resetStreamingState(markInactive: false);
               }
             },
           );
@@ -1911,14 +1879,9 @@ class ChatProvider extends ChangeNotifier {
 
       _messages = serverMessages;
       _messagesVersion++;
-      _streamingMessageId = null;
-      streamingText.value = '';
-      activeAgentStatuses.value = const [];
-      activeWebSearchStatus.value = null;
-      _isStreaming = false;
+      _resetStreamingState();
       _isOffline = false;
       _errorMessage = null;
-      _activityLabel = 'Ready';
       final sub = _streamSubscription;
       _streamSubscription = null;
       unawaited(sub?.cancel());
@@ -1927,6 +1890,20 @@ class ChatProvider extends ChangeNotifier {
       return true;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// Single helper to clear transient stream state without duplicating reset lines.
+  void _resetStreamingState({bool clearStatuses = true, bool markInactive = true}) {
+    _streamingMessageId = null;
+    streamingText.value = '';
+    if (clearStatuses) {
+      activeAgentStatuses.value = const [];
+      activeWebSearchStatus.value = null;
+    }
+    if (markInactive) {
+      _isStreaming = false;
+      _activityLabel = 'Ready';
     }
   }
 
@@ -1948,12 +1925,7 @@ class ChatProvider extends ChangeNotifier {
         agentStatuses: activeAgentStatuses.value,
       ),
     );
-    _streamingMessageId = null;
-    streamingText.value = '';
-    activeAgentStatuses.value = const [];
-    activeWebSearchStatus.value = null;
-    _isStreaming = false;
-    _activityLabel = 'Ready';
+    _resetStreamingState();
     notifyListeners();
   }
 
