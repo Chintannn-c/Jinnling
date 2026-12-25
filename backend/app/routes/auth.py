@@ -66,6 +66,7 @@ async def register_session(db, request: Request, user_id: str, access_token: str
 
 class GoogleLoginRequest(BaseModel):
     id_token: str
+    otp_code: str | None = None
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -285,29 +286,7 @@ async def login(request: Request, user_in: UserLogin):
 
     await _clear_login_failures(email)
 
-    if user.get("two_factor"):
-        if not user_in.otp_code:
-            await _issue_2fa_otp(db, user)
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="2FA_REQUIRED",
-            )
-        if not _is_otp_valid(user, user_in.otp_code):
-            await _record_login_failure(email)
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid or expired verification code.",
-            )
-        await db.users.update_one(
-            {"_id": user["_id"]},
-            {
-                "$unset": {
-                    "pending_2fa_code_hash": "",
-                    "pending_2fa_expires_at": "",
-                    "pending_2fa_code": "",
-                }
-            },
-        )
+    await _enforce_2fa_if_enabled(db, user, user_in.otp_code, email)
 
     access_token = auth_service.create_access_token(subject=user["_id"])
     await register_session(db, request, user["_id"], access_token)
@@ -333,6 +312,34 @@ async def login(request: Request, user_in: UserLogin):
         full_name=user.get("full_name"),
     )
 
+async def _enforce_2fa_if_enabled(db, user: dict, otp_code: str | None, email: str) -> None:
+    """Shared 2FA OTP gate for password and OAuth logins."""
+    if not user.get("two_factor"):
+        return
+    if not otp_code:
+        await _issue_2fa_otp(db, user)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="2FA_REQUIRED",
+        )
+    if not _is_otp_valid(user, otp_code):
+        await _record_login_failure(email)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired verification code.",
+        )
+    await db.users.update_one(
+        {"_id": user["_id"]},
+        {
+            "$unset": {
+                "pending_2fa_code_hash": "",
+                "pending_2fa_expires_at": "",
+                "pending_2fa_code": "",
+            }
+        },
+    )
+
+
 async def _upsert_oauth_user_and_issue_token(
     db,
     request: Request,
@@ -342,6 +349,7 @@ async def _upsert_oauth_user_and_issue_token(
     picture: str | None,
     email_verified: bool,
     provider: str,
+    otp_code: str | None = None,
 ) -> Token:
     """Create or update a verified OAuth user and issue a revocable JWT session."""
     if not email_verified:
@@ -377,6 +385,8 @@ async def _upsert_oauth_user_and_issue_token(
         if updates:
             updates["updated_at"] = datetime.now(timezone.utc)
             await db.users.update_one({"_id": user["_id"]}, {"$set": updates})
+
+    await _enforce_2fa_if_enabled(db, user, otp_code, normalized_email)
 
     access_token = auth_service.create_access_token(subject=user["_id"])
     await register_session(db, request, user["_id"], access_token)
@@ -420,6 +430,7 @@ async def google_login(request: Request, body_req: GoogleLoginRequest):
             picture=id_info.get("picture"),
             email_verified=bool(id_info.get("email_verified")),
             provider="google",
+            otp_code=body_req.otp_code,
         )
     except HTTPException:
         raise
@@ -450,6 +461,7 @@ async def firebase_login(request: Request, body_req: GoogleLoginRequest):
             picture=claims.get("picture"),
             email_verified=bool(claims.get("email_verified")),
             provider=provider,
+            otp_code=body_req.otp_code,
         )
     except HTTPException:
         raise
