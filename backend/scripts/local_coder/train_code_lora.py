@@ -25,6 +25,11 @@ def main() -> None:
     parser.add_argument("--val", required=True, help="Path to val.jsonl")
     parser.add_argument("--out", default="out_lora", help="Output dir for LoRA adapter")
     parser.add_argument("--base", default=BASE_MODEL)
+    parser.add_argument(
+        "--revision",
+        required=True,
+        help="Pinned Hugging Face commit SHA or tag (avoids unpinned Hub downloads)",
+    )
     parser.add_argument("--epochs", type=int, default=2)
     parser.add_argument("--lr", type=float, default=2e-4)
     parser.add_argument("--max-len", type=int, default=1024)
@@ -45,11 +50,14 @@ def main() -> None:
     if not torch.cuda.is_available():
         raise SystemExit("CUDA GPU required for LoRA training. Run on Colab/Kaggle T4.")
 
-    tok = AutoTokenizer.from_pretrained(args.base)
+    tok = AutoTokenizer.from_pretrained(args.base, revision=args.revision)
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
 
-    ds = load_dataset("json", data_files={"train": args.train, "val": args.val})
+    # Loads local JSONL files only; no Hugging Face Hub download.
+    ds = load_dataset(  # nosec B615
+        "json", data_files={"train": args.train, "val": args.val}
+    )
 
     def _fmt(batch):
         texts = [
@@ -64,7 +72,10 @@ def main() -> None:
     ds = ds.map(_fmt, batched=True, remove_columns=ds["train"].column_names)
 
     model = AutoModelForCausalLM.from_pretrained(
-        args.base, torch_dtype=torch.float16, device_map="auto"
+        args.base,
+        revision=args.revision,
+        torch_dtype=torch.float16,
+        device_map="auto",
     )
     model = get_peft_model(
         model,
