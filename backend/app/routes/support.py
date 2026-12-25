@@ -38,6 +38,61 @@ class UpdateTicketStatusRequest(BaseModel):
     status: TicketStatus
 
 
+class ReportAiRequest(BaseModel):
+    message_id: str = Field(..., min_length=1, max_length=120)
+    chat_id: str | None = Field(None, max_length=100)
+    reason: Literal["inaccurate", "unsafe", "offensive", "other"] = "other"
+    note: str = Field("", max_length=1000)
+
+
+@router.post("/report-ai", status_code=201)
+@limiter.limit("10/minute")
+async def report_ai_response(
+    request: Request,
+    body: ReportAiRequest,
+    current_user_id: str = Depends(get_current_user_id),
+):
+    """Report an AI response for moderation review (stored in support_tickets queue)."""
+    db = await get_db()
+    email, _ = await _get_caller_profile(db, current_user_id)
+
+    if body.chat_id:
+        is_owner = await chat_service.is_chat_owner(body.chat_id, current_user_id)
+        if not is_owner:
+            raise HTTPException(status_code=403, detail="Not authorized to report from this chat.")
+
+    now = datetime.now(timezone.utc)
+    ticket_id = f"rpt_{uuid4().hex[:12]}"
+    detail = f"Reason: {body.reason}\nMessage ID: {body.message_id}"
+    if body.note.strip():
+        detail += f"\nNote: {body.note.strip()}"
+    doc = {
+        "ticket_id": ticket_id,
+        "user_id": current_user_id,
+        "user_email": email or None,
+        "subject": f"AI response report ({body.reason})",
+        "category": "ai_quality",
+        "priority": "high" if body.reason == "unsafe" else "normal",
+        "status": "open",
+        "chat_id": body.chat_id,
+        "reported_message_id": body.message_id,
+        "messages": [
+            {
+                "message_id": f"tm_{uuid4().hex[:10]}",
+                "sender_id": current_user_id,
+                "sender_role": "user",
+                "sender_email": email or None,
+                "body": detail,
+                "created_at": now,
+            }
+        ],
+        "created_at": now,
+        "updated_at": now,
+    }
+    await db.support_tickets.insert_one(doc)
+    return {"report_id": ticket_id, "status": "received"}
+
+
 async def _get_caller_profile(db, user_id: str) -> tuple[str, bool]:
     """Return (email, is_staff) for the authenticated caller."""
     user = await db.users.find_one({"_id": user_id}, {"email": 1, "role": 1})

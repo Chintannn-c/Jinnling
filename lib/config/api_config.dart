@@ -48,6 +48,10 @@ class ApiConfig {
   static const String webSearch = '/api/web-search';
   static const String voiceTranscribe = '/api/voice/transcribe';
   static const String supportTickets = '/api/support/tickets';
+  static const String reportAi = '/api/support/report-ai';
+  static const String appVersion = String.fromEnvironment('APP_VERSION', defaultValue: '1.0.0');
+  static const String termsUrl = String.fromEnvironment('TERMS_URL');
+  static const String privacyPolicyUrl = String.fromEnvironment('PRIVACY_POLICY_URL');
   static const String critic = '/api/critic';
   static const String editorLint = '/api/editor/lint';
   static const String editorFormat = '/api/editor/format';

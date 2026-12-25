@@ -1,15 +1,19 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../config/api_config.dart';
 import '../models/message.dart';
 import '../models/stream_chunk.dart';
+import '../providers/auth_provider.dart';
 import '../providers/chat_provider.dart';
 import '../services/tts_service.dart';
 import '../theme/app_palette.dart';
@@ -1168,6 +1172,107 @@ class _PostStreamActionBarState extends State<_PostStreamActionBar> {
     }
   }
 
+  Future<void> _reportMessage(BuildContext context) async {
+    String? token;
+    try {
+      token = context.read<AuthProvider>().user?.token;
+    } on ProviderNotFoundException catch (_) {
+      token = null;
+    }
+    if (token == null || token.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Sign in to report a response.')),
+        );
+      }
+      return;
+    }
+    final cp = context.read<ChatProvider>();
+    String reason = 'inaccurate';
+    final noteCtrl = TextEditingController();
+    final submitted = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          backgroundColor: widget.palette.surface,
+          title: Text(
+            'Report AI response',
+            style: GoogleFonts.inter(
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
+              color: widget.palette.text,
+            ),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DropdownButtonFormField<String>(
+                initialValue: reason,
+                dropdownColor: widget.palette.surface,
+                items: const [
+                  DropdownMenuItem(value: 'inaccurate', child: Text('Inaccurate')),
+                  DropdownMenuItem(value: 'unsafe', child: Text('Harmful or unsafe')),
+                  DropdownMenuItem(value: 'offensive', child: Text('Offensive')),
+                  DropdownMenuItem(value: 'other', child: Text('Other')),
+                ],
+                onChanged: (v) => setDialogState(() => reason = v ?? 'other'),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: noteCtrl,
+                maxLines: 3,
+                maxLength: 500,
+                decoration: const InputDecoration(hintText: 'Optional details'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Submit'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final note = noteCtrl.text.trim();
+    noteCtrl.dispose();
+    if (submitted != true || !mounted) return;
+    try {
+      final resp = await http
+          .post(
+            Uri.parse('${ApiConfig.baseUrl}${ApiConfig.reportAi}'),
+            headers: ApiConfig.headers(token: token),
+            body: jsonEncode({
+              'message_id': widget.message.messageId,
+              'chat_id': ?cp.currentChatId,
+              'reason': reason,
+              'note': note,
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+      if (!mounted) return;
+      ScaffoldMessenger.of(this.context).showSnackBar(
+        SnackBar(
+          content: Text(
+            resp.statusCode == 201
+                ? 'Report submitted. Thank you.'
+                : 'Could not submit report (HTTP ${resp.statusCode}).',
+          ),
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(this.context).showSnackBar(
+        const SnackBar(content: Text('Could not submit report. Try again.')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = widget.palette;
@@ -1229,6 +1334,12 @@ class _PostStreamActionBarState extends State<_PostStreamActionBar> {
               color: feedback == -1 ? palette.accent : palette.muted,
               onPressed: () =>
                   cp.setMessageFeedback(widget.message.messageId, -1),
+            ),
+            _ActionButton(
+              icon: Icons.flag_outlined,
+              tooltip: 'Report response',
+              color: palette.muted,
+              onPressed: () => _reportMessage(context),
             ),
             _ActionButton(
               icon: Icons.refresh_rounded,
