@@ -13,7 +13,7 @@ from app.services.synthesis_engine import SynthesisEngine
 
 def test_official_model_context_limits_configured():
     s = get_settings()
-    assert s.MODEL_CONTEXT_LIMITS["qwen3-1.7b"] == 2_048
+    assert s.MODEL_CONTEXT_LIMITS["qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"] == 2_048
     assert s.MODEL_CONTEXT_LIMITS["gemini-2.5-flash"] == 1_048_576
     assert s.MODEL_CONTEXT_LIMITS["openai/gpt-oss-120b"] == 131_072
     assert s.MODEL_CONTEXT_LIMITS["qwen/qwen3.8-27b"] == 131_072

@@ -14,12 +14,13 @@ from app.services.provider_limits import AgentQuotaStore, build_agent_status
 
 def test_local_config_defaults_use_small_apache_model():
     s = get_settings()
-    assert s.LOCAL_LLM_MODEL == "qwen3-1.7b"
+    assert s.LOCAL_LLM_MODEL == "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"
+    assert s.LOCAL_LLM_HEALTH_TIMEOUT_MS == 1500
     assert s.LOCAL_LLM_MAX_TOKENS >= 1024
     assert s.LOCAL_LLM_TTFT_TIMEOUT_S >= 8.0
-    assert s.MODEL_DISPLAY_NAMES["qwen3-1.7b"] == "Qwen 3 1.7B (Local)"
-    assert s.MODEL_TIERS["qwen3-1.7b"] == "free"
-    assert s.MODEL_PROVIDERS["qwen3-1.7b"] == "local"
+    assert s.MODEL_DISPLAY_NAMES["qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"] == "Qwen 2.5 Coder 1.5B (Local)"
+    assert s.MODEL_TIERS["qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"] == "free"
+    assert s.MODEL_PROVIDERS["qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"] == "local"
 
 
 @pytest.mark.asyncio
@@ -84,7 +85,7 @@ async def test_health_cache_and_local_model_picker_visibility(tmp_path):
         s = get_settings().model_copy(update={"LOCAL_LLM_ENABLED": True})
         snap_on = build_agent_status("u1", s, quota_store=store, plan="free")
         local_opt = next(o for o in snap_on["model_options"] if o["provider"] == "local")
-        assert local_opt["display_name"] == "Qwen 3 1.7B (Local)"
+        assert local_opt["display_name"] == "Qwen 2.5 Coder 1.5B (Local)"
         assert local_opt["available"] is True
         assert local_opt["locked"] is False
 

@@ -65,9 +65,9 @@ class Settings(BaseSettings):
     # Local/Offline AI & Observability (100% Free & Offline, llama-server + Apache 2.0 model)
     LOCAL_LLM_ENABLED: bool = True
     LOCAL_LLM_BASE_URL: str = "http://127.0.0.1:8080/v1"
-    LOCAL_LLM_MODEL: str = "qwen3-1.7b"
+    LOCAL_LLM_MODEL: str = "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"
     LOCAL_LLM_API_KEY: str = "local-no-key"
-    LOCAL_LLM_HEALTH_TIMEOUT_MS: int = 500
+    LOCAL_LLM_HEALTH_TIMEOUT_MS: int = 1500
     LOCAL_LLM_TTFT_TIMEOUT_S: float = 10.0
     LOCAL_LLM_MAX_TOKENS: int = 1024
     LOCAL_LLM_CONTEXT_LIMIT: int = 2048
@@ -157,7 +157,7 @@ class Settings(BaseSettings):
         },
     }
     MODEL_DISPLAY_NAMES: dict = {
-        "qwen3-1.7b": "Qwen 3 1.7B (Local)",
+        "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf": "Qwen 2.5 Coder 1.5B (Local)",
         "gemini-2.5-flash": "Gemini 2.5 Flash",
         "qwen/qwen3.8-27b": "Qwen 3.8 27B",
         "google/gemma-4-31b-it:free": "Gemma 4 31B",
@@ -173,7 +173,7 @@ class Settings(BaseSettings):
         "openai/gpt-6.3-astra": "ChatGPT 6.3 Astra",
     }
     MODEL_TIERS: dict = {
-        "qwen3-1.7b": "free",
+        "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf": "free",
         "gemini-2.5-flash": "free",
         "qwen/qwen3.8-27b": "free",
         "google/gemma-4-31b-it:free": "free",
@@ -189,7 +189,7 @@ class Settings(BaseSettings):
         "openai/gpt-6.3-astra": "frontier",
     }
     MODEL_PROVIDERS: dict = {
-        "qwen3-1.7b": "local",
+        "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf": "local",
         "gemini-2.5-flash": "gemini",
         "qwen/qwen3.8-27b": "groq",
         "google/gemma-4-31b-it:free": "openrouter",
@@ -205,7 +205,7 @@ class Settings(BaseSettings):
         "openai/gpt-6.3-astra": "openrouter",
     }
     MODEL_WEIGHTS: dict = {
-        "qwen3-1.7b": 1.0,
+        "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf": 1.0,
         "gemini-2.5-flash": 1.0,
         "qwen/qwen3.8-27b": 1.0,
         "google/gemma-4-31b-it:free": 1.0,
@@ -222,7 +222,7 @@ class Settings(BaseSettings):
     }
     # Official context windows (input + output token limit where unified)
     MODEL_CONTEXT_LIMITS: dict = {
-        "qwen3-1.7b": 2_048,
+        "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf": 2_048,
         "qwen/qwen3.8-27b": 131_072,
         "openai/gpt-oss-120b": 131_072,
         "deepseek/deepseek-chat": 163_840,

@@ -149,6 +149,14 @@ async def lifespan(app: FastAPI):
 
     logger.info("🚀 [STARTUP] COMPLETE: Jinnling 2.0 — Collaborative Multi-Agent Engine ready.")
 
+    if settings.LOCAL_LLM_ENABLED and not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            from app.services.local_inference_provider import local_inference_provider
+            ok, served = await local_inference_provider.health_check(use_cache=False)
+            logger.info("Local LLM warmup: available=%s model=%s", ok, served)
+        except Exception as exc:
+            logger.warning("Local LLM warmup failed: %s", exc)
+
     ngrok_tunnel = None
     if settings.ENABLE_NGROK and not settings.is_production and not os.environ.get("PYTEST_CURRENT_TEST"):
         try:

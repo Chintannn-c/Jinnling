@@ -96,7 +96,7 @@ class LocalInferenceProvider:
         *,
         use_cache: bool = False,
     ) -> tuple[bool, Optional[str]]:
-        """Fast <=500ms health check via /v1/models (or /health fallback)."""
+        """Fast health check via /v1/models (or /health fallback) using the pooled HTTP client."""
         if use_cache:
             ts, ok, cached_model = self._health_cache
             if ts > 0.0 and (time.monotonic() - ts) <= self._health_cache_ttl_s:
@@ -108,8 +108,9 @@ class LocalInferenceProvider:
         health_url = f"{self._root_url()}/health"
         configured_model = settings.LOCAL_LLM_MODEL.strip() or None
 
-        owns_client = client is None
-        active_client = client or httpx.AsyncClient(timeout=timeout_s)
+        from app.services.http_client import get_http_client
+
+        active_client = client if client is not None else get_http_client(timeout_s)
         try:
             try:
                 resp = await active_client.get(
@@ -126,8 +127,9 @@ class LocalInferenceProvider:
                     resolved = first_id or configured_model
                     self._health_cache = (time.monotonic(), True, resolved)
                     return True, resolved
-            except Exception:
-                pass
+                logger.warning("Local LLM /v1/models returned HTTP %s", resp.status_code)
+            except Exception as exc:
+                logger.warning("Local LLM /v1/models probe failed (%s): %s", type(exc).__name__, exc)
 
             resp = await active_client.get(
                 health_url, headers=self._headers(), timeout=timeout_s
@@ -135,14 +137,13 @@ class LocalInferenceProvider:
             if resp.status_code == 200:
                 self._health_cache = (time.monotonic(), True, configured_model)
                 return True, configured_model
+            logger.warning("Local LLM /health returned HTTP %s", resp.status_code)
             self._health_cache = (time.monotonic(), False, None)
             return False, None
-        except Exception:
+        except Exception as exc:
+            logger.warning("Local LLM /health probe failed (%s): %s", type(exc).__name__, exc)
             self._health_cache = (time.monotonic(), False, None)
             return False, None
-        finally:
-            if owns_client:
-                await active_client.aclose()
 
     async def stream_generate(
         self,
@@ -155,7 +156,12 @@ class LocalInferenceProvider:
     ) -> AsyncGenerator[str, None]:
         """Stream chat completions from an OpenAI-compatible local server."""
         settings = get_settings()
-        target_model = (model or settings.LOCAL_LLM_MODEL or "local-model").strip()
+        _, ok_cached, served_model = self._health_cache
+        target_model = (
+            served_model
+            if (ok_cached and served_model and (not model or model == settings.LOCAL_LLM_MODEL))
+            else (model or settings.LOCAL_LLM_MODEL or "local-model")
+        ).strip()
         capped_tokens = min(
             max_tokens if max_tokens is not None else settings.LOCAL_LLM_MAX_TOKENS,
             settings.LOCAL_LLM_MAX_TOKENS,
