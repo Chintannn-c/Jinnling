@@ -28,6 +28,7 @@ class AppFile {
   final String uploadSpeed;
   final String timeRemaining;
   final PlatformFile? platformFile;
+  final List<String> warnings;
 
   AppFile({
     required this.fileId,
@@ -41,19 +42,64 @@ class AppFile {
     this.uploadSpeed = '',
     this.timeRemaining = '',
     this.platformFile,
+    this.warnings = const [],
   });
 
+  static FileUploadStatus parseStatus(dynamic raw) {
+    switch (raw?.toString().toLowerCase()) {
+      case 'preparing':
+        return FileUploadStatus.preparing;
+      case 'encrypting':
+        return FileUploadStatus.encrypting;
+      case 'uploading':
+        return FileUploadStatus.uploading;
+      case 'validating':
+        return FileUploadStatus.validating;
+      case 'scanning':
+        return FileUploadStatus.scanning;
+      case 'parsing':
+        return FileUploadStatus.parsing;
+      case 'quarantined':
+        return FileUploadStatus.quarantined;
+      case 'blocked':
+      case 'failed':
+        return FileUploadStatus.failed;
+      case 'paused':
+        return FileUploadStatus.paused;
+      case 'safe':
+      case 'ready':
+      default:
+        return FileUploadStatus.ready;
+    }
+  }
+
   factory AppFile.fromJson(Map<String, dynamic> json) {
+    final status = json.containsKey('status')
+        ? parseStatus(json['status'])
+        : FileUploadStatus.ready;
+    final done = status == FileUploadStatus.ready ||
+        status == FileUploadStatus.quarantined;
     return AppFile(
       fileId: json['file_id'] ?? '',
       fileName: json['file_name'] ?? '',
       language: json['language'] ?? 'text',
       size: json['size'] ?? 0,
-      createdAt: json['created_at'] != null 
-          ? DateTime.parse(json['created_at']) 
+      createdAt: json['created_at'] != null
+          ? DateTime.parse(json['created_at'])
           : null,
-      status: FileUploadStatus.ready,
-      progress: 1.0,
+      status: status,
+      progress: done
+          ? 1.0
+          : (status == FileUploadStatus.failed
+              ? 0.0
+              : (status == FileUploadStatus.parsing
+                  ? 0.9
+                  : (status == FileUploadStatus.scanning ? 0.75 : 0.4))),
+      errorMessage: json['quarantine_reason']?.toString(),
+      warnings: (json['warnings'] as List?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const [],
     );
   }
 
@@ -69,6 +115,7 @@ class AppFile {
     String? uploadSpeed,
     String? timeRemaining,
     PlatformFile? platformFile,
+    List<String>? warnings,
   }) {
     return AppFile(
       fileId: fileId ?? this.fileId,
@@ -82,6 +129,7 @@ class AppFile {
       uploadSpeed: uploadSpeed ?? this.uploadSpeed,
       timeRemaining: timeRemaining ?? this.timeRemaining,
       platformFile: platformFile ?? this.platformFile,
+      warnings: warnings ?? this.warnings,
     );
   }
 

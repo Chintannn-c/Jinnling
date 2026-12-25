@@ -586,7 +586,17 @@ async def apply_user_settings(
                 )
                 prompt_text += pinned_memories_text
         if not ai_settings.get("rag_context", True):
-            prompt_text = re.sub(r"--- FILE ATTACHED:.*?\n.*?(?=\n--- FILE ATTACHED:|\Z)", "", prompt_text, flags=re.DOTALL)
-            prompt_text = re.sub(r"--- FILE:.*?\n.*?(?=\n--- FILE:|\Z)", "", prompt_text, flags=re.DOTALL)
+            prompt_text = re.sub(
+                r"\n*--- FILE ATTACHED:.*?(?=\n--- FILE ATTACHED:|\n*</user_request>|\Z)",
+                "",
+                prompt_text,
+                flags=re.DOTALL,
+            )
+            prompt_text = re.sub(
+                r"\n*--- FILE:.*?(?=\n--- FILE:|\n*</user_request>|\Z)",
+                "",
+                prompt_text,
+                flags=re.DOTALL,
+            )
 
     return prompt_text, temperature, max_tokens, pinned_memories_text

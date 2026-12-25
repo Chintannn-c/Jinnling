@@ -373,7 +373,20 @@ class StreamService implements AiStreamService {
       }
 
       if (response.statusCode != 200) {
-        yield StreamChunk.error(AiStreamService.fallbackMessage);
+        String? detail;
+        try {
+          final bodyStr = await response.stream.bytesToString();
+          if (bodyStr.trim().isNotEmpty) {
+            final decoded = jsonDecode(bodyStr);
+            if (decoded is Map) {
+              final raw = decoded['detail'] ?? decoded['error'];
+              if (raw is String && raw.trim().isNotEmpty) {
+                detail = raw.trim();
+              }
+            }
+          }
+        } catch (_) {}
+        yield StreamChunk.error(detail ?? AiStreamService.fallbackMessage);
         return;
       }
 

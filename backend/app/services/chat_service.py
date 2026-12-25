@@ -625,6 +625,7 @@ async def update_file_security_status(
     risk_level: str | None = None,
     quarantine_reason: str | None = None,
     mime_type: str | None = None,
+    warnings: list[str] | None = None,
 ) -> None:
     """Update security scanning details and reputation states in MongoDB."""
     db = get_database()
@@ -640,6 +641,8 @@ async def update_file_security_status(
         update_data["quarantine_reason"] = quarantine_reason
     if mime_type is not None:
         update_data["mime_type"] = mime_type
+    if warnings is not None:
+        update_data["warnings"] = list(warnings)
 
     await db.files.update_one(
         {"file_id": file_id},
@@ -658,6 +661,7 @@ async def update_file_security_status(
                 "risk_score": risk_score or 0,
                 "risk_level": risk_level or "low",
                 "quarantine_reason": quarantine_reason,
+                "warnings": list(warnings) if warnings is not None else [],
             })
         except Exception as e:
             logger.error(f"Broadcast error in update_file_security_status: {e}")

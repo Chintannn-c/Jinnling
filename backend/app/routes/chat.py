@@ -122,7 +122,9 @@ async def _build_file_context(file_ids: list[str] | None, current_user_id: str, 
                     else:
                         content = content[:MAX_DIRECT_CHARS] + "\n...[Content truncated for token limits]..."
 
-                file_context += f"\n\n--- FILE ATTACHED: {meta['file_name']} ---\n{content}\n"
+                from app.services.tool_registry import fence_untrusted_data
+                fenced = fence_untrusted_data(f"attached_file:{meta['file_name']}", content)
+                file_context += f"\n\n--- FILE ATTACHED: {meta['file_name']} ---\n{fenced}\n"
                 logger.info(f"✅ [FILE INJECTION] Appended {len(content)} chars from '{meta['file_name']}'")
             except Exception as fe:
                 logger.error(f"❌ [FILE INJECTION] Failed to read {meta['file_name']}: {fe}")

@@ -9,6 +9,7 @@ class Message {
   final String language;
   final DateTime timestamp;
   final String? fileId;
+  final List<String> fileIds;
   final bool isImage;
   final String? modelName;
   final bool isError;
@@ -31,6 +32,7 @@ class Message {
     required this.language,
     required this.timestamp,
     this.fileId,
+    this.fileIds = const [],
     this.isImage = false,
     this.modelName,
     this.isError = false,
@@ -55,6 +57,11 @@ class Message {
       language: json['language'] ?? 'python',
       timestamp: parseServerTimestamp(json['timestamp']),
       fileId: json['file_id'],
+      fileIds: (json['file_ids'] as List?)
+              ?.map((e) => e.toString())
+              .where((e) => e.isNotEmpty)
+              .toList() ??
+          (json['file_id'] != null ? [json['file_id'].toString()] : const []),
       isImage: json['is_image'] ?? false,
       modelName: json['model_name'],
       isError: json['is_error'] ?? false,
@@ -92,6 +99,7 @@ class Message {
       'language': language,
       'timestamp': timestamp.toIso8601String(),
       'file_id': fileId,
+      if (fileIds.isNotEmpty) 'file_ids': fileIds,
       'is_image': isImage,
       'model_name': modelName,
       if (isError) 'is_error': isError,
@@ -114,9 +122,13 @@ class Message {
     required String type,
     required String language,
     String? fileId,
+    List<String> fileIds = const [],
     bool isImage = false,
     List<String> modes = const [],
   }) {
+    final resolvedIds = fileIds.isNotEmpty
+        ? List<String>.unmodifiable(fileIds)
+        : (fileId != null ? [fileId] : const <String>[]);
     return Message(
       messageId: DateTime.now().millisecondsSinceEpoch.toString(),
       role: 'user',
@@ -124,7 +136,8 @@ class Message {
       type: type,
       language: language,
       timestamp: DateTime.now(),
-      fileId: fileId,
+      fileId: fileId ?? (resolvedIds.isNotEmpty ? resolvedIds.first : null),
+      fileIds: resolvedIds,
       isImage: isImage,
       modes: modes,
     );
@@ -174,6 +187,7 @@ class Message {
       language: language,
       timestamp: timestamp,
       fileId: fileId,
+      fileIds: fileIds,
       isImage: isImage,
       modelName: modelName ?? this.modelName,
       isError: isError ?? this.isError,

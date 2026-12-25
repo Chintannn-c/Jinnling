@@ -100,10 +100,10 @@ class SecurityPipeline:
 
             # Skip raw shell/credential regexes on binary documents & images (false positives on compressed bytes)
             ext = os.path.splitext(file_path)[1].lower()
-            if ext in {'.pdf', '.docx', '.png', '.jpg', '.jpeg', '.webp', '.zip'}:
+            if ext in {'.pdf', '.docx', '.xlsx', '.png', '.jpg', '.jpeg', '.webp', '.zip'}:
                 return True, 0, ""
 
-            # 2. Reverse Shell & Dangerous system payloads
+            # 2. Reverse Shell & Dangerous system patterns (warn only — code/docs often reference these)
             shell_patterns = [
                 r"socket\.socket",
                 r"pty\.spawn",
@@ -116,9 +116,9 @@ class SecurityPipeline:
             ]
             for pat in shell_patterns:
                 if re.search(pat, content_text, re.IGNORECASE):
-                    return False, 90, "HIGH RISK: Embedded system execution or reverse shell pattern detected."
+                    return True, 40, "WARNING: File mentions system execution or socket pattern; treated as untrusted text."
 
-            # 3. Credential Harvesting / API Key harvesting
+            # 3. Credential Harvesting / API Key patterns (warn only)
             credential_keys = [
                 r"aws_access_key_id\s*=\s*['\"][A-Z0-9]{20}['\"]",
                 r"aws_secret_access_key\s*=\s*['\"][a-zA-Z0-9/+=]{40}['\"]",
@@ -127,7 +127,7 @@ class SecurityPipeline:
             ]
             for pat in credential_keys:
                 if re.search(pat, content_text, re.IGNORECASE):
-                    return False, 80, "HIGH RISK: Leaked hardcoded secrets or credential harvesting tags detected."
+                    return True, 40, "WARNING: File may contain hardcoded credential-like string."
 
             return True, 0, ""
         except Exception as e:
@@ -237,7 +237,8 @@ async def run_file_security_pipeline(file_id: str, file_path: str, filename: str
     try:
         # Step 1: Validating Magic Bytes & extension consistency
         await chat_service.update_file_security_status(file_id, "validating")
-        await asyncio.sleep(0.5)  # Allow UI to show transition smoothly
+        warnings: list[str] = []
+        max_risk_score = 0
         
         ext = os.path.splitext(filename)[1]
         sha256 = await asyncio.to_thread(SecurityPipeline.generate_sha256, file_path)
@@ -262,7 +263,6 @@ async def run_file_security_pipeline(file_id: str, file_path: str, filename: str
 
         # Step 2: Virus & Malware Scanning
         await chat_service.update_file_security_status(file_id, "scanning", mime_type=mime, sha256=sha256)
-        await asyncio.sleep(0.6)  # Allow UI transition
         
         is_safe, risk_score, scan_reason = await asyncio.to_thread(
             SecurityPipeline.scan_malware, file_path
@@ -278,6 +278,9 @@ async def run_file_security_pipeline(file_id: str, file_path: str, filename: str
                 mime_type=mime
             )
             return False
+        if scan_reason:
+            warnings.append(scan_reason)
+            max_risk_score = max(max_risk_score, risk_score)
 
         # Step 3: Archive / ZIP Safeguards
         if ext.lower() == '.zip':
@@ -314,23 +317,15 @@ async def run_file_security_pipeline(file_id: str, file_path: str, filename: str
 
         # Step 5: Content Ingestion Parsing & AI Prompt Injection Scan
         await chat_service.update_file_security_status(file_id, "parsing")
-        await asyncio.sleep(0.5)
         
         from app.services import file_service
         try:
             content_text = await file_service.read_file_content(file_path)
             is_prompt_safe, prompt_reason = SecurityPipeline.scan_ai_prompt_injection(content_text)
             if not is_prompt_safe:
-                await chat_service.update_file_security_status(
-                    file_id=file_id,
-                    status="quarantined",
-                    sha256=sha256,
-                    risk_score=90,
-                    risk_level="high",
-                    quarantine_reason=prompt_reason,
-                    mime_type=mime
-                )
-                return False
+                # Document text is fenced as untrusted data in prompts; warn instead of blocking.
+                warnings.append(prompt_reason)
+                max_risk_score = max(max_risk_score, 40)
         except Exception as pe:
             logger.warning(f"File reading stage parsed error: {pe}")
 
@@ -339,9 +334,10 @@ async def run_file_security_pipeline(file_id: str, file_path: str, filename: str
             file_id=file_id,
             status="safe",
             sha256=sha256,
-            risk_score=0,
-            risk_level="low",
-            mime_type=mime
+            risk_score=max_risk_score,
+            risk_level="medium" if warnings else "low",
+            mime_type=mime,
+            warnings=warnings,
         )
         
         # Submit to indexer task safely

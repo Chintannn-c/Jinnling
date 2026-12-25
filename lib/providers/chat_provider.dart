@@ -1135,17 +1135,25 @@ class ChatProvider extends ChangeNotifier {
         ? '**Code:**\n```$_selectedLanguage\n$code\n```\n\n**Error:** $error'
         : '```$_selectedLanguage\n$code\n```';
 
-    final fileIds = _selectedFiles.map((f) => f.fileId).toList();
+    if (_selectedFiles.any((f) => f.status != FileUploadStatus.ready)) {
+      _errorMessage = 'Please wait until all attachments finish checking.';
+      notifyListeners();
+      return;
+    }
+
+    final sentFiles = List<AppFile>.from(_selectedFiles);
+    final fileIds = sentFiles.map((f) => f.fileId).toList();
     final userMessage = Message.userMessage(
       content: userContent,
       type: effectiveMode,
       language: _selectedLanguage,
       fileId: fileIds.isNotEmpty ? fileIds.first : null,
+      fileIds: fileIds,
       modes: activeModes,
     );
 
     _messages.add(userMessage);
-    // Clear composer attachments immediately on send (not after the stream finishes).
+    // Clear composer attachments immediately on send; restore if sending fails.
     _selectedFiles = [];
     notifyListeners();
 
@@ -1160,10 +1168,17 @@ class ChatProvider extends ChangeNotifier {
         customApiKeys: customApiKeys,
         modeOverride: effectiveMode,
         localUserMessageId: userMessage.messageId,
+        sentFiles: sentFiles,
       );
     } on RateLimitException catch (e) {
+      if (_selectedFiles.isEmpty && sentFiles.isNotEmpty) {
+        _selectedFiles = sentFiles;
+      }
       setRateLimitCooldown(e.retryAfter);
     } catch (e) {
+      if (_selectedFiles.isEmpty && sentFiles.isNotEmpty) {
+        _selectedFiles = sentFiles;
+      }
       _activityLabel = 'Ready';
       _streamingMessageId = null;
       streamingText.value = '';
@@ -1344,6 +1359,7 @@ class ChatProvider extends ChangeNotifier {
     bool bypassCache = false,
     String? modeOverride,
     String? localUserMessageId,
+    List<AppFile>? sentFiles,
   }) async {
     final effectiveMode = modeOverride ??
         ((_selectedMode == 'debug' || _selectedMode == 'explain') &&
@@ -1622,8 +1638,9 @@ class ChatProvider extends ChangeNotifier {
                 final partial = revealBuffer.revealedText.trim().isNotEmpty
                     ? revealBuffer.revealedText.trim()
                     : fullBuffer.toString().trim();
-                final errorText =
-                    partial.isNotEmpty ? partial : noAiFallbackMessage;
+                final errorText = partial.isNotEmpty
+                    ? partial
+                    : (_isOffline ? noAiFallbackMessage : errStr);
                 if (_currentChatId != null && partial.isEmpty) {
                   final synced = await _trySyncCompletedMessageFromServer(
                     _currentChatId!,
@@ -1632,6 +1649,11 @@ class ChatProvider extends ChangeNotifier {
                   if (synced) return;
                 }
                 if (requestId != _activeRequestId) return;
+                if (_selectedFiles.isEmpty &&
+                    sentFiles != null &&
+                    sentFiles.isNotEmpty) {
+                  _selectedFiles = List<AppFile>.from(sentFiles);
+                }
                 _updateStreamingMessage(
                   (m) => m.copyWith(
                     content: errorText,
@@ -2069,67 +2091,28 @@ class ChatProvider extends ChangeNotifier {
   }
 
   Future<void> _executeUpload(String fileId, PlatformFile file) async {
-    int index = _selectedFiles.indexWhere((f) => f.fileId == fileId);
+    int findIdx(String id) => _selectedFiles.indexWhere((f) => f.fileId == id);
+    var activeId = fileId;
+    var index = findIdx(activeId);
     if (index == -1) return;
 
     try {
-      // 1. Preparing
-      _selectedFiles[index] = _selectedFiles[index].copyWith(
-        status: FileUploadStatus.preparing,
-        progress: 0.1,
-      );
-      notifyListeners();
-      await Future.delayed(const Duration(milliseconds: 300));
-
-      // 2. Encrypting
-      if (index >= _selectedFiles.length || _selectedFiles[index].status == FileUploadStatus.paused) return;
-      _selectedFiles[index] = _selectedFiles[index].copyWith(
-        status: FileUploadStatus.encrypting,
-        progress: 0.2,
-      );
-      notifyListeners();
-      await Future.delayed(const Duration(milliseconds: 300));
-
-      // 3. Uploading (Simulating chunked speed transfer indicators)
-      if (index >= _selectedFiles.length || _selectedFiles[index].status == FileUploadStatus.paused) return;
-      
-      double progressVal = 0.2;
-      final startTime = DateTime.now();
-      
-      while (progressVal < 0.8) {
-        if (index >= _selectedFiles.length) return;
-        if (_selectedFiles[index].status == FileUploadStatus.paused) return;
-        
-        progressVal += 0.15;
-        final elapsed = DateTime.now().difference(startTime).inMilliseconds;
-        final speedKb = elapsed > 0 ? (file.size * progressVal) / elapsed : 180.0;
-        final remainingBytes = file.size * (1.0 - progressVal);
-        final remainingSec = speedKb > 0 ? (remainingBytes / 1024) / speedKb : 2.0;
-
-        _selectedFiles[index] = _selectedFiles[index].copyWith(
-          status: FileUploadStatus.uploading,
-          progress: progressVal,
-          uploadSpeed: '${(speedKb / 10).toStringAsFixed(1)} KB/s',
-          timeRemaining: '${remainingSec.toStringAsFixed(0)}s left',
-        );
-        notifyListeners();
-        await Future.delayed(const Duration(milliseconds: 250));
+      final userId = _userId;
+      if (userId == null || userId.isEmpty) {
+        throw Exception('Please sign in before uploading files.');
       }
+      if (_selectedFiles[index].status == FileUploadStatus.paused) return;
 
-      // 4. Processing
-      if (index >= _selectedFiles.length || _selectedFiles[index].status == FileUploadStatus.paused) return;
       _selectedFiles[index] = _selectedFiles[index].copyWith(
         status: FileUploadStatus.uploading,
-        progress: 0.85,
+        progress: 0.25,
         uploadSpeed: '',
         timeRemaining: '',
       );
       notifyListeners();
-      await Future.delayed(const Duration(milliseconds: 200));
 
-      // Trigger actual network upload API
       final uploadedList = await _apiService.uploadFiles(
-        userId: _userId!,
+        userId: userId,
         files: [file],
       );
 
@@ -2137,9 +2120,11 @@ class ChatProvider extends ChangeNotifier {
         throw Exception('Server rejected the attachment file content.');
       }
 
-      // Hand off to the Live WebSocket pipeline status tracking (+ polling fallback)
-      if (index >= _selectedFiles.length) return;
+      // Re-lookup by fileId after await so removals never corrupt another chip.
+      index = findIdx(activeId);
+      if (index == -1) return;
       final uploadedId = uploadedList.first.fileId;
+      activeId = uploadedId;
       _selectedFiles[index] = _selectedFiles[index].copyWith(
         fileId: uploadedId,
         language: uploadedList.first.language,
@@ -2148,9 +2133,9 @@ class ChatProvider extends ChangeNotifier {
       );
       notifyListeners();
       unawaited(_pollFileStatus(uploadedId));
-
     } catch (e) {
-      if (index < _selectedFiles.length && index != -1) {
+      index = findIdx(activeId);
+      if (index != -1) {
         _selectedFiles[index] = _selectedFiles[index].copyWith(
           status: FileUploadStatus.failed,
           errorMessage: e.toString().replaceAll('Exception: ', ''),
@@ -2188,6 +2173,7 @@ class ChatProvider extends ChangeNotifier {
                   ? 0.9
                   : (meta.status == FileUploadStatus.scanning ? 0.75 : 0.5)),
           errorMessage: meta.errorMessage,
+          warnings: meta.warnings,
         );
         notifyListeners();
         if (done) return;

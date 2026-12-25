@@ -2,6 +2,7 @@ import pytesseract
 from PIL import Image
 import io
 import logging
+import shutil
 
 logger = logging.getLogger(__name__)
 
@@ -11,6 +12,10 @@ class OCRService:
         """
         Extracts text from image bytes using Tesseract OCR.
         """
+        if shutil.which("tesseract") is None:
+            logger.warning("OCR skipped: Tesseract binary is not installed.")
+            return "[Image text can't be read: Tesseract OCR is not installed on the server.]"
+
         try:
             image = Image.open(io.BytesIO(file_content))
             
@@ -22,6 +27,9 @@ class OCRService:
                 
             return text.strip()
             
+        except pytesseract.TesseractNotFoundError:
+            logger.warning("OCR skipped: Tesseract binary not found.")
+            return "[Image text can't be read: Tesseract OCR is not installed on the server.]"
         except Exception as e:
             logger.error(f"OCR Error: {e}")
             return f"[OCR Error: Could not process image. {str(e)}]"

@@ -8,6 +8,7 @@ import 'package:record/record.dart';
 import '../models/plan_model.dart';
 import '../providers/auth_provider.dart';
 import '../models/agent_status.dart';
+import '../models/app_file.dart';
 import '../providers/chat_provider.dart';
 import '../providers/planning_provider.dart';
 import '../services/audio_recorder_helper.dart';
@@ -218,7 +219,10 @@ class _ChatInputState extends State<ChatInput>
 
   bool get _canSend {
     final cp = context.read<ChatProvider>();
+    final attachmentsReady = cp.selectedFiles
+        .every((f) => f.status == FileUploadStatus.ready);
     return _promptCtrl.text.trim().isNotEmpty &&
+        attachmentsReady &&
         !cp.isSessionExpired &&
         !cp.isRateLimited;
   }

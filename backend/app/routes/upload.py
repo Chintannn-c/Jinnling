@@ -683,6 +683,8 @@ async def get_file_metadata(file_id: str, current_user_id: str = Depends(get_cur
             "status": file_meta.get("status", "safe"),
             "risk_score": file_meta.get("risk_score", 0),
             "risk_level": file_meta.get("risk_level", "low"),
+            "quarantine_reason": file_meta.get("quarantine_reason"),
+            "warnings": file_meta.get("warnings") or [],
             "created_at": file_meta.get("created_at").isoformat() if file_meta.get("created_at") else None
         }
     except HTTPException:
