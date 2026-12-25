@@ -70,7 +70,8 @@ class SQLSettingsStore:
 
     def _active_mongo_db(self):
         """Return MongoDB handle in production; None when offline or a test overrides db_path."""
-        if self.db_path != self._default_db_path:
+        default_path = getattr(self, "_default_db_path", None)
+        if default_path is None or self.db_path != default_path:
             return None
         from app import database
         return database._database
