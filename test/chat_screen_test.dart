@@ -302,7 +302,7 @@ void main() {
       await tester.pump();
 
       // Empty state shows calm greeting without starter prompt chips
-      expect(find.text('How can I Help you ?'), findsOneWidget);
+      expect(find.text('How can I help you?'), findsOneWidget);
       expect(find.byType(ActionChip), findsNothing);
 
       // Enter text in composer TextField and submit

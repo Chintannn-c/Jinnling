@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:jinnling/widgets/code_panel.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -54,6 +55,7 @@ class _ChatScreenState extends State<ChatScreen>
   bool _showRightPanel = false;
   bool _isSidebarOpen = true;
   bool _showSearchPanel = false;
+  bool _isPlanning = false;
   final TextEditingController _searchController = TextEditingController();
 
   late AnimationController _panelController;
@@ -409,6 +411,34 @@ class _ChatScreenState extends State<ChatScreen>
     );
   }
 
+  void _showPlanRetrySnackBar(
+    String message, {
+    VoidCallback? onRetry,
+  }) {
+    if (!mounted) return;
+    final palette = AppPalette.of(context);
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message, style: TextStyle(color: palette.text)),
+          backgroundColor: palette.surface,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(color: palette.danger),
+          ),
+          action: onRetry == null
+              ? null
+              : SnackBarAction(
+                  label: 'Retry',
+                  textColor: palette.accent,
+                  onPressed: onRetry,
+                ),
+        ),
+      );
+  }
+
   Future<void> _sendPrompt(
     String prompt, {
     String code = '',
@@ -416,87 +446,120 @@ class _ChatScreenState extends State<ChatScreen>
   }) async {
     final chatProvider = context.read<ChatProvider>();
     if (chatProvider.isMissionMode) {
+      if (_isPlanning) return;
+      _isPlanning = true;
       final auth = context.read<AuthProvider>();
       final pp = context.read<PlanningProvider>();
       final userId = auth.user?.userId ?? 'anonymous';
       final token = auth.user?.token;
+      final originChatId = chatProvider.currentChatId;
+      void retryPlan() => _sendPrompt(prompt, code: code, error: error);
+
       chatProvider.beginPlanDraftPlaceholder(prompt);
+      chatProvider.clearFiles();
       _scrollToBottom(force: true);
-      final questions = await pp.fetchQuestions(
-        prompt,
-        userId,
-        token,
-        chatId: chatProvider.currentChatId,
-      );
-      if (!mounted) return;
-      Map<String, String>? answers;
-      if (questions.isNotEmpty) {
+
+      try {
+        final List<String> questions;
+        try {
+          questions = await pp.fetchQuestions(
+            prompt,
+            userId,
+            token,
+            chatId: originChatId,
+          );
+        } catch (_) {
+          if (!mounted) return;
+          chatProvider.clearPlanDraftPlaceholder(removeUserMessage: true);
+          _showPlanRetrySnackBar(
+            'Could not prepare plan questions.',
+            onRetry: retryPlan,
+          );
+          return;
+        }
+        if (!mounted) return;
+
+        Map<String, String>? answers;
+        if (questions.isNotEmpty) {
+          chatProvider.updatePlanDraftStages([
+            {
+              'role': 'questions',
+              'state': 'done',
+              'detail': 'Ready for ${questions.length} quick answer${questions.length == 1 ? '' : 's'}',
+            },
+            const {
+              'role': 'plan',
+              'state': 'waiting',
+              'detail': 'Waiting for your answers before generating plan',
+            },
+          ]);
+          answers = await showPlanQuestionsSheet(context, questions: questions);
+          if (!mounted || answers == null) {
+            pp.dismissQuestions();
+            chatProvider.clearPlanDraftPlaceholder(removeUserMessage: true);
+            return;
+          }
+        }
+        final answeredCount = answers?.length ?? 0;
         chatProvider.updatePlanDraftStages([
           {
             'role': 'questions',
             'state': 'done',
-            'detail': 'Ready for ${questions.length} quick answer${questions.length == 1 ? '' : 's'}',
+            'detail': questions.isEmpty
+                ? 'No clarifying questions needed'
+                : answeredCount > 0
+                    ? 'Answered $answeredCount question${answeredCount == 1 ? '' : 's'}'
+                    : 'Skipped questions',
           },
           const {
             'role': 'plan',
-            'state': 'waiting',
-            'detail': 'Waiting for your answers before generating plan',
+            'state': 'working',
+            'detail': 'Building structured steps and dependencies',
           },
         ]);
-        answers = await showPlanQuestionsSheet(context, questions: questions);
-        if (!mounted || answers == null) {
-          pp.dismissQuestions();
+        _scrollToBottom(force: true);
+
+        try {
+          await pp.generatePlan(
+            prompt,
+            userId,
+            token,
+            chatId: originChatId,
+            answers: answers,
+          );
+        } catch (_) {
+          if (!mounted) return;
           chatProvider.clearPlanDraftPlaceholder(removeUserMessage: true);
+          _showPlanRetrySnackBar(
+            'Could not generate plan. Please try again.',
+            onRetry: retryPlan,
+          );
           return;
         }
-      }
-      final answeredCount = answers?.length ?? 0;
-      chatProvider.updatePlanDraftStages([
-        {
-          'role': 'questions',
-          'state': 'done',
-          'detail': questions.isEmpty
-              ? 'No clarifying questions needed'
-              : answeredCount > 0
-                  ? 'Answered $answeredCount question${answeredCount == 1 ? '' : 's'}'
-                  : 'Skipped questions',
-        },
-        const {
-          'role': 'plan',
-          'state': 'working',
-          'detail': 'Building structured steps and dependencies',
-        },
-      ]);
-      _scrollToBottom(force: true);
-      pp
-          .generatePlan(
-        prompt,
-        userId,
-        token,
-        chatId: chatProvider.currentChatId,
-        answers: answers,
-      )
-          .then((_) async {
         if (!mounted) return;
         chatProvider.clearPlanDraftPlaceholder(removeUserMessage: true);
+
         final createdChatId = pp.currentPlan?.chatId;
-        if (createdChatId != null && createdChatId.isNotEmpty) {
-          if (chatProvider.currentChatId != createdChatId) {
-            await chatProvider.openChat(createdChatId);
-          } else {
-            await chatProvider.loadMessages(createdChatId);
+        // Never switch or overwrite if the user navigated to a different chat while planning.
+        if (createdChatId != null &&
+            createdChatId.isNotEmpty &&
+            chatProvider.currentChatId == originChatId) {
+          try {
+            if (chatProvider.currentChatId != createdChatId) {
+              await chatProvider.openChat(createdChatId);
+            } else {
+              await chatProvider.loadMessages(createdChatId);
+            }
+            await chatProvider.loadChats();
+          } catch (_) {
+            if (mounted) {
+              _showPlanRetrySnackBar('Plan created, but could not refresh chat.');
+            }
           }
-          await chatProvider.loadChats();
         }
-      }).catchError((_) {
-        if (!mounted) return;
-        chatProvider.clearPlanDraftPlaceholder(removeUserMessage: true);
-        chatProvider.sendMessage(
-          prompt: prompt,
-          code: code,
-          error: error,
-        );
-      });
+      } finally {
+        _isPlanning = false;
+      }
     } else {
       final sp = context.read<SettingsProvider>();
       final keys = {
@@ -516,6 +579,45 @@ class _ChatScreenState extends State<ChatScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _scrollToBottom(force: true);
     });
+  }
+
+  Widget _buildSidebarSelector({
+    required AuthProvider ap,
+    required bool isDark,
+  }) {
+    return Selector<
+        ChatProvider,
+        ({
+          List<(String, String, DateTime, int, String?)> chats,
+          String? currentChatId,
+          String query,
+        })>(
+      selector: (_, cp) => (
+        chats: cp.filteredChats
+            .map((c) => (c.chatId, c.title, c.updatedAt, c.messageCount, c.lastMessageSnippet))
+            .toList(),
+        currentChatId: cp.currentChatId,
+        query: cp.searchQuery,
+      ),
+      shouldRebuild: (prev, next) =>
+          prev.currentChatId != next.currentChatId ||
+          prev.query != next.query ||
+          !listEquals(prev.chats, next.chats),
+      builder: (context, _, _) => _buildSidebar(context.read<ChatProvider>(), ap, isDark),
+    );
+  }
+
+  Widget _buildCodePanelSelector(bool isDark, {VoidCallback? onClose}) {
+    return Selector<ChatProvider, ({String code, String language})>(
+      selector: (_, cp) => (code: cp.latestCode, language: cp.latestLanguage),
+      builder: (context, state, _) => RightCockpitPanel(
+        code: state.code,
+        language: state.language,
+        isDark: isDark,
+        isActive: _showRightPanel,
+        onClose: onClose,
+      ),
+    );
   }
 
   @override
@@ -543,14 +645,7 @@ class _ChatScreenState extends State<ChatScreen>
           : Drawer(
               backgroundColor: palette.surface,
               child: AppAnimatedDrawerContent(
-                child: Selector<ChatProvider, ({List<dynamic> chats, String? currentChatId, String query})>(
-                  selector: (_, cp) => (
-                    chats: cp.filteredChats.map((c) => (c.chatId, c.title, c.updatedAt, c.messageCount, c.lastMessageSnippet)).toList(),
-                    currentChatId: cp.currentChatId,
-                    query: cp.searchQuery,
-                  ),
-                  builder: (context, _, _) => _buildSidebar(context.read<ChatProvider>(), ap, isDark),
-                ),
+                child: _buildSidebarSelector(ap: ap, isDark: isDark),
               ),
             ),
       body: Stack(
@@ -567,14 +662,7 @@ class _ChatScreenState extends State<ChatScreen>
                     child: RepaintBoundary(
                     child: SizedBox(
                       width: 280,
-                      child: Selector<ChatProvider, ({List<dynamic> chats, String? currentChatId, String query})>(
-                        selector: (_, cp) => (
-                          chats: cp.filteredChats.map((c) => (c.chatId, c.title, c.updatedAt, c.messageCount, c.lastMessageSnippet)).toList(),
-                          currentChatId: cp.currentChatId,
-                          query: cp.searchQuery,
-                        ),
-                        builder: (context, _, _) => _buildSidebar(context.read<ChatProvider>(), ap, isDark),
-                      ),
+                      child: _buildSidebarSelector(ap: ap, isDark: isDark),
                     ),
                   ),
                 ),
@@ -612,6 +700,7 @@ class _ChatScreenState extends State<ChatScreen>
                                         int count,
                                         int version,
                                         bool isLoading,
+                                        bool isStreaming,
                                         String? streamingId,
                                         bool isOrchestrating,
                                       })
@@ -620,6 +709,7 @@ class _ChatScreenState extends State<ChatScreen>
                                         count: cp.messages.length,
                                         version: cp.messagesVersion,
                                         isLoading: cp.isLoading,
+                                        isStreaming: cp.isStreaming,
                                         streamingId: cp.streamingMessageId,
                                         isOrchestrating: cp.isOrchestrating,
                                       ),
@@ -699,20 +789,26 @@ class _ChatScreenState extends State<ChatScreen>
                   alignment: Alignment.centerRight,
                   child: RepaintBoundary(
                     child: SizedBox(
-                      width: MediaQuery.sizeOf(context).width * 0.30,
-                      child: Selector<ChatProvider, String>(
-                        selector: (_, cp) => cp.latestCode,
-                        builder: (context, code, _) => RightCockpitPanel(
-                          code: code,
-                          language: chatProvider.latestLanguage,
-                          isDark: isDark,
-                        ),
-                      ),
+                      width: (MediaQuery.sizeOf(context).width * 0.34).clamp(320.0, 560.0),
+                      child: _buildCodePanelSelector(isDark),
                     ),
                   ),
                 ),
             ],
           ),
+          if (!isWide && _showRightPanel)
+            Positioned.fill(
+              child: _buildCodePanelSelector(
+                isDark,
+                onClose: () {
+                  context.read<ChatProvider>().setWebMode(false);
+                  setState(() {
+                    _showRightPanel = false;
+                    _panelController.reverse();
+                  });
+                },
+              ),
+            ),
           Selector<ChatProvider, Map<String, dynamic>?>(
             selector: (_, cp) => cp.activeApproval,
             builder: (context, approval, _) {
@@ -834,102 +930,6 @@ class _ChatScreenState extends State<ChatScreen>
   );
 }
 
-  Widget _buildHeaderModelPicker(AppPalette palette) {
-    AgentStatusProvider? agent;
-    try {
-      agent = context.watch<AgentStatusProvider>();
-    } on ProviderNotFoundException catch (_) {
-      agent = null;
-    }
-    if (agent != null) {
-      showAgentFallbackNoticeIfNeeded(context, agent);
-    }
-    final opts = (agent?.allowedModelOptions ?? const [])
-        .where((o) => o.available)
-        .toList();
-    if (agent == null || opts.isEmpty) {
-      if (agent != null && agent.status == null && !agent.isLoading) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) agent?.fetchStatus(silent: true);
-        });
-      }
-      return const SizedBox.shrink();
-    }
-    final selected = opts.firstWhere(
-      (o) => o.id == agent?.selectedModelOption?.id,
-      orElse: () => opts.first,
-    );
-
-    final limitReached = agent.status?.isLimitReached ?? false;
-    final dur = AppMotion.duration(context, AppMotion.quick);
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: BouncyPopupMenu<String>(
-        tooltip: 'Select model',
-        enabled: !limitReached,
-        minWidth: 220,
-        maxWidth: 300,
-        borderRadius: 16,
-        onSelected: (id) => agent?.selectModel(id),
-        items: [
-          for (final o in opts)
-            BouncyMenuItem<String>(
-              value: o.id,
-              label: o.readableName,
-              leading: AgentModelIcon(model: o.model, fallbackColor: palette.muted),
-              selected: o.id == selected.id,
-              enabled: o.available,
-            ),
-        ],
-        builder: (_, isOpen) => Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              AnimatedSwitcher(
-                duration: dur,
-                switchInCurve: AppMotion.bounce,
-                child: AgentModelIcon(
-                  key: ValueKey(selected.id),
-                  model: selected.model,
-                  fallbackColor: palette.muted,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Flexible(
-                child: AnimatedSwitcher(
-                  duration: dur,
-                  child: Text(
-                    selected.readableName,
-                    key: ValueKey(selected.id),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.inter(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      color: limitReached ? palette.muted : palette.text,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 2),
-              AnimatedRotation(
-                turns: isOpen ? 0.5 : 0.0,
-                duration: AppMotion.duration(context, AppMotion.normal),
-                curve: AppMotion.bounce,
-                child: Icon(
-                  Icons.keyboard_arrow_down_rounded,
-                  size: 18,
-                  color: palette.muted,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _buildHeader({
     required AuthProvider ap,
     required AppPalette palette,
@@ -967,7 +967,7 @@ class _ChatScreenState extends State<ChatScreen>
                 ),
                 const SizedBox(width: 4),
                 Expanded(
-                  child: _buildHeaderModelPicker(palette),
+                  child: _HeaderModelPicker(palette: palette),
                 ),
                 const SizedBox(width: 4),
                 InkWell(
@@ -1383,7 +1383,7 @@ class _ChatScreenState extends State<ChatScreen>
             const RepaintBoundary(child: FloatingMascot()),
             const SizedBox(height: 12),
             Text(
-              'How can I Help you ?',
+              'How can I help you?',
               textAlign: TextAlign.center,
               style: GoogleFonts.sourceSerif4(
                 fontSize: 20,
@@ -1442,16 +1442,169 @@ class _ChatScreenState extends State<ChatScreen>
 // DYNAMIC TABBED RIGHT PANEL (Cockpit panel: Code + Telemetry)
 // ============================================================
 
+class _HeaderModelPicker extends StatefulWidget {
+  final AppPalette palette;
+  const _HeaderModelPicker({required this.palette});
+
+  @override
+  State<_HeaderModelPicker> createState() => _HeaderModelPickerState();
+}
+
+class _HeaderModelPickerState extends State<_HeaderModelPicker> {
+  AgentStatusProvider? _agent;
+  bool _didFetchStatus = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    AgentStatusProvider? next;
+    try {
+      next = context.read<AgentStatusProvider>();
+    } on ProviderNotFoundException catch (_) {
+      next = null;
+    }
+    if (_agent != next) {
+      _agent?.removeListener(_onAgentChanged);
+      _agent = next;
+      _didFetchStatus = false;
+      _agent?.addListener(_onAgentChanged);
+      _maybeFetchOnce();
+      _checkFallbackNotice();
+    }
+  }
+
+  void _onAgentChanged() {
+    if (!mounted) return;
+    _checkFallbackNotice();
+    setState(() {});
+  }
+
+  void _maybeFetchOnce() {
+    final agent = _agent;
+    if (agent == null || _didFetchStatus) return;
+    if (agent.status == null && !agent.isLoading && agent.error == null) {
+      _didFetchStatus = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && agent.status == null && !agent.isLoading && agent.error == null) {
+          unawaited(agent.fetchStatus(silent: true));
+        }
+      });
+    }
+  }
+
+  void _checkFallbackNotice() {
+    final agent = _agent;
+    if (agent == null || agent.modelFallbackNotice == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) showAgentFallbackNoticeIfNeeded(context, agent);
+    });
+  }
+
+  @override
+  void dispose() {
+    _agent?.removeListener(_onAgentChanged);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final agent = _agent;
+    final palette = widget.palette;
+    final opts = (agent?.allowedModelOptions ?? const [])
+        .where((o) => o.available)
+        .toList();
+    if (agent == null || opts.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final selected = opts.firstWhere(
+      (o) => o.id == agent.selectedModelOption?.id,
+      orElse: () => opts.first,
+    );
+    final limitReached = agent.status?.isLimitReached ?? false;
+    final dur = AppMotion.duration(context, AppMotion.quick);
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: BouncyPopupMenu<String>(
+        tooltip: 'Select model',
+        enabled: !limitReached,
+        minWidth: 220,
+        maxWidth: 300,
+        borderRadius: 16,
+        onSelected: agent.selectModel,
+        items: [
+          for (final o in opts)
+            BouncyMenuItem<String>(
+              value: o.id,
+              label: o.readableName,
+              leading: AgentModelIcon(model: o.model, fallbackColor: palette.muted),
+              selected: o.id == selected.id,
+              enabled: o.available,
+            ),
+        ],
+        builder: (_, isOpen) => Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              AnimatedSwitcher(
+                duration: dur,
+                switchInCurve: AppMotion.bounce,
+                child: AgentModelIcon(
+                  key: ValueKey(selected.id),
+                  model: selected.model,
+                  fallbackColor: palette.muted,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: AnimatedSwitcher(
+                  duration: dur,
+                  child: Text(
+                    selected.readableName,
+                    key: ValueKey(selected.id),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.inter(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: limitReached ? palette.muted : palette.text,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 2),
+              AnimatedRotation(
+                turns: isOpen ? 0.5 : 0.0,
+                duration: AppMotion.duration(context, AppMotion.normal),
+                curve: AppMotion.bounce,
+                child: Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 18,
+                  color: palette.muted,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class RightCockpitPanel extends StatefulWidget {
   final String code;
   final String language;
   final bool isDark;
+  final bool isActive;
+  final VoidCallback? onClose;
 
   const RightCockpitPanel({
     super.key,
     required this.code,
     required this.language,
     required this.isDark,
+    this.isActive = true,
+    this.onClose,
   });
 
   @override
@@ -1496,18 +1649,30 @@ class _RightCockpitPanelState extends State<RightCockpitPanel>
                   bottom: BorderSide(color: palette.border),
                 ),
               ),
-              child: TabBar(
-                controller: _tabController,
-                indicatorColor: palette.accent,
-                labelColor: palette.text,
-                unselectedLabelColor: palette.muted,
-                labelStyle: GoogleFonts.inter(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                ),
-                tabs: const [
-                  Tab(text: 'Code', icon: Icon(Icons.code_rounded, size: 16)),
-                  Tab(text: 'Telemetry', icon: Icon(Icons.hub_outlined, size: 16)),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TabBar(
+                      controller: _tabController,
+                      indicatorColor: palette.accent,
+                      labelColor: palette.text,
+                      unselectedLabelColor: palette.muted,
+                      labelStyle: GoogleFonts.inter(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      tabs: const [
+                        Tab(text: 'Code', icon: Icon(Icons.code_rounded, size: 16)),
+                        Tab(text: 'Telemetry', icon: Icon(Icons.hub_outlined, size: 16)),
+                      ],
+                    ),
+                  ),
+                  if (widget.onClose != null)
+                    IconButton(
+                      tooltip: 'Close panel',
+                      icon: Icon(Icons.close_rounded, size: 20, color: palette.muted),
+                      onPressed: widget.onClose,
+                    ),
                 ],
               ),
             ),
@@ -1521,7 +1686,7 @@ class _RightCockpitPanelState extends State<RightCockpitPanel>
                   language: widget.language,
                   isDark: widget.isDark,
                 ),
-                _OrchestrationTelemetryTab(isDark: widget.isDark),
+                _OrchestrationTelemetryTab(isDark: widget.isDark, isActive: widget.isActive),
               ],
             ),
           ),
@@ -1531,22 +1696,65 @@ class _RightCockpitPanelState extends State<RightCockpitPanel>
   }
 }
 
-class _OrchestrationTelemetryTab extends StatelessWidget {
+class _OrchestrationTelemetryTab extends StatefulWidget {
   final bool isDark;
-  const _OrchestrationTelemetryTab({required this.isDark});
+  final bool isActive;
+  const _OrchestrationTelemetryTab({required this.isDark, required this.isActive});
+
+  @override
+  State<_OrchestrationTelemetryTab> createState() => _OrchestrationTelemetryTabState();
+}
+
+class _OrchestrationTelemetryTabState extends State<_OrchestrationTelemetryTab> {
+  OrchestrationProvider? _orch;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    OrchestrationProvider? next;
+    try {
+      next = context.read<OrchestrationProvider>();
+    } on ProviderNotFoundException catch (_) {
+      next = null;
+    }
+    if (_orch != next) {
+      _orch?.stopPolling();
+      _orch = next;
+      _syncPolling();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _OrchestrationTelemetryTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isActive != widget.isActive) {
+      _syncPolling();
+    }
+  }
+
+  void _syncPolling() {
+    final orch = _orch;
+    if (orch == null) return;
+    if (widget.isActive) {
+      orch.startPolling();
+    } else {
+      orch.stopPolling();
+    }
+  }
+
+  @override
+  void dispose() {
+    _orch?.stopPolling();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    if (_orch == null) return const SizedBox.shrink();
 
-    return MultiProvider(
-      providers: [
-        ChangeNotifierProvider<OrchestrationProvider>(
-          create: (_) => OrchestrationProvider()..startPolling(),
-        ),
-      ],
-      child: Consumer<OrchestrationProvider>(
-        builder: (context, orch, _) {
+    return Consumer<OrchestrationProvider>(
+      builder: (context, orch, _) {
           return SingleChildScrollView(
             padding: const EdgeInsets.all(16),
             child: Column(
@@ -1722,7 +1930,6 @@ class _OrchestrationTelemetryTab extends StatelessWidget {
             ),
           );
         },
-      ),
     );
   }
 

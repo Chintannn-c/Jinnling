@@ -1135,19 +1135,21 @@ class ChatProvider extends ChangeNotifier {
         ? '**Code:**\n```$_selectedLanguage\n$code\n```\n\n**Error:** $error'
         : '```$_selectedLanguage\n$code\n```';
 
+    final fileIds = _selectedFiles.map((f) => f.fileId).toList();
     final userMessage = Message.userMessage(
       content: userContent,
       type: effectiveMode,
       language: _selectedLanguage,
-      fileId: _selectedFiles.isNotEmpty ? _selectedFiles.first.fileId : null,
+      fileId: fileIds.isNotEmpty ? fileIds.first : null,
       modes: activeModes,
     );
 
     _messages.add(userMessage);
+    // Clear composer attachments immediately on send (not after the stream finishes).
+    _selectedFiles = [];
     notifyListeners();
 
     try {
-      final fileIds = _selectedFiles.map((f) => f.fileId).toList();
       await _streamMessage(
         prompt,
         code,
@@ -1159,10 +1161,6 @@ class ChatProvider extends ChangeNotifier {
         modeOverride: effectiveMode,
         localUserMessageId: userMessage.messageId,
       );
-
-      // Clear files after successful send
-      _selectedFiles = [];
-      notifyListeners();
     } on RateLimitException catch (e) {
       setRateLimitCooldown(e.retryAfter);
     } catch (e) {
