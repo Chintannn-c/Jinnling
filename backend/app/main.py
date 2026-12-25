@@ -150,7 +150,7 @@ async def lifespan(app: FastAPI):
     logger.info("🚀 [STARTUP] COMPLETE: Jinnling 2.0 — Collaborative Multi-Agent Engine ready.")
 
     ngrok_tunnel = None
-    if settings.ENABLE_NGROK and not settings.is_production:
+    if settings.ENABLE_NGROK and not settings.is_production and not os.environ.get("PYTEST_CURRENT_TEST"):
         try:
             from pyngrok import ngrok
             if settings.NGROK_AUTH_TOKEN.strip():

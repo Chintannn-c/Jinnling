@@ -30,6 +30,11 @@ class RedisService:
             logger.info("✅ Connected to Upstash Redis")
         except Exception as e:
             logger.error(f"❌ Redis connection failed: {e}")
+            if self._redis is not None:
+                try:
+                    await self._redis.aclose()
+                except Exception:
+                    pass
             self._redis = None
 
     async def get(self, key: str) -> Optional[Any]:
