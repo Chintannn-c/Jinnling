@@ -70,10 +70,29 @@ async def _notify_stream_listeners(chat_id: str) -> None:
             cond.notify_all()
 
 
+_STREAM_REDIS_TTL_S = 600
+
+
+def _stream_redis():
+    try:
+        from app.services.redis_service import redis_service
+        return redis_service._redis
+    except Exception:
+        return None
+
+
 async def _append_stream_chunk(chat_id: str, chunk: str) -> None:
     buf = stream_buffers.get(chat_id)
     if buf is not None and len(buf) < 4000:
         buf.append(chunk)
+        r = _stream_redis()
+        if r is not None:
+            try:
+                key = f"stream:chunks:{chat_id}"
+                await r.rpush(key, chunk)
+                await r.expire(key, _STREAM_REDIS_TTL_S)
+            except Exception as exc:
+                logger.debug("Redis stream chunk push failed for %s: %s", chat_id, exc)
     await _notify_stream_listeners(chat_id)
 
 
@@ -455,6 +474,13 @@ async def stream_with_failover(
     active_streams[chat_id] = cancel_event
     stream_buffers[chat_id] = []
     stream_conditions[chat_id] = asyncio.Condition()
+    r = _stream_redis()
+    if r is not None:
+        try:
+            await r.delete(f"stream:chunks:{chat_id}")
+            await r.set(f"stream:active:{chat_id}", "1", ex=_STREAM_REDIS_TTL_S)
+        except Exception as exc:
+            logger.debug("Redis stream init failed for %s: %s", chat_id, exc)
     
     last_heartbeat = time.time()
 
@@ -1204,6 +1230,14 @@ async def stream_with_failover(
             is_current = active_streams.get(chat_id) is cancel_event
             if is_current:
                 active_streams.pop(chat_id, None)
+                r = _stream_redis()
+                if r is not None:
+                    try:
+                        await r.delete(f"stream:active:{chat_id}")
+                        if cancel_event.is_set():
+                            await r.delete(f"stream:chunks:{chat_id}")
+                    except Exception as exc:
+                        logger.debug("Redis stream finish failed for %s: %s", chat_id, exc)
             await _notify_stream_listeners(chat_id)
             if is_current:
                 if chat_id in stream_buffers and not cancel_event.is_set():

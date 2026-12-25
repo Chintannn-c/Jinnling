@@ -625,36 +625,59 @@ async def resume_stream(
         raise HTTPException(status_code=403, detail="Not authorized to access this chat")
 
     from app.services.llm_gateway import active_streams, stream_buffers, stream_conditions
+    from app.services.redis_service import redis_service
 
     async def buffer_generator():
         idx = max(0, int(from_index))
         while True:
-            buffer = stream_buffers.get(chat_id, [])
-            if idx < len(buffer):
-                batch = buffer[idx:]
-                idx = len(buffer)
-                for chunk in batch:
-                    yield ServerSentEvent(data=json.dumps({"text": chunk, "done": False}))
+            if chat_id in stream_buffers or chat_id in active_streams:
+                buffer = stream_buffers.get(chat_id, [])
+                if idx < len(buffer):
+                    batch = buffer[idx:]
+                    idx = len(buffer)
+                    for chunk in batch:
+                        yield ServerSentEvent(data=json.dumps({"text": chunk, "done": False}))
+                    continue
+
+                if chat_id not in active_streams:
+                    yield ServerSentEvent(data=json.dumps({"text": "", "done": True, "chat_id": chat_id}))
+                    return
+
+                cond = stream_conditions.get(chat_id)
+                if cond is None:
+                    await asyncio.sleep(0.1)
+                    continue
+
+                try:
+                    async with cond:
+                        # Re-check buffer length and active flag inside the lock to avoid lost wakeups.
+                        buffer = stream_buffers.get(chat_id, [])
+                        if idx < len(buffer) or chat_id not in active_streams:
+                            continue
+                        await asyncio.wait_for(cond.wait(), timeout=15.0)
+                except asyncio.TimeoutError:
+                    yield ServerSentEvent(data=json.dumps({"type": "ping", "text": "", "done": False}))
                 continue
 
-            if chat_id not in active_streams:
-                yield ServerSentEvent(data=json.dumps({"text": "", "done": True, "chat_id": chat_id}))
-                return
-
-            cond = stream_conditions.get(chat_id)
-            if cond is None:
-                await asyncio.sleep(0.1)
-                continue
-
-            try:
-                async with cond:
-                    # Re-check buffer length and active flag inside the lock to avoid lost wakeups.
-                    buffer = stream_buffers.get(chat_id, [])
-                    if idx < len(buffer) or chat_id not in active_streams:
+            # Cross-worker resume via Redis when stream isn't hosted on this process.
+            r = redis_service._redis
+            if r is not None:
+                try:
+                    batch = await r.lrange(f"stream:chunks:{chat_id}", idx, -1)
+                    if batch:
+                        idx += len(batch)
+                        for chunk in batch:
+                            yield ServerSentEvent(data=json.dumps({"text": chunk, "done": False}))
                         continue
-                    await asyncio.wait_for(cond.wait(), timeout=15.0)
-            except asyncio.TimeoutError:
-                yield ServerSentEvent(data=json.dumps({"type": "ping", "text": "", "done": False}))
+                    is_active = await r.exists(f"stream:active:{chat_id}")
+                    if is_active:
+                        await asyncio.sleep(0.25)
+                        continue
+                except Exception:
+                    pass
+
+            yield ServerSentEvent(data=json.dumps({"text": "", "done": True, "chat_id": chat_id}))
+            return
 
     return EventSourceResponse(buffer_generator(), headers={"X-Accel-Buffering": "no"})
 
