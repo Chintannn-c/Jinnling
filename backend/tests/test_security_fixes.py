@@ -143,10 +143,10 @@ def test_critic_size_limit_and_piston_opt_in(sec_client, monkeypatch):
     res = client.post("/api/critic", headers=headers, json={"code": big_code, "language": "python"})
     assert res.status_code in (413, 422)
 
-    # Remote Piston disabled by default when Docker unavailable
+    # Sandbox disabled/unavailable when Docker client is missing
     monkeypatch.setattr(exec_route, "docker_client", None)
+    monkeypatch.setattr(exec_route, "_docker_init_attempted", True)
     monkeypatch.setattr(exec_route.settings, "ALLOW_NATIVE_CODE_EXECUTION", False)
-    monkeypatch.setattr(exec_route.settings, "ALLOW_REMOTE_PISTON_FALLBACK", False)
     exec_res = client.post("/api/execute", headers=headers, json={"code": "print(1)", "language": "python"})
     assert exec_res.status_code == 200
-    assert "ALLOW_REMOTE_PISTON_FALLBACK" in (exec_res.json().get("error") or "")
+    assert "Docker is required" in (exec_res.json().get("error") or "")

@@ -219,7 +219,7 @@ def _run_in_tmpdir(code: str, lang: str, start_time: float, max_retries: int = 1
                     cmd,
                     capture_output=True,
                     text=True,
-                    timeout=15.0,
+                    timeout=float(settings.EXECUTION_TIMEOUT),
                     cwd=tmpdir,
                     env=safe_env,
                 )
@@ -264,7 +264,7 @@ def _run_in_tmpdir(code: str, lang: str, start_time: float, max_retries: int = 1
             except subprocess.TimeoutExpired:
                 return ExecutionResponse(
                     output="",
-                    error="Execution Timed Out (Limit: 15s)",
+                    error=f"Execution Timed Out (Limit: {settings.EXECUTION_TIMEOUT}s)",
                     execution_time=round(time.time() - start_time, 3),
                     notice="\n".join(notice_lines) if notice_lines else None,
                     auto_installed=installed_packages if installed_packages else None,
@@ -286,6 +286,88 @@ def _run_in_tmpdir(code: str, lang: str, start_time: float, max_retries: int = 1
     )
 
 
+SANDBOX_CONFIG = {
+    "python": {
+        "image": "python:3.12-slim",
+        "command_prefix": ["python", "-c"],
+    },
+    "javascript": {
+        "image": "node:20-alpine",
+        "command_prefix": ["node", "-e"],
+    },
+    "js": {
+        "image": "node:20-alpine",
+        "command_prefix": ["node", "-e"],
+    },
+}
+
+
+def _run_in_docker_sandbox(client, lang: str, code: str, timeout_s: float, start_time: float, user_id: str) -> ExecutionResponse:
+    """Execute user code strictly inside a hardened Docker container (runs off the event loop)."""
+    cfg = SANDBOX_CONFIG[lang]
+    container = None
+    try:
+        container = client.containers.run(
+            image=cfg["image"],
+            command=[*cfg["command_prefix"], code],
+            network_disabled=True,
+            mem_limit="128m",
+            cpu_period=100000,
+            cpu_quota=50000,            # 0.5 CPU core
+            pids_limit=64,              # Process limit against fork bombs
+            read_only=True,
+            tmpfs={"/tmp": "size=16m,noexec,nosuid"},
+            security_opt=["no-new-privileges"],
+            cap_drop=["ALL"],
+            stderr=True,
+            stdout=True,
+            detach=True,
+            remove=False,               # Keep until logs are read, then force-remove in finally
+            user="nobody",
+            working_dir="/tmp",  # nosec
+        )
+        try:
+            result = container.wait(timeout=timeout_s)
+            exit_code = result.get("StatusCode", 0)
+            logs = container.logs(stdout=True, stderr=True).decode("utf-8", errors="replace")
+        except Exception:
+            try:
+                container.kill()
+            except Exception:
+                pass
+            return ExecutionResponse(
+                output="",
+                error=f"Execution Timed Out (Limit: {timeout_s}s)",
+                execution_time=round(time.time() - start_time, 3),
+            )
+
+        execution_time = round(time.time() - start_time, 3)
+        if exit_code != 0:
+            return ExecutionResponse(
+                output="",
+                error=logs if logs else f"Runtime Error (Exit Code: {exit_code})",
+                execution_time=execution_time,
+            )
+        return ExecutionResponse(
+            output=logs,
+            error=None,
+            execution_time=execution_time,
+        )
+    except Exception as e:
+        logger.error("Docker Execution failed for user %s: %s", user_id, e)
+        return ExecutionResponse(
+            output="",
+            error="Code execution infrastructure error. Please try again later.",
+            execution_time=round(time.time() - start_time, 3),
+        )
+    finally:
+        if container is not None:
+            try:
+                container.remove(force=True)
+            except Exception:
+                pass
+
+
 # ═══════════════════════════════════════════════════════
 # ENDPOINT: Execute Code
 # ═══════════════════════════════════════════════════════
@@ -295,7 +377,7 @@ async def execute_code(
     current_user_id: str = Depends(get_current_user_id)
 ):
     """
-    Execute user code in a secure sandbox with auto-healing and image capture.
+    Execute user code strictly inside an isolated Docker sandbox.
     """
     lang = request.language.lower()
     code = request.code
@@ -318,143 +400,25 @@ async def execute_code(
             execution_time=round(time.time() - start_time, 3)
         )
 
-    # Python executions are securely sandboxed inside Docker (locally) or Piston (cloud),
-    # so we do not need to restrict standard library imports like 'os' or 'sys'.
-
-    import asyncio
-
-    client = await asyncio.to_thread(_get_docker_client)
-    if not client:
-        if is_cloud or not settings.ALLOW_NATIVE_CODE_EXECUTION:
-            if not settings.ALLOW_REMOTE_PISTON_FALLBACK:
-                return ExecutionResponse(
-                    output="",
-                    error=(
-                        "Code execution sandbox is unavailable on this server. "
-                        "Docker is required, or enable ALLOW_REMOTE_PISTON_FALLBACK=true "
-                        "to allow sending code to the external Piston service (emkc.org)."
-                    ),
-                    execution_time=round(time.time() - start_time, 3),
-                )
-            logger.info("[EXECUTION] Docker unavailable; using remote Piston sandbox (opt-in enabled).")
-            import httpx
-
-            piston_lang = "javascript" if lang in ["js", "javascript"] else lang
-            payload = {
-                "language": piston_lang,
-                "version": "*",
-                "files": [{"content": code}],
-            }
-
-            try:
-                async with httpx.AsyncClient(timeout=10.0) as client:
-                    response = await client.post(
-                        "https://emkc.org/api/v2/piston/execute",
-                        json=payload,
-                    )
-                    response.raise_for_status()
-                    res_data = response.json()
-                    run_res = res_data.get("run", {})
-
-                execution_time = round(time.time() - start_time, 3)
-                stderr = run_res.get("stderr", "")
-                stdout = run_res.get("stdout", "")
-                output = run_res.get("output", "")
-
-                return ExecutionResponse(
-                    output=output if output else stdout,
-                    error=stderr if stderr else None,
-                    execution_time=execution_time,
-                )
-            except Exception as ex:
-                logger.error("Remote Piston sandbox failed: %s", ex)
-                return ExecutionResponse(
-                    output="",
-                    error="Remote execution sandbox is unavailable. Native fallback is disabled by server policy.",
-                    execution_time=round(time.time() - start_time, 3),
-                )
-
-        logger.warning("[EXECUTION] Using local subprocess execution because ALLOW_NATIVE_CODE_EXECUTION=true.")
-        retries = 1 if settings.ALLOW_EXECUTION_AUTO_INSTALL else 0
-        return await asyncio.to_thread(_run_in_tmpdir, code, lang, start_time, max_retries=retries)
-
-    # Map languages to Docker images and commands
-    config = {
-        "python": {
-            "image": "python:3.11-alpine",
-            "command": ["python", "-c", code],
-        },
-        "javascript": {
-            "image": "node:18-alpine",
-            "command": ["node", "-e", code],
-        },
-        "js": {
-            "image": "node:18-alpine",
-            "command": ["node", "-e", code],
-        }
-    }
-
-    if lang not in config:
+    if lang not in SANDBOX_CONFIG:
         return ExecutionResponse(
             output="",
             error=f"Language '{lang}' cannot run in the sandbox. Only Python and JavaScript are supported (TypeScript, Java, C, C++, C#, Go, Rust, PHP, Dart/Flutter, R, Assembly, Kotlin, Swift, SQL, Ruby, Scala, Bash, and MATLAB cannot run here).",
             execution_time=round(time.time() - start_time, 3)
         )
 
-    try:
-        # Create and run container with strict resource limits
-        container = client.containers.run(
-            image=config[lang]["image"],
-            command=config[lang]["command"],
-            network_disabled=True,      # No internet access
-            mem_limit="128m",           # Max 128MB RAM
-            cpu_period=100000,
-            cpu_quota=50000,            # 0.5 CPU core limit
-            stderr=True,
-            stdout=True,
-            detach=True,
-            remove=True,                # Auto-remove after finish
-            user="nobody",              # Run as non-root
-            working_dir="/tmp"  # nosec
-        )
+    import asyncio
 
-        # Wait for completion or timeout
-        exit_code = 0
-        try:
-            # wait() returns a dict with 'StatusCode'
-            result = container.wait(timeout=5.0)
-            exit_code = result.get('StatusCode', 0)
-            logs = container.logs().decode('utf-8')
-        except Exception:
-            container.kill()
-            return ExecutionResponse(
-                output="",
-                error="Execution Timed Out (Limit: 5s)",
-                execution_time=round(time.time() - start_time, 3)
-            )
-
-        execution_time = round(time.time() - start_time, 3)
-        
-        if exit_code != 0:
-            return ExecutionResponse(
-                output="",
-                error=logs if logs else f"Runtime Error (Exit Code: {exit_code})",
-                execution_time=execution_time
-            )
-
-        return ExecutionResponse(
-            output=logs,
-            error=None,
-            execution_time=execution_time
-        )
-        
-    except Exception as e:
-        logger.error(f"Docker Execution failed for user {current_user_id}: {e}")
+    client = await asyncio.to_thread(_get_docker_client)
+    if not client:
         return ExecutionResponse(
             output="",
-            error="Code execution infrastructure error. Please try again later.",
-            execution_time=round(time.time() - start_time, 3)
+            error="Code execution sandbox is unavailable on this server. Docker is required.",
+            execution_time=round(time.time() - start_time, 3),
         )
+
+    timeout_s = float(settings.EXECUTION_TIMEOUT)
+    return await asyncio.to_thread(_run_in_docker_sandbox, client, lang, code, timeout_s, start_time, current_user_id)
 
 
 # ═══════════════════════════════════════════════════════
