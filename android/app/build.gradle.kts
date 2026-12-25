@@ -55,12 +55,24 @@ android {
 
     buildTypes {
         release {
-            // Uses android/key.properties when provided; falls back to debug keys locally.
-            signingConfig = if (keystorePropertiesFile.exists()) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            val isReleaseTask = gradle.startParameter.taskNames.any {
+                it.contains("release", ignoreCase = true)
             }
+            if (!keystorePropertiesFile.exists()) {
+                if (isReleaseTask) {
+                    throw GradleException(
+                        "Missing android/key.properties. Configure release signing before building a release APK/AAB."
+                    )
+                }
+            } else {
+                signingConfig = signingConfigs.getByName("release")
+            }
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
 }
