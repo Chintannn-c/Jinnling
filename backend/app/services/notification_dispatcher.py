@@ -274,7 +274,7 @@ async def emit_notification(
     if settings.get("push", True):
         fcm_tokens = [t for t in (user.get("fcm_tokens") or []) if isinstance(t, str) and t]
         if fcm_tokens:
-            from app.services.firebase_service import send_fcm_notification
+            from app.services.firebase_service import FCM_UNREGISTERED, send_fcm_notification
             channel_id = "main_channel" if settings.get("sound", True) else "silent_channel"
             fcm_data = {
                 "id": serialized["id"],
@@ -282,9 +282,18 @@ async def emit_notification(
                 "severity": severity,
                 "timestamp": serialized["timestamp"],
             }
+            dead_tokens: list[str] = []
             for tok in fcm_tokens:
-                if await send_fcm_notification(tok, title, message, fcm_data, channel_id=channel_id):
+                res = await send_fcm_notification(tok, title, message, fcm_data, channel_id=channel_id)
+                if res == FCM_UNREGISTERED:
+                    dead_tokens.append(tok)
+                elif res:
                     fcm_sent += 1
+            if dead_tokens:
+                await db.users.update_one(
+                    {"_id": user_id},
+                    {"$pull": {"fcm_tokens": {"$in": dead_tokens}}},
+                )
 
     webhook_results = await dispatch_webhooks(settings, serialized, client=http_client)
     return {"delivered": True, "notification": serialized, "webhooks": webhook_results, "fcm_sent": fcm_sent}

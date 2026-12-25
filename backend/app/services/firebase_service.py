@@ -62,6 +62,9 @@ async def verify_firebase_id_token(id_token: str) -> dict:
     )
 
 
+FCM_UNREGISTERED = "__FCM_UNREGISTERED__"
+
+
 async def send_fcm_notification(
     token: str,
     title: str,
@@ -70,7 +73,10 @@ async def send_fcm_notification(
     *,
     channel_id: str = "main_channel",
 ) -> Optional[str]:
-    """Send a single FCM push notification. Returns message ID or None on failure."""
+    """Send a single FCM push notification.
+
+    Returns message ID, FCM_UNREGISTERED if the token is dead, or None on transient failure.
+    """
     if not token or not init_firebase():
         return None
     from firebase_admin import messaging
@@ -86,6 +92,9 @@ async def send_fcm_notification(
     )
     try:
         return await asyncio.to_thread(messaging.send, message)
+    except (messaging.UnregisteredError, messaging.SenderIdMismatchError):
+        logger.info("FCM token unregistered; flagging for removal.")
+        return FCM_UNREGISTERED
     except Exception as exc:
         logger.warning("FCM send failed: %s", exc)
         return None

@@ -54,7 +54,7 @@ class NotificationService {
 
     // 2. Initialize Local Notifications
     if (!kIsWeb) {
-      const AndroidInitializationSettings androidSettings = AndroidInitializationSettings('@mipmap/ic_launcher');
+      const AndroidInitializationSettings androidSettings = AndroidInitializationSettings('@mipmap/launcher_icon');
       const DarwinInitializationSettings iosSettings = DarwinInitializationSettings();
       const InitializationSettings initSettings = InitializationSettings(
         android: androidSettings,
