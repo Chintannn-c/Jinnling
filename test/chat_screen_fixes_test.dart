@@ -150,10 +150,6 @@ class _SpyChat extends ChangeNotifier implements ChatProvider {
   @override
   bool get isRateLimited => false;
   @override
-  bool get isLimitReached => false;
-  @override
-  bool get deepAvailable => true;
-  @override
   bool get deepDisabled => false;
   @override
   bool get webSearchEnabled => false;
@@ -172,17 +168,11 @@ class _SpyChat extends ChangeNotifier implements ChatProvider {
   @override
   String get latestLanguage => 'python';
   @override
-  int get rateLimitSecondsRemaining => 0;
-  @override
   int get rateLimitRemainingSeconds => 0;
   @override
   List<Map<String, dynamic>> get collections => const [];
   @override
   Set<String> get activeCollectionIds => const {};
-  @override
-  String get limitCountdownLabel => '';
-  @override
-  DateTime? get limitResetAt => null;
   @override
   String? get currentChatId => activeChatId;
   @override
