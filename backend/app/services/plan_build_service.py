@@ -472,9 +472,22 @@ class PlanBuildService:
             answers_text = "\nUSER ANSWERS:\n" + "\n".join(
                 f"- {k}: {v}" for k, v in answers.items() if str(v).strip()
             )
+        from app.services.context_manager import ContextManager
+        trimmed_history = ContextManager.trim_history_for_model(
+            history or [],
+            prompt_text=goal + answers_text,
+            model_name=settings.GEMINI_MODEL,
+            reserve_output_tokens=2048,
+        )
+        history_block = ""
+        if trimmed_history:
+            history_block = "\nRECENT CONVERSATION:\n" + "\n".join(
+                f"{m.get('role', 'user')}: {str(m.get('content', ''))[:1000]}"
+                for m in trimmed_history
+            ) + "\n"
         prompt = f"""You are a senior software architect creating a reviewable build plan.
 Do NOT write file contents yet — only design the plan.
-GOAL: {goal}{answers_text}
+GOAL: {goal}{answers_text}{history_block}
 
 Return ONLY valid JSON matching this schema:
 {{
@@ -849,6 +862,10 @@ Rules:
         total_retries = 0
         total_tokens_est = 0
         final_state = "completed"
+        from app.services.subscriptions import get_user_subscription, is_developer_plan
+        is_dev = is_developer_plan(
+            (await get_user_subscription(user_id, db=db, settings=settings)).get("plan")
+        )
 
         async def _save():
             doc["files"] = list(file_records.values())
@@ -946,7 +963,7 @@ Rules:
                                 previous_attempts=step_attempts,
                             )
                             total_tokens_est += max(1, len(prompt_str) // 4)
-                            if total_tokens_est > int(settings.PLAN_MAX_TOKENS):
+                            if not is_dev and total_tokens_est > int(settings.PLAN_MAX_TOKENS):
                                 raise RuntimeError(f"Token budget exceeded ({settings.PLAN_MAX_TOKENS}).")
 
                             if step_executor is not None:

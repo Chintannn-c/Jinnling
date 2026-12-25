@@ -198,7 +198,7 @@ class AIOrchestrator:
         if agent_outputs:
             await socket_manager.broadcast_to_user(user_id, {"type": "orchestration_state", "message": "Synthesizing parallel agent outputs..."})
             synthesis_result = await synthesis_engine.synthesize(
-                clean_prompt, agent_outputs, workflow_id
+                clean_prompt, agent_outputs, workflow_id, history=history
             )
             final_answer = synthesis_result["content"]
             strategy = synthesis_result["strategy"]
@@ -461,7 +461,7 @@ class AIOrchestrator:
             if failed_roles:
                 yield f"*Note: Partial multi-role synthesis — unavailable role(s): {', '.join(failed_roles)}.*\n\n"
             async for chunk in synthesis_engine.stream_synthesize(
-                clean_prompt, agent_outputs, workflow_id, meta_out=meta_out
+                clean_prompt, agent_outputs, workflow_id, meta_out=meta_out, history=history
             ):
                 yield chunk
             await _emit({
@@ -623,10 +623,8 @@ class AIOrchestrator:
     async def _emergency_fallback(self, prompt: str, history: List[Dict]) -> str:
         """Last-resort direct call to Gemini."""
         try:
-            contents = []
-            for msg in history:
-                contents.append({"role": msg["role"], "parts": [{"text": msg["content"]}]})
-            contents.append({"role": "user", "parts": [{"text": prompt}]})
+            from .context_manager import ContextManager
+            contents = ContextManager.to_gemini_contents(history or [], prompt)
             with llm_stage("deep/fallback"):
                 answer = await gemini_mod.generate(contents)
             if answer and answer.strip():

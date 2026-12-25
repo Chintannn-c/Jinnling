@@ -95,6 +95,7 @@ class SynthesisEngine:
         user_prompt: str,
         agent_outputs: List[Dict[str, Any]],
         workflow_id: str = None,
+        history: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """
         Takes a list of agent outputs and produces a unified final response.
@@ -140,7 +141,7 @@ class SynthesisEngine:
 
         # Call the Judge model
         try:
-            contents = self._judge_contents(synthesis_input)
+            contents = self._judge_contents(synthesis_input, history=history)
             with llm_stage("deep/synth"):
                 final_content = await gemini_mod.generate(contents)
             strategy = f"Judge synthesis from {len(clean_outputs)} agents"
@@ -149,10 +150,15 @@ class SynthesisEngine:
             logger.error(f"❌ [SYNTHESIS] Gemini Judge failed: {e}. Pivoting to Groq/Llama for emergency synthesis.")
             try:
                 from . import groq_service as groq_mod
+                from .context_manager import ContextManager
+                trimmed_hist = ContextManager.trim_history_for_model(
+                    history or [], prompt_text=synthesis_input, system_prompt=SYNTHESIS_SYSTEM_PROMPT, reserve_output_tokens=1024
+                )
                 with llm_stage("deep/synth_fallback"):
                     final_content = await groq_mod.generate(
                         messages=[
                             {"role": "system", "content": SYNTHESIS_SYSTEM_PROMPT},
+                            *trimmed_hist,
                             {"role": "user", "content": synthesis_input}
                         ],
                     )
@@ -237,12 +243,27 @@ class SynthesisEngine:
         synthesis_input += "SYNTHESIZE the above into ONE final response. Follow the synthesis rules.\n"
         return clean_outputs, synthesis_input
 
-    def _judge_contents(self, synthesis_input: str) -> List[Dict[str, Any]]:
-        return [
+    def _judge_contents(
+        self,
+        synthesis_input: str,
+        history: Optional[List[Dict[str, Any]]] = None,
+    ) -> List[Dict[str, Any]]:
+        from .context_manager import ContextManager
+        from app.config import get_settings
+
+        trimmed_hist = ContextManager.trim_history_for_model(
+            history or [],
+            prompt_text=synthesis_input,
+            system_prompt=SYNTHESIS_SYSTEM_PROMPT,
+            model_name=get_settings().GEMINI_MODEL,
+            reserve_output_tokens=2048,
+        )
+        contents = [
             {"role": "user", "parts": [{"text": SYNTHESIS_SYSTEM_PROMPT}]},
             {"role": "model", "parts": [{"text": "I understand. I will merge the expert outputs into one cohesive response."}]},
-            {"role": "user", "parts": [{"text": synthesis_input}]},
         ]
+        contents.extend(ContextManager.to_gemini_contents(trimmed_hist, synthesis_input))
+        return contents
 
     async def stream_synthesize(
         self,
@@ -250,6 +271,7 @@ class SynthesisEngine:
         agent_outputs: List[Dict[str, Any]],
         workflow_id: str,
         meta_out: Optional[Dict[str, Any]] = None,
+        history: Optional[List[Dict[str, Any]]] = None,
     ):
         """Stream synthesized response chunks so Deep mode hits low TTFT."""
         self.synthesis_count += 1
@@ -266,7 +288,7 @@ class SynthesisEngine:
         try:
             with llm_stage("deep/synth"):
                 async for chunk in gemini_mod.stream_generate(
-                    self._judge_contents(synthesis_input),
+                    self._judge_contents(synthesis_input, history=history),
                     meta_out=meta_out,
                 ):
                     yield chunk
@@ -275,10 +297,15 @@ class SynthesisEngine:
             logger.warning(f"Streaming synthesis via Gemini failed ({e}); falling back to Groq...")
         try:
             from . import groq_service as groq_mod
+            from .context_manager import ContextManager
+            trimmed_hist = ContextManager.trim_history_for_model(
+                history or [], prompt_text=synthesis_input, system_prompt=SYNTHESIS_SYSTEM_PROMPT, reserve_output_tokens=1024
+            )
             with llm_stage("deep/synth_fallback"):
                 async for chunk in groq_mod.stream_generate(
                     [
                         {"role": "system", "content": SYNTHESIS_SYSTEM_PROMPT},
+                        *trimmed_hist,
                         {"role": "user", "content": synthesis_input},
                     ],
                     meta_out=meta_out,

@@ -150,6 +150,9 @@ async def generate_code(request: GenerateRequest, current_user_id: str = Depends
         except PermissionError:
             raise HTTPException(status_code=403, detail="Not authorized to access this chat")
 
+        # Load prior chat history BEFORE saving current message (and count it in quota).
+        history = await chat_service.get_chat_context(chat_id, max_messages=10) if request.chat_id else []
+
         # SECURITY FIX: Pass current_user_id for ownership verification
         fid = request.file_ids[0] if request.file_ids else None
         await chat_service.save_message(
@@ -172,9 +175,19 @@ async def generate_code(request: GenerateRequest, current_user_id: str = Depends
             response_language=request.response_language,
         )
         prompt_text, temperature, max_tokens = await _apply_user_settings(prompt_text, current_user_id, chat_id)
+        from app.services.context_manager import ContextManager
+        from app.prompts.templates import SYSTEM_INSTRUCTION
+        trimmed_history = ContextManager.trim_history_for_model(
+            history,
+            prompt_text=prompt_text,
+            system_prompt=SYSTEM_INSTRUCTION,
+            model_name=get_settings().GEMINI_MODEL,
+            reserve_output_tokens=int(max_tokens or 1024),
+        )
+        quota_prompt = prompt_text + "\n".join(str(m.get("content", "")) for m in trimmed_history)
         reservation, err_resp = await _reserve_quota_or_429(
             current_user_id,
-            prompt_text,
+            quota_prompt,
             max_tokens,
             is_deep=request.deep_mode,
         )
@@ -182,7 +195,7 @@ async def generate_code(request: GenerateRequest, current_user_id: str = Depends
             return err_resp
         content = ""
         try:
-            contents = [{"role": "user", "parts": [{"text": prompt_text}]}]
+            contents = ContextManager.to_gemini_contents(trimmed_history, prompt_text)
             content = await gemini_service.generate(
                 contents,
                 temperature=temperature,
@@ -190,7 +203,7 @@ async def generate_code(request: GenerateRequest, current_user_id: str = Depends
                 deep_mode=request.deep_mode,
             )
         finally:
-            await _settle_quota(reservation, prompt_text=prompt_text, output_text=content, is_deep=request.deep_mode)
+            await _settle_quota(reservation, prompt_text=quota_prompt, output_text=content, is_deep=request.deep_mode)
 
         # SECURITY FIX: Pass current_user_id for ownership verification
         message_id = await chat_service.save_message(
@@ -227,6 +240,7 @@ async def debug_code(request: DebugRequest, current_user_id: str = Depends(get_c
         except PermissionError:
             raise HTTPException(status_code=403, detail="Not authorized to access this chat")
 
+        history = await chat_service.get_chat_context(chat_id, max_messages=10) if request.chat_id else []
         user_content = f"**Code:**\n```{request.language}\n{request.code}\n```\n\n**Error:** {request.error}"
         
         # SECURITY FIX: Pass current_user_id
@@ -241,9 +255,19 @@ async def debug_code(request: DebugRequest, current_user_id: str = Depends(get_c
         file_context = await _build_file_context(request.file_ids, current_user_id, request.error)
         prompt_text = build_prompt(prompt="Fix this code" + file_context, language=request.language, difficulty=request.difficulty, type="debug", code=request.code, error=request.error)
         prompt_text, temperature, max_tokens = await _apply_user_settings(prompt_text, current_user_id, chat_id)
+        from app.services.context_manager import ContextManager
+        from app.prompts.templates import SYSTEM_INSTRUCTION
+        trimmed_history = ContextManager.trim_history_for_model(
+            history,
+            prompt_text=prompt_text,
+            system_prompt=SYSTEM_INSTRUCTION,
+            model_name=get_settings().GEMINI_MODEL,
+            reserve_output_tokens=int(max_tokens or 1024),
+        )
+        quota_prompt = prompt_text + "\n".join(str(m.get("content", "")) for m in trimmed_history)
         reservation, err_resp = await _reserve_quota_or_429(
             current_user_id,
-            prompt_text,
+            quota_prompt,
             max_tokens,
             is_deep=request.deep_mode,
         )
@@ -251,7 +275,7 @@ async def debug_code(request: DebugRequest, current_user_id: str = Depends(get_c
             return err_resp
         content = ""
         try:
-            contents = [{"role": "user", "parts": [{"text": prompt_text}]}]
+            contents = ContextManager.to_gemini_contents(trimmed_history, prompt_text)
             content = await gemini_service.generate(
                 contents,
                 temperature=temperature,
@@ -259,7 +283,7 @@ async def debug_code(request: DebugRequest, current_user_id: str = Depends(get_c
                 deep_mode=request.deep_mode,
             )
         finally:
-            await _settle_quota(reservation, prompt_text=prompt_text, output_text=content, is_deep=request.deep_mode)
+            await _settle_quota(reservation, prompt_text=quota_prompt, output_text=content, is_deep=request.deep_mode)
 
         # SECURITY FIX: Pass current_user_id
         message_id = await chat_service.save_message(
@@ -289,6 +313,8 @@ async def explain_code(request: ExplainRequest, current_user_id: str = Depends(g
         except PermissionError:
             raise HTTPException(status_code=403, detail="Not authorized to access this chat")
 
+        history = await chat_service.get_chat_context(chat_id, max_messages=10) if request.chat_id else []
+
         # SECURITY FIX: Pass current_user_id
         fid = request.file_ids[0] if request.file_ids else None
         await chat_service.save_message(
@@ -302,9 +328,19 @@ async def explain_code(request: ExplainRequest, current_user_id: str = Depends(g
         file_context = await _build_file_context(request.file_ids, current_user_id, request.code)
         prompt_text = build_prompt(prompt="Explain this code" + file_context, language=request.language, difficulty=request.difficulty, type="explain", code=request.code)
         prompt_text, temperature, max_tokens = await _apply_user_settings(prompt_text, current_user_id, chat_id)
+        from app.services.context_manager import ContextManager
+        from app.prompts.templates import SYSTEM_INSTRUCTION
+        trimmed_history = ContextManager.trim_history_for_model(
+            history,
+            prompt_text=prompt_text,
+            system_prompt=SYSTEM_INSTRUCTION,
+            model_name=get_settings().GEMINI_MODEL,
+            reserve_output_tokens=int(max_tokens or 1024),
+        )
+        quota_prompt = prompt_text + "\n".join(str(m.get("content", "")) for m in trimmed_history)
         reservation, err_resp = await _reserve_quota_or_429(
             current_user_id,
-            prompt_text,
+            quota_prompt,
             max_tokens,
             is_deep=request.deep_mode,
         )
@@ -312,7 +348,7 @@ async def explain_code(request: ExplainRequest, current_user_id: str = Depends(g
             return err_resp
         content = ""
         try:
-            contents = [{"role": "user", "parts": [{"text": prompt_text}]}]
+            contents = ContextManager.to_gemini_contents(trimmed_history, prompt_text)
             content = await gemini_service.generate(
                 contents,
                 temperature=temperature,
@@ -320,7 +356,7 @@ async def explain_code(request: ExplainRequest, current_user_id: str = Depends(g
                 deep_mode=request.deep_mode,
             )
         finally:
-            await _settle_quota(reservation, prompt_text=prompt_text, output_text=content, is_deep=request.deep_mode)
+            await _settle_quota(reservation, prompt_text=quota_prompt, output_text=content, is_deep=request.deep_mode)
 
         # SECURITY FIX: Pass current_user_id
         message_id = await chat_service.save_message(
@@ -480,9 +516,10 @@ async def stream_response(request: StreamRequest, current_user_id: str = Depends
                     },
                 )
 
+        stream_quota_prompt = prompt_text + "\n".join(str(m.get("content", "")) for m in history)
         reservation, err_resp = await _reserve_quota_or_429(
             current_user_id,
-            prompt_text,
+            stream_quota_prompt,
             request.max_tokens,
             is_deep=request.deep_mode,
             plan=sub["plan"],

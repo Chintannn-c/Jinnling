@@ -826,7 +826,16 @@ async def stream_with_failover(
                     )
                     final_model_name = model_name or settings.LOCAL_LLM_MODEL or "local-model"
                 elif active_provider == "gemini":
-                    contents = await _build_gemini_contents(history, prompt_text, file_id, log_vision=True, owner_user_id=current_user_id)
+                    from app.services.context_manager import ContextManager
+                    from app.prompts.templates import SYSTEM_INSTRUCTION
+                    trimmed_history = ContextManager.trim_history_for_model(
+                        history,
+                        prompt_text=prompt_text,
+                        system_prompt=SYSTEM_INSTRUCTION,
+                        model_name=model_name or settings.GEMINI_MODEL,
+                        reserve_output_tokens=int(max_tokens or 1024),
+                    )
+                    contents = await _build_gemini_contents(trimmed_history, prompt_text, file_id, log_vision=True, owner_user_id=current_user_id)
                     stream = gemini_service.stream_generate(
                         contents,
                         model=model_name,
@@ -837,8 +846,17 @@ async def stream_with_failover(
                     )
                     final_model_name = model_name or settings.GEMINI_MODEL
                 elif active_provider == "groq":
+                    from app.services.context_manager import ContextManager
+                    from app.prompts.templates import SYSTEM_INSTRUCTION
                     model = model_name or settings.GROQ_MODEL
-                    messages = history + [{"role": "user", "content": prompt_text}]
+                    trimmed_history = ContextManager.trim_history_for_model(
+                        history,
+                        prompt_text=prompt_text,
+                        system_prompt=SYSTEM_INSTRUCTION,
+                        model_name=model,
+                        reserve_output_tokens=int(max_tokens or 1024),
+                    )
+                    messages = trimmed_history + [{"role": "user", "content": prompt_text}]
                     stream = groq_service.stream_generate(
                         messages,
                         model=model,
@@ -850,8 +868,17 @@ async def stream_with_failover(
                     )
                     final_model_name = model
                 elif active_provider == "openrouter":
+                    from app.services.context_manager import ContextManager
+                    from app.prompts.templates import SYSTEM_INSTRUCTION
                     model = model_name or settings.OPENROUTER_MODEL
-                    messages = history + [{"role": "user", "content": prompt_text}]
+                    trimmed_history = ContextManager.trim_history_for_model(
+                        history,
+                        prompt_text=prompt_text,
+                        system_prompt=SYSTEM_INSTRUCTION,
+                        model_name=model,
+                        reserve_output_tokens=int(max_tokens or 1024),
+                    )
+                    messages = trimmed_history + [{"role": "user", "content": prompt_text}]
                     stream = openrouter_service.stream_generate(
                         messages,
                         model=model,
@@ -1074,7 +1101,8 @@ async def stream_with_failover(
             in_tokens = response_meta.get("input_tokens")
             out_tokens = response_meta.get("output_tokens")
             if total_tokens is None:
-                est_in = max(1, len(prompt_text) // 4)
+                history_chars = sum(len(str(m.get("content", ""))) for m in (history or []))
+                est_in = max(1, (len(prompt_text) + history_chars) // 4)
                 est_out = max(1, len(complete_text) // 4)
                 token_summary = f"{est_in + est_out} (estimated; in: ~{est_in}, out: ~{est_out})"
                 usage_payload = {
@@ -1092,6 +1120,12 @@ async def stream_with_failover(
                     "total_tokens": total_tokens,
                     "estimated": False,
                 }
+            if response_meta.get("est_cost_usd") is not None:
+                usage_payload["est_cost_usd"] = float(response_meta["est_cost_usd"])
+            if user_sub.get("is_developer") or user_plan == "developer":
+                usage_payload["is_developer"] = True
+                usage_payload["exclude_from_revenue"] = True
+                usage_payload["exclude_from_free_budget"] = True
 
             logger.info(
                 f"🤖 [AI RESPONSE] Provider: {used_provider} | "

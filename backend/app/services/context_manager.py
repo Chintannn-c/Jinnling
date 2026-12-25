@@ -53,4 +53,66 @@ class ContextManager:
     def estimate_tokens(self, text: str) -> int:
         return len(text) // self._approx_chars_per_token
 
+    @staticmethod
+    def get_model_context_limit(model_name: str | None = None, *, settings=None) -> int:
+        from app.config import get_settings
+
+        s = settings or get_settings()
+        limits = getattr(s, "MODEL_CONTEXT_LIMITS", {}) or {}
+        if model_name:
+            mid = model_name.strip()
+            if mid in limits:
+                return int(limits[mid])
+            matches = [k for k in limits if mid.startswith(k)]
+            if matches:
+                return int(limits[max(matches, key=len)])
+            if mid == getattr(s, "LOCAL_LLM_MODEL", ""):
+                return int(getattr(s, "LOCAL_LLM_CONTEXT_LIMIT", 2048))
+        return 32_768
+
+    @classmethod
+    def trim_history_for_model(
+        cls,
+        history: List[Dict],
+        *,
+        prompt_text: str,
+        system_prompt: str = "",
+        model_name: str | None = None,
+        context_limit: int | None = None,
+        reserve_output_tokens: int = 1024,
+        chars_per_token: int = 3,
+    ) -> List[Dict]:
+        """Trim oldest history messages first after reserving system, prompt, and output tokens."""
+        if not history:
+            return []
+        limit = int(context_limit) if context_limit is not None else cls.get_model_context_limit(model_name)
+        cpt = max(1, int(chars_per_token))
+        input_budget_tokens = max(0, limit - max(0, int(reserve_output_tokens)))
+        char_budget = max(0, input_budget_tokens * cpt)
+        used = len(system_prompt or "") + len(prompt_text or "")
+        if used >= char_budget:
+            return []
+
+        kept_rev: List[Dict] = []
+        for msg in reversed(history):
+            cost = len(str(msg.get("content", ""))) + 16
+            if used + cost > char_budget:
+                break
+            kept_rev.append(msg)
+            used += cost
+        kept_rev.reverse()
+        return kept_rev
+
+    @staticmethod
+    def to_gemini_contents(history: List[Dict], prompt_text: str) -> List[Dict]:
+        """Convert chat history + prompt to Gemini contents, mapping ai/assistant -> model."""
+        contents = []
+        for msg in history:
+            role = msg.get("role", "user")
+            if role in ("ai", "assistant"):
+                role = "model"
+            contents.append({"role": role, "parts": [{"text": str(msg.get("content", ""))}]})
+        contents.append({"role": "user", "parts": [{"text": prompt_text}]})
+        return contents
+
 context_manager = ContextManager()

@@ -58,9 +58,15 @@ class LocalInferenceProvider:
             headers["ngrok-skip-browser-warning"] = "true"
         return headers
 
-    def _trim_messages(self, messages: list[dict], context_limit: int) -> list[dict]:
-        """Keep system prompt + most recent turns within the tight local context limit."""
-        char_budget = max(512, context_limit * 4)
+    def _trim_messages(
+        self,
+        messages: list[dict],
+        context_limit: int,
+        reserve_output_tokens: int = 0,
+    ) -> list[dict]:
+        """Keep system prompt + most recent turns within the local context limit, reserving output tokens."""
+        from app.services.context_manager import ContextManager
+
         normalized: list[dict] = []
         for msg in messages:
             role = msg.get("role", "user")
@@ -70,17 +76,19 @@ class LocalInferenceProvider:
                 role = "user"
             normalized.append({"role": role, "content": str(msg.get("content", ""))})
 
-        kept_reversed: list[dict] = []
-        used = len(LOCAL_CODE_SYSTEM_INSTRUCTION)
-        for msg in reversed(normalized):
-            cost = len(msg["content"]) + 16
-            if kept_reversed and used + cost > char_budget:
-                break
-            kept_reversed.append(msg)
-            used += cost
+        if not normalized:
+            return [{"role": "system", "content": LOCAL_CODE_SYSTEM_INSTRUCTION}]
 
-        kept = list(reversed(kept_reversed))
-        return [{"role": "system", "content": LOCAL_CODE_SYSTEM_INSTRUCTION}] + kept
+        current = normalized[-1]
+        kept_history = ContextManager.trim_history_for_model(
+            normalized[:-1],
+            prompt_text=current["content"],
+            system_prompt=LOCAL_CODE_SYSTEM_INSTRUCTION,
+            context_limit=context_limit,
+            reserve_output_tokens=reserve_output_tokens,
+            chars_per_token=3,
+        )
+        return [{"role": "system", "content": LOCAL_CODE_SYSTEM_INSTRUCTION}] + kept_history + [current]
 
     async def health_check(
         self,
@@ -152,7 +160,11 @@ class LocalInferenceProvider:
             max_tokens if max_tokens is not None else settings.LOCAL_LLM_MAX_TOKENS,
             settings.LOCAL_LLM_MAX_TOKENS,
         )
-        trimmed = self._trim_messages(messages, settings.LOCAL_LLM_CONTEXT_LIMIT)
+        trimmed = self._trim_messages(
+            messages,
+            settings.LOCAL_LLM_CONTEXT_LIMIT,
+            reserve_output_tokens=capped_tokens,
+        )
 
         payload = {
             "model": target_model,

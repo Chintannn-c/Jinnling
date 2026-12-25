@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     OPENROUTER_API_KEY_1: str = ""
     OPENROUTER_API_KEY_2: str = ""
     SUPPORT_ADMIN_EMAILS: str = ""
+    DEVELOPER_EMAILS: str = ""
     
     @property
     def gemini_keys(self) -> list[str]:
@@ -218,6 +219,23 @@ class Settings(BaseSettings):
         "google/gemini-helium": 12.5,
         "anthropic/claude-sonnet-5.6": 16.5,
         "openai/gpt-6.3-astra": 66.0,
+    }
+    # Official context windows (input + output token limit where unified)
+    MODEL_CONTEXT_LIMITS: dict = {
+        "qwen3-1.7b": 2_048,
+        "qwen/qwen3.8-27b": 131_072,
+        "openai/gpt-oss-120b": 131_072,
+        "deepseek/deepseek-chat": 163_840,
+        "mistralai/codestral-2508": 256_000,
+        "google/gemma-4-31b-it:free": 256_144,
+        "qwen/qwen3-coder-next": 262_144,
+        "openai/gpt-5-mini": 400_000,
+        "anthropic/claude-sonnet-5.6": 1_000_000,
+        "gemini-2.5-flash": 1_048_576,
+        "google/gemini-3-flash-preview": 1_048_576,
+        "google/gemini-3.8-flash": 1_048_576,
+        "google/gemini-helium": 1_048_576,
+        "openai/gpt-6.3-astra": 1_050_000,
     }
     LLM_LOG: bool = True
     CACHE_ENABLED: bool = True
