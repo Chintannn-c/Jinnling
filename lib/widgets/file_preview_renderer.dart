@@ -30,7 +30,7 @@ class FilePreviewRenderer extends StatefulWidget {
 class _FilePreviewRendererState extends State<FilePreviewRenderer> {
   late Future<AppFile> _metadataFuture;
   Future<String>? _contentFuture;
-  Future<List<int>>? _imageBytesFuture;
+  Future<Uint8List>? _imageBytesFuture;
   bool _hasError = false;
   String _diagnosticLogs = '';
 
@@ -52,7 +52,11 @@ class _FilePreviewRendererState extends State<FilePreviewRenderer> {
       final cp = Provider.of<ChatProvider>(context, listen: false);
       final staged = cp.selectedFiles.where((f) => f.fileId == widget.fileId);
       if (staged.isNotEmpty) {
-        return staged.first;
+        final file = staged.first;
+        if (file.status == FileUploadStatus.ready) {
+          _triggerContentLoad(file);
+        }
+        return file;
       }
 
       final api = ApiService();
@@ -74,21 +78,22 @@ class _FilePreviewRendererState extends State<FilePreviewRenderer> {
     final auth = Provider.of<AuthProvider>(context, listen: false);
     api.setToken(auth.user?.token);
 
-    if (_isImage(meta.language)) {
-      _imageBytesFuture = _loadImageBytes(widget.fileId, auth.user?.token);
+    if (_isImage(meta.language, meta.fileName)) {
+      final localBytes = meta.platformFile?.bytes;
+      _imageBytesFuture = localBytes != null
+          ? Future.value(localBytes)
+          : _loadImageBytes(widget.fileId, auth.user?.token);
     } else {
-      _contentFuture = api.downloadFileContent(widget.fileId);
+      _contentFuture = api.downloadFileContent(widget.fileId, preview: true);
     }
   }
 
-  Future<List<int>> _loadImageBytes(String fileId, String? token) async {
+  Future<Uint8List> _loadImageBytes(String fileId, String? token) async {
     final url = '${ApiConfig.baseUrl}/api/file/$fileId';
-    final headers = {
-      if (token != null) 'Authorization': 'Bearer $token',
-      'Bypass-Tunnel-Reminder': 'true',
-      'ngrok-skip-browser-warning': 'true',
-    };
-    final response = await http.get(Uri.parse(url), headers: headers);
+    final response = await http.get(
+      Uri.parse(url),
+      headers: ApiConfig.headers(token: token, json: false),
+    );
     if (response.statusCode == 200) {
       return response.bodyBytes;
     }
@@ -103,9 +108,14 @@ class _FilePreviewRendererState extends State<FilePreviewRenderer> {
     });
   }
 
-  bool _isImage(String language) {
+  bool _isImage(String language, [String fileName = '']) {
     const imgTypes = {'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'image'};
-    return imgTypes.contains(language.toLowerCase());
+    if (imgTypes.contains(language.toLowerCase())) return true;
+    final dot = fileName.lastIndexOf('.');
+    if (dot != -1 && dot < fileName.length - 1) {
+      return imgTypes.contains(fileName.substring(dot + 1).toLowerCase());
+    }
+    return false;
   }
 
   @override
@@ -359,7 +369,7 @@ class _FilePreviewRendererState extends State<FilePreviewRenderer> {
   }
 
   Widget _buildViewer(AppPalette palette, AppFile file) {
-    if (_isImage(file.language)) {
+    if (_isImage(file.language, file.fileName)) {
       return _buildImageRenderer(palette, file);
     }
 
@@ -403,7 +413,7 @@ class _FilePreviewRendererState extends State<FilePreviewRenderer> {
   }
 
   Widget _buildImageRenderer(AppPalette palette, AppFile file) {
-    return FutureBuilder<List<int>>(
+    return FutureBuilder<Uint8List>(
       future: _imageBytesFuture,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
@@ -422,7 +432,7 @@ class _FilePreviewRendererState extends State<FilePreviewRenderer> {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxHeight: 280),
                 child: Image.memory(
-                  snapshot.data as Uint8List,
+                  snapshot.data!,
                   cacheHeight: 840,
                   fit: BoxFit.contain,
                   errorBuilder: (_, _, _) => SizedBox(

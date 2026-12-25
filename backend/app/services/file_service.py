@@ -45,18 +45,18 @@ from app.services.ocr_service import OCRService
 MAX_DOC_EXTRACTED_CHARS = 250_000
 
 
-def _extract_pdf_text_sync(file_path: str) -> str:
+def _extract_pdf_text_sync(file_path: str, *, include_page_headers: bool = False) -> str:
     """Extract readable text from a PDF using pypdf (runs in a worker thread)."""
     from pypdf import PdfReader
 
     parts: list[str] = []
     total = 0
     reader = PdfReader(file_path)
-    for page in reader.pages:
+    for page_num, page in enumerate(reader.pages, start=1):
         page_text = (page.extract_text() or "").strip()
         if not page_text:
             continue
-        parts.append(page_text)
+        parts.append(f"[Page {page_num}]\n{page_text}" if include_page_headers else page_text)
         total += len(page_text)
         if total >= MAX_DOC_EXTRACTED_CHARS:
             break

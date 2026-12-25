@@ -522,10 +522,11 @@ class ApiService {
     return AppFile.fromJson(jsonDecode(response.body));
   }
 
-  /// Download the raw string contents of an uploaded file
-  Future<String> downloadFileContent(String fileId) async {
+  /// Download the raw string contents of an uploaded file (or extracted doc text when preview=true).
+  Future<String> downloadFileContent(String fileId, {bool preview = false}) async {
+    final path = preview ? '/api/file/$fileId?preview=true' : '/api/file/$fileId';
     final response = await _client.get(
-      _uri('/api/file/$fileId'),
+      _uri(path),
       headers: _headers,
     );
 

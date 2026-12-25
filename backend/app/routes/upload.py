@@ -591,8 +591,12 @@ async def generate_patch(request: PatchRequest, current_user_id: str = Depends(g
         raise HTTPException(status_code=500, detail="Failed to generate patch due to a server error.")
 
 @router.get("/file/{file_id}")
-async def download_file(file_id: str, current_user_id: str = Depends(get_current_user_id)):
-    """Download or view a specific file."""
+async def download_file(
+    file_id: str,
+    preview: bool = False,
+    current_user_id: str = Depends(get_current_user_id),
+):
+    """Download or view a specific file (pass preview=true for extracted doc text)."""
     try:
         file_meta = await chat_service.get_file_metadata(file_id)
         if not file_meta:
@@ -607,6 +611,34 @@ async def download_file(file_id: str, current_user_id: str = Depends(get_current
         from app.services.object_storage import object_storage
 
         raw_name = os.path.basename(file_meta.get("file_name") or file_meta["file_path"])
+        ext = os.path.splitext(raw_name)[1].lower()
+        if preview and ext in {".pdf", ".docx", ".xlsx"}:
+            import tempfile
+            local_path = file_meta["file_path"]
+            temp_path = None
+            try:
+                storage_key = file_meta.get("storage_key")
+                if storage_key and object_storage.is_remote_enabled and not os.path.isfile(local_path):
+                    blob = await object_storage.get_bytes(storage_key)
+                    fd, temp_path = tempfile.mkstemp(suffix=ext)
+                    with os.fdopen(fd, "wb") as tf:
+                        tf.write(blob)
+                    local_path = temp_path
+                if ext == ".pdf":
+                    text = await asyncio.to_thread(
+                        file_service._extract_pdf_text_sync, local_path, include_page_headers=True
+                    )
+                else:
+                    text = await file_service.read_file_content(local_path)
+            finally:
+                if temp_path and os.path.exists(temp_path):
+                    await asyncio.to_thread(os.remove, temp_path)
+            return Response(
+                content=text.encode("utf-8"),
+                media_type="text/plain; charset=utf-8",
+                headers={"X-Content-Type-Options": "nosniff"},
+            )
+
         safe_dl_name = re.sub(r'[^A-Za-z0-9._\-]', '_', raw_name) or "download"
         dl_headers = {
             "Content-Disposition": f'attachment; filename="{safe_dl_name}"',
