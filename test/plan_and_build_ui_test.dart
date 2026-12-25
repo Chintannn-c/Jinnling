@@ -146,7 +146,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('Weather CLI'), findsOneWidget);
-    expect(find.text('Paused — needs your input'), findsOneWidget);
+    expect(find.text('Paused: needs your input'), findsOneWidget);
     expect(find.text('Files (1)'), findsOneWidget);
     expect(find.text('cli.py'), findsWidgets);
     expect(tester.takeException(), isNull);

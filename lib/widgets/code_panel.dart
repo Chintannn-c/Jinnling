@@ -302,45 +302,50 @@ class _CodePanelState extends State<CodePanel> {
         children: [
           Icon(Icons.terminal_rounded, size: 17, color: palette.muted),
           const SizedBox(width: 8),
-          PopupMenuButton<String>(
-            tooltip: 'Change language',
-            color: palette.surface,
-            onSelected: (id) {
-              setState(() => _languageOverride = id);
-              context.read<ChatProvider>().setLanguage(id);
-            },
-            itemBuilder: (_) => [
-              for (final lang in AppLanguages.all)
-                PopupMenuItem<String>(
-                  value: lang.id,
-                  height: 36,
-                  child: Text(
-                    lang.name,
-                    style: GoogleFonts.inter(
-                      fontSize: 12.5,
-                      fontWeight: AppLanguages.find(_activeLanguage)?.id == lang.id
-                          ? FontWeight.w600
-                          : FontWeight.w400,
-                      color: AppLanguages.find(_activeLanguage)?.id == lang.id
-                          ? palette.accent
-                          : palette.text,
+          Flexible(
+            child: PopupMenuButton<String>(
+              tooltip: 'Change language',
+              color: palette.surface,
+              onSelected: (id) {
+                setState(() => _languageOverride = id);
+                context.read<ChatProvider>().setLanguage(id);
+              },
+              itemBuilder: (_) => [
+                for (final lang in AppLanguages.all)
+                  PopupMenuItem<String>(
+                    value: lang.id,
+                    height: 36,
+                    child: Text(
+                      lang.name,
+                      style: GoogleFonts.inter(
+                        fontSize: 12.5,
+                        fontWeight: AppLanguages.find(_activeLanguage)?.id == lang.id
+                            ? FontWeight.w600
+                            : FontWeight.w400,
+                        color: AppLanguages.find(_activeLanguage)?.id == lang.id
+                            ? palette.accent
+                            : palette.text,
+                      ),
                     ),
                   ),
-                ),
-            ],
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  AppLanguages.displayName(_activeLanguage),
-                  style: GoogleFonts.jetBrainsMono(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: palette.text,
-                  ),
-                ),
-                Icon(Icons.arrow_drop_down_rounded, size: 16, color: palette.muted),
               ],
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      AppLanguages.displayName(_activeLanguage),
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.jetBrainsMono(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: palette.text,
+                      ),
+                    ),
+                  ),
+                  Icon(Icons.arrow_drop_down_rounded, size: 16, color: palette.muted),
+                ],
+              ),
             ),
           ),
           const Spacer(),

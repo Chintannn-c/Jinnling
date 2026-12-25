@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+// ignore: depend_on_referenced_packages
 import 'package:highlight/highlight.dart' show highlight;
 import 'package:jinnling/config/languages.dart';
 

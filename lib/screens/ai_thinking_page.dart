@@ -71,7 +71,7 @@ class _Subtitle extends StatelessWidget {
           duration: duration,
           layoutBuilder: (current, previous) => Stack(
             alignment: AlignmentDirectional.topStart,
-            children: [...previous, if (current != null) current],
+            children: [...previous, ?current],
           ),
           child: value == null
               ? const SizedBox.shrink()

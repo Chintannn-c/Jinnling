@@ -177,7 +177,6 @@ class FakeSettingsProvider extends ChangeNotifier implements SettingsProvider {
   String get geminiApiKey => '';
   @override
   String get groqApiKey => '';
-  @override
   String get mistralApiKey => '';
   @override
   double get temperature => 0.7;
@@ -329,7 +328,7 @@ void main() {
         StreamChunk(text: ' guide**\n\n```dart\nvoid hi() {', done: false),
       );
       await tester.pump(const Duration(milliseconds: 900));
-      expect(find.text('dart'), findsOneWidget);
+      expect(find.text('Dart'), findsOneWidget);
 
       // Finish stream
       streamService.controller!.add(
