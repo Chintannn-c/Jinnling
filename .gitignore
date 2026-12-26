@@ -86,6 +86,8 @@ temp/
 brain/
 *.jks
 *.keystore
+*.key
+*.pem
 key.properties
 firebase-service-account.json
 serviceAccountKey.json
