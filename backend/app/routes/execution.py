@@ -316,7 +316,7 @@ def _run_in_docker_sandbox(client, lang: str, code: str, timeout_s: float, start
             cpu_quota=50000,            # 0.5 CPU core
             pids_limit=64,              # Process limit against fork bombs
             read_only=True,
-            tmpfs={"/tmp": "size=16m,noexec,nosuid"},
+            tmpfs={"/tmp": "size=16m,noexec,nosuid"},  # nosec B108 - isolated container tmpfs, not host /tmp
             security_opt=["no-new-privileges"],
             cap_drop=["ALL"],
             stderr=True,
