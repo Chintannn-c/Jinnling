@@ -862,10 +862,10 @@ Rules:
         total_retries = 0
         total_tokens_est = 0
         final_state = "completed"
-        from app.services.subscriptions import get_user_subscription, is_developer_plan
-        is_dev = is_developer_plan(
-            (await get_user_subscription(user_id, db=db, settings=settings)).get("plan")
-        )
+        from app.services.subscriptions import get_user_subscription
+        is_dev = str(
+            (await get_user_subscription(user_id, db=db, settings=settings)).get("plan") or ""
+        ).strip().lower() == "developer"
 
         async def _save():
             doc["files"] = list(file_records.values())
